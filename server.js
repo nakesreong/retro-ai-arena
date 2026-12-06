@@ -14,6 +14,7 @@ const BIOS_DIR = path.join(ROOT_DIR, "bios");
 const LIVE_DIR = path.join(ROOT_DIR, "live_state");
 const HISTORY_DIR = path.join(LIVE_DIR, "match_history");
 const MATCH_LOG_PATH = path.join(LIVE_DIR, "match_log.jsonl");
+const TELEMETRY_PATH = path.join(LIVE_DIR, "telemetry.json");
 const CORES_DIR = path.join(PUBLIC_DIR, "cores");
 
 fs.mkdirSync(ROMS_DIR, { recursive: true });
@@ -252,7 +253,37 @@ let latestState = {
 };
 let latestFrameBuffer = null;
 let latestFrameUpdatedAt = null;
+let latestTelemetry = {
+  connected: false,
+  updatedAt: null,
+  inMatch: false,
+  round: 1,
+  roundSec: 0,
+  p1Hp: 100,
+  p2Hp: 100,
+  hpLeadP2: 0,
+  distance: "mid",
+  cornered: "center",
+  p1BlockingNow: false,
+  p1RunningNow: false,
+  p1JumpedRecently: false,
+  p1RecentInputs: [],
+  p1SpecialsSeen: [],
+  p1Stats: { punches: 0, kicks: 0, blocks: 0, jumps: 0, runs: 0, specialAttempts: 0, blockRatio: 0 },
+  p2Tactic: "playful",
+  p2Difficulty: "kitten"
+};
 const wsClients = new Set();
+
+function persistTelemetry() {
+  try {
+    const tmp = TELEMETRY_PATH + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(latestTelemetry, null, 2), "utf8");
+    fs.renameSync(tmp, TELEMETRY_PATH);
+  } catch {
+    // Non-fatal
+  }
+}
 
 function persistLiveState() {
   try {
@@ -458,6 +489,10 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
+  if (req.method === "GET" && pathname === "/api/telemetry") {
+    return sendJson(res, 200, latestTelemetry);
+  }
+
   if (req.method === "GET" && pathname === "/api/frame.png") {
     if (!latestFrameBuffer) {
       return sendJson(res, 404, { error: "No frame captured yet. Launch a game in browser first." });
@@ -602,6 +637,23 @@ wss.on("connection", (ws) => {
           appendMatchLog({ event: "hp_swing", p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp, distance: latestState.distance });
         }
         persistLiveState();
+      } else if (msg.kind === "telemetry" && msg.payload) {
+        const prevSpecLen = (latestTelemetry.p1SpecialsSeen || []).length;
+        latestTelemetry = {
+          ...latestTelemetry,
+          ...msg.payload,
+          connected: true,
+          romName: latestState.romName,
+          system: latestState.system,
+          playerName: latestState.playerName,
+          partnerName: latestState.partnerName,
+          updatedAt: new Date().toISOString()
+        };
+        const curSpecs = latestTelemetry.p1SpecialsSeen || [];
+        if (curSpecs.length > prevSpecLen && curSpecs.length > 0) {
+          appendMatchLog({ event: "p1_special", special: curSpecs[curSpecs.length - 1], p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
+        }
+        persistTelemetry();
       } else if (msg.kind === "frame" && typeof msg.dataUrl === "string") {
         const comma = msg.dataUrl.indexOf(",");
         if (comma !== -1) {

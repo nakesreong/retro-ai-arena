@@ -3,10 +3,15 @@
 import { Nostalgist } from "/vendor/nostalgist.js";
 import { I18N, detectDefaultLang } from "./i18n.js";
 import {
+  ACTIONS_ORDER,
   CONSOLES,
   KEY_PRESETS,
   buildRetroarchInputConfig,
   getKeyEventForRetroPad,
+  getActiveP1KeyMap,
+  getActiveP1Labels,
+  buildCodeToP1ActionMap,
+  eventCodeToRetroarchKey,
   detectConsoleFromFile
 } from "./consoles.js";
 import { FIGHTERS, formatMoveWithKeys } from "./movelists.js";
@@ -18,6 +23,7 @@ import {
   loadQuickState
 } from "./romstore.js";
 import { ArenaVision, patchCanvasPreserveDrawingBuffer } from "./vision.js";
+import { CombatTelemetry } from "./telemetry.js";
 import { PartnerVoice } from "./voice.js";
 import { PartnerBrain, TACTIC_LABELS } from "./partner_brain.js";
 import { TouchPadController } from "./touchpad.js";
@@ -53,6 +59,17 @@ const subTextEl = $("sub-text");
 const touchOverlay = $("touch-overlay");
 const settingsModal = $("settings-modal");
 
+function loadCustomKeys() {
+  try {
+    const raw = localStorage.getItem("arena_custom_keys");
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 // Persisted Preferences
 const prefs = {
   lang: detectDefaultLang(),
@@ -62,6 +79,7 @@ const prefs = {
   persona: localStorage.getItem("arena_persona") || "playful",
   customPrompt: localStorage.getItem("arena_custom_prompt") || "",
   preset: localStorage.getItem("arena_key_preset_v2") || "wasd_arrows",
+  customKeys: loadCustomKeys(),
   shader: localStorage.getItem("arena_shader") || "crt",
   p1Fighter: localStorage.getItem("arena_p1_fighter") || "Kung Lao",
   touchOpacity: Number(localStorage.getItem("arena_touch_opacity") || "0.78"),
@@ -81,14 +99,19 @@ let isPaused = false;
 let visionLoopId = null;
 let ws = null;
 let lastStateSentAt = 0;
+let lastTelemetrySentAt = 0;
 let lastFrameSentAt = 0;
 let subtitleHideTimer = null;
 let activeFighterId = "kung_lao";
+let remappingAction = null;
+let keysDirtyForRunningRom = false;
+let codeToP1Action = buildCodeToP1ActionMap(prefs.preset, prefs.customKeys);
 
 const t = () => I18N[prefs.lang] || I18N.en;
 
 patchCanvasPreserveDrawingBuffer(emuCanvas);
 const vision = new ArenaVision(emuCanvas);
+const telemetry = new CombatTelemetry();
 const voice = new PartnerVoice();
 
 function showPartnerLine(text, { speak = true, forceSpeak = false, pushFeed = true } = {}) {
@@ -153,7 +176,7 @@ function showPartnerLine(text, { speak = true, forceSpeak = false, pushFeed = tr
 function sendVirtualPad(type, rpBtn, player) {
   if (!nostalgist) return;
   if (type === "keydown" && isPaused) return;
-  const evInit = getKeyEventForRetroPad(activeSystem, prefs.preset, player, rpBtn);
+  const evInit = getKeyEventForRetroPad(activeSystem, prefs.preset, player, rpBtn, prefs.customKeys);
   if (evInit) {
     const ev = new KeyboardEvent(type, {
       code: evInit.code,
@@ -240,8 +263,14 @@ const touchPad = new TouchPadController({
   dpadEl: $("touch-dpad"),
   actionButtons: Array.from(document.querySelectorAll("[data-action]")),
   quickButtons: Array.from(document.querySelectorAll("[data-macro]")),
-  onPress: (rpBtn) => sendVirtualPad("keydown", rpBtn, 1),
-  onRelease: (rpBtn) => sendVirtualPad("keyup", rpBtn, 1),
+  onPress: (rpBtn, action) => {
+    telemetry.onP1ActionDown(action);
+    sendVirtualPad("keydown", rpBtn, 1);
+  },
+  onRelease: (rpBtn, action) => {
+    telemetry.onP1ActionUp(action);
+    sendVirtualPad("keyup", rpBtn, 1);
+  },
   onMacro: (macro) => runP1Macro(macro)
 });
 
@@ -319,6 +348,9 @@ function applyLanguage() {
   $("sel-key-preset").options[0].textContent = prefs.lang === "ru" ? KEY_PRESETS.wasd_arrows.labelRu : KEY_PRESETS.wasd_arrows.labelEn;
   $("sel-key-preset").options[1].textContent = prefs.lang === "ru" ? KEY_PRESETS.wasd.labelRu : KEY_PRESETS.wasd.labelEn;
   $("sel-key-preset").options[2].textContent = prefs.lang === "ru" ? KEY_PRESETS.arrows.labelRu : KEY_PRESETS.arrows.labelEn;
+  $("lbl-remap-hint").textContent = tr.lblRemapHint;
+  $("btn-reset-keys").textContent = tr.btnResetKeys;
+  $("btn-apply-keys").textContent = tr.btnApplyKeys;
   $("key-preset-note").textContent = tr.keyPresetNote;
   $("lbl-fighter-hint").textContent = tr.lblFighterHint;
   $("lbl-touch-opacity").textContent = tr.lblTouchOpacity;
@@ -345,7 +377,62 @@ function applyLanguage() {
   syncPartnerConfig();
   renderKeyLegends();
   renderMoveList();
+  renderRemapGrid();
   renderBiosStatus();
+}
+
+const ACTION_NAMES = {
+  en: {
+    UP: "Up", DOWN: "Down", LEFT: "Left", RIGHT: "Right",
+    HP: "High Punch", LP: "Low Punch", HK: "High Kick", LK: "Low Kick",
+    BLK: "Block", RUN: "Run", START: "Start", MODE: "Mode"
+  },
+  ru: {
+    UP: "Вверх", DOWN: "Вниз", LEFT: "Влево", RIGHT: "Вправо",
+    HP: "Рука верх", LP: "Рука низ", HK: "Нога верх", LK: "Нога низ",
+    BLK: "Блок", RUN: "Бег", START: "Start", MODE: "Mode"
+  }
+};
+
+function renderRemapGrid() {
+  const grid = $("remap-grid");
+  if (!grid) return;
+  const labels = getActiveP1Labels(prefs.preset, prefs.customKeys);
+  const names = ACTION_NAMES[prefs.lang] || ACTION_NAMES.en;
+  const tr = t();
+
+  grid.innerHTML = ACTIONS_ORDER.map((act) => {
+    const listening = remappingAction === act;
+    const keyText = listening ? tr.pressKeyPrompt : labels[act];
+    return `<button type="button" class="remap-btn${listening ? " listening" : ""}" data-remap-act="${act}">
+      <span class="remap-act">${names[act] || act}</span>
+      <span class="remap-key">${keyText}</span>
+    </button>`;
+  }).join("");
+
+  grid.querySelectorAll(".remap-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      remappingAction = remappingAction === btn.dataset.remapAct ? null : btn.dataset.remapAct;
+      renderRemapGrid();
+    });
+  });
+
+  $("remap-apply-bar").classList.toggle("hidden", !(keysDirtyForRunningRom && nostalgist));
+}
+
+async function applyControlsToRunningRom() {
+  keysDirtyForRunningRom = false;
+  $("remap-apply-bar").classList.add("hidden");
+  codeToP1Action = buildCodeToP1ActionMap(prefs.preset, prefs.customKeys);
+  if (!nostalgist || !currentRomFiles || !currentRomName) return;
+  try {
+    const { state, thumbnail } = await nostalgist.saveState();
+    await saveQuickState(currentRomName, state, thumbnail);
+    await launchRom(currentRomName, currentRomFiles, activeSystem);
+    await nostalgist.loadState(state);
+  } catch {
+    await launchRom(currentRomName, currentRomFiles, activeSystem);
+  }
 }
 
 function applyShader(mode) {
@@ -357,18 +444,17 @@ function applyShader(mode) {
 }
 
 function renderKeyLegends() {
-  const preset = KEY_PRESETS[prefs.preset] || KEY_PRESETS.wasd_arrows;
-  const L = preset.labels;
+  const L = getActiveP1Labels(prefs.preset, prefs.customKeys);
   const sub = (CONSOLES[activeSystem] || CONSOLES.md).buttonSubLabels;
   const tr = t();
   const html = [
     `<span class="kbd-pill">${tr.moveLabel}: <strong>${L.UP}${L.LEFT}${L.DOWN}${L.RIGHT}</strong></span>`,
     `<span class="kbd-pill">HP(${sub.HP}): <strong>${L.HP}</strong></span>`,
-    `<span class="kbd-pill">RUN(${sub.RUN}): <strong>${L.RUN}</strong></span>`,
-    `<span class="kbd-pill">HK(${sub.HK}): <strong>${L.HK}</strong></span>`,
     `<span class="kbd-pill">LP(${sub.LP}): <strong>${L.LP}</strong></span>`,
-    `<span class="kbd-pill">BLK(${sub.BLK}): <strong>${L.BLK}</strong></span>`,
+    `<span class="kbd-pill">HK(${sub.HK}): <strong>${L.HK}</strong></span>`,
     `<span class="kbd-pill">LK(${sub.LK}): <strong>${L.LK}</strong></span>`,
+    `<span class="kbd-pill">BLK(${sub.BLK}): <strong>${L.BLK}</strong></span>`,
+    `<span class="kbd-pill">RUN(${sub.RUN}): <strong>${L.RUN}</strong></span>`,
     `<span class="kbd-pill">Start: <strong>${L.START}</strong></span>`
   ].join("");
   $("quick-legend").innerHTML = html;
@@ -376,7 +462,7 @@ function renderKeyLegends() {
 }
 
 function renderMoveList() {
-  const preset = KEY_PRESETS[prefs.preset] || KEY_PRESETS.wasd_arrows;
+  const labels = getActiveP1Labels(prefs.preset, prefs.customKeys);
   const isRu = prefs.lang === "ru";
   const tr = t();
 
@@ -402,7 +488,7 @@ function renderMoveList() {
         (m) => `
       <div class="move-row">
         <span class="move-name">${isRu ? m.nameRu : m.nameEn}</span>
-        <span class="move-input">${formatMoveWithKeys(m.input, preset.labels)}</span>
+        <span class="move-input">${formatMoveWithKeys(m.input, labels)}</span>
       </div>`
       )
       .join("");
@@ -483,7 +569,10 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
       biosParam = serverBiosFiles.map((b) => b.url);
     }
 
-    const inputConfig = buildRetroarchInputConfig(sysId, prefs.preset);
+    codeToP1Action = buildCodeToP1ActionMap(prefs.preset, prefs.customKeys);
+    telemetry.resetRound();
+    telemetry.clearHeld();
+    const inputConfig = buildRetroarchInputConfig(sysId, prefs.preset, prefs.customKeys);
 
     nostalgist = await Nostalgist.launch({
       element: emuCanvas,
@@ -546,10 +635,16 @@ function onVisionTick() {
   hudP2Val.textContent = v.inMatch ? `${v.p2Hp}%` : "--";
 
   partner.tick(v);
+  const telPacket = telemetry.update(v, partner);
 
   const now = performance.now();
   if (ws && ws.readyState === WebSocket.OPEN) {
-    if (now - lastStateSentAt >= 350) {
+    if (now - lastTelemetrySentAt >= 250) {
+      lastTelemetrySentAt = now;
+      ws.send(JSON.stringify({ kind: "telemetry", payload: telPacket }));
+    }
+
+    if (now - lastStateSentAt >= 450) {
       lastStateSentAt = now;
       ws.send(
         JSON.stringify({
@@ -577,7 +672,8 @@ function onVisionTick() {
       );
     }
 
-    const frameInterval = v.inMatch ? 700 : 1400;
+    // Light periodic frame capture (~2.2s); live AI agents read fast telemetry.json and peek frames occasionally!
+    const frameInterval = v.inMatch ? 2200 : 1800;
     if (prefs.streamFrames && now - lastFrameSentAt >= frameInterval) {
       lastFrameSentAt = now;
       const dataUrl = vision.captureFrameDataUrl(480);
@@ -902,13 +998,23 @@ function bindUiEvents() {
   });
 
   $("btn-settings").addEventListener("click", () => {
+    remappingAction = null;
     syncSettingsInputs();
+    renderRemapGrid();
     settingsModal.classList.remove("hidden");
     refreshServerInfo();
   });
-  $("btn-close-settings").addEventListener("click", () => settingsModal.classList.add("hidden"));
+  const closeSettingsModal = async () => {
+    remappingAction = null;
+    settingsModal.classList.add("hidden");
+    if (keysDirtyForRunningRom && nostalgist) {
+      await applyControlsToRunningRom();
+    }
+    emuCanvas.focus();
+  };
+  $("btn-close-settings").addEventListener("click", closeSettingsModal);
   settingsModal.addEventListener("click", (e) => {
-    if (e.target === settingsModal) settingsModal.classList.add("hidden");
+    if (e.target === settingsModal) closeSettingsModal();
   });
 
   $("btn-fullscreen").addEventListener("click", () => {
@@ -967,22 +1073,30 @@ function bindUiEvents() {
     syncPartnerConfig();
   });
 
-  $("sel-key-preset").addEventListener("change", async (e) => {
+  $("sel-key-preset").addEventListener("change", (e) => {
     prefs.preset = e.target.value;
+    prefs.customKeys = null;
     localStorage.setItem("arena_key_preset_v2", prefs.preset);
+    localStorage.removeItem("arena_custom_keys");
+    codeToP1Action = buildCodeToP1ActionMap(prefs.preset, null);
+    keysDirtyForRunningRom = Boolean(nostalgist);
     renderKeyLegends();
     renderMoveList();
-    if (nostalgist && currentRomFiles && currentRomName) {
-      try {
-        const { state, thumbnail } = await nostalgist.saveState();
-        await saveQuickState(currentRomName, state, thumbnail);
-        await launchRom(currentRomName, currentRomFiles, activeSystem);
-        await nostalgist.loadState(state);
-      } catch {
-        await launchRom(currentRomName, currentRomFiles, activeSystem);
-      }
-    }
+    renderRemapGrid();
   });
+
+  $("btn-reset-keys").addEventListener("click", () => {
+    prefs.customKeys = null;
+    remappingAction = null;
+    localStorage.removeItem("arena_custom_keys");
+    codeToP1Action = buildCodeToP1ActionMap(prefs.preset, null);
+    keysDirtyForRunningRom = Boolean(nostalgist);
+    renderKeyLegends();
+    renderMoveList();
+    renderRemapGrid();
+  });
+
+  $("btn-apply-keys").addEventListener("click", () => applyControlsToRunningRom());
 
   $("sel-p1-fighter").addEventListener("change", (e) => {
     prefs.p1Fighter = e.target.value;
@@ -1036,8 +1150,45 @@ function bindUiEvents() {
   });
 
   window.addEventListener("keydown", (e) => {
+    // Interactive key remapping capture inside Settings modal
+    if (remappingAction && !settingsModal.classList.contains("hidden")) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code === "Escape") {
+        remappingAction = null;
+        renderRemapGrid();
+        return;
+      }
+      const raKey = eventCodeToRetroarchKey(e.code);
+      if (raKey) {
+        const nextMap = getActiveP1KeyMap(prefs.preset, prefs.customKeys);
+        // Swap if another P1 action already used that exact key
+        const prevKey = nextMap[remappingAction];
+        for (const [act, k] of Object.entries(nextMap)) {
+          if (act !== remappingAction && k === raKey) nextMap[act] = prevKey;
+        }
+        nextMap[remappingAction] = raKey;
+        prefs.customKeys = nextMap;
+        localStorage.setItem("arena_custom_keys", JSON.stringify(nextMap));
+        codeToP1Action = buildCodeToP1ActionMap(prefs.preset, prefs.customKeys);
+        keysDirtyForRunningRom = Boolean(nostalgist);
+        remappingAction = null;
+        renderKeyLegends();
+        renderMoveList();
+        renderRemapGrid();
+      }
+      return;
+    }
+
     if (e.target && ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
-    if (nostalgist && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab"].includes(e.code)) {
+
+    // Feed real physical P1 inputs into CombatTelemetry (ignore synthetic P2 events!)
+    if (e.isTrusted && !e.repeat && nostalgist && !isPaused) {
+      const p1Act = codeToP1Action.get(e.code);
+      if (p1Act) telemetry.onP1ActionDown(p1Act);
+    }
+
+    if (nostalgist && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab", "Space"].includes(e.code)) {
       e.preventDefault();
     }
     if (e.code === "F5") {
@@ -1049,7 +1200,14 @@ function bindUiEvents() {
     } else if (e.code === "KeyM") {
       movelistDrawer.classList.toggle("hidden");
     }
-  });
+  }, true);
+
+  window.addEventListener("keyup", (e) => {
+    if (e.isTrusted) {
+      const p1Act = codeToP1Action.get(e.code);
+      if (p1Act) telemetry.onP1ActionUp(p1Act);
+    }
+  }, true);
 }
 
 function init() {

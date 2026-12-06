@@ -1,5 +1,11 @@
-// Console profiles & unified 6-button fighting control mappings
+// Console profiles, custom keybind remapping & dynamic collision-free Player 2 key allocation
 // Supports Sega Mega Drive / Genesis (genesis_plus_gx) AND PlayStation 1 (pcsx_rearmed)
+
+export const ACTIONS_ORDER = [
+  "UP", "DOWN", "LEFT", "RIGHT",
+  "HP", "LP", "HK", "LK",
+  "BLK", "RUN", "START", "MODE"
+];
 
 export const CONSOLES = {
   md: {
@@ -9,7 +15,6 @@ export const CONSOLES = {
     coreName: "genesis_plus_gx",
     coreJs: "/cores/genesis_plus_gx_libretro.js",
     coreWasm: "/cores/genesis_plus_gx_libretro.wasm",
-    // Action -> RetroPad button name for Sega 6-button fighting layout
     actionToRetroPad: {
       UP: "up",
       DOWN: "down",
@@ -42,8 +47,6 @@ export const CONSOLES = {
     coreName: "pcsx_rearmed",
     coreJs: "/cores/pcsx_rearmed_libretro.js",
     coreWasm: "/cores/pcsx_rearmed_libretro.wasm",
-    // Action -> RetroPad button name for classic PS1 6-button fighting layout
-    // Square(y)=HP, Triangle(x)=HK, Cross(b)=LP, Circle(a)=LK, L1(l)=BLK, L2(l2)=RUN
     actionToRetroPad: {
       UP: "up",
       DOWN: "down",
@@ -82,20 +85,14 @@ export const KEY_PRESETS = {
       DOWN: "s",
       LEFT: "a",
       RIGHT: "d",
-      HP: "up",       // Arrow Up -> High Punch
-      LP: "left",     // Arrow Left -> Low Punch
-      HK: "right",    // Arrow Right -> High Kick
-      LK: "down",     // Arrow Down -> Low Kick
-      BLK: "rshift",  // Right Shift -> Block
-      RUN: "rctrl",   // Right Ctrl -> Run
+      HP: "up",
+      LP: "left",
+      HK: "right",
+      LK: "down",
+      BLK: "rshift",
+      RUN: "rctrl",
       START: "enter",
       MODE: "tab"
-    },
-    labels: {
-      UP: "W", DOWN: "S", LEFT: "A", RIGHT: "D",
-      HP: "↑", RUN: "RCtrl", HK: "→",
-      LP: "←", BLK: "RShift", LK: "↓",
-      START: "Enter", MODE: "Tab"
     }
   },
   wasd: {
@@ -115,12 +112,6 @@ export const KEY_PRESETS = {
       LK: "l",
       START: "enter",
       MODE: "rshift"
-    },
-    labels: {
-      UP: "W", DOWN: "S", LEFT: "A", RIGHT: "D",
-      HP: "U", RUN: "I", HK: "O",
-      LP: "J", BLK: "K", LK: "L",
-      START: "Enter", MODE: "RShift"
     }
   },
   arrows: {
@@ -140,87 +131,151 @@ export const KEY_PRESETS = {
       LK: "d",
       START: "enter",
       MODE: "space"
-    },
-    labels: {
-      UP: "↑", DOWN: "↓", LEFT: "←", RIGHT: "→",
-      HP: "Q", RUN: "W", HK: "E",
-      LP: "A", BLK: "S", LK: "D",
-      START: "Enter", MODE: "Space"
     }
   }
 };
 
-// Player 2 virtual RetroPad keys (collision-free single letters — avoids RetroArch num/keypad mismatch!)
-export const P2_KEYS_BY_ACTION = {
-  UP: "t",
-  DOWN: "g",
-  LEFT: "f",
-  RIGHT: "h",
-  HP: "r",
-  RUN: "y",
-  HK: "p",
-  LP: "v",
-  BLK: "b",
-  LK: "n",
-  START: "c",
-  MODE: "x"
+// Map KeyboardEvent.code -> RetroArch retroarch.cfg key name + human display label
+const SPECIAL_KEY_TABLE = {
+  up:           { code: "ArrowUp",       key: "ArrowUp",   keyCode: 38,  label: "↑" },
+  down:         { code: "ArrowDown",     key: "ArrowDown", keyCode: 40,  label: "↓" },
+  left:         { code: "ArrowLeft",     key: "ArrowLeft", keyCode: 37,  label: "←" },
+  right:        { code: "ArrowRight",    key: "ArrowRight",keyCode: 39,  label: "→" },
+  enter:        { code: "Enter",         key: "Enter",     keyCode: 13,  label: "Enter" },
+  space:        { code: "Space",         key: " ",         keyCode: 32,  label: "Space" },
+  shift:        { code: "ShiftLeft",     key: "Shift",     keyCode: 16,  label: "LShift" },
+  rshift:       { code: "ShiftRight",    key: "Shift",     keyCode: 16,  label: "RShift" },
+  ctrl:         { code: "ControlLeft",   key: "Control",   keyCode: 17,  label: "LCtrl" },
+  rctrl:        { code: "ControlRight",  key: "Control",   keyCode: 17,  label: "RCtrl" },
+  alt:          { code: "AltLeft",       key: "Alt",       keyCode: 18,  label: "LAlt" },
+  ralt:         { code: "AltRight",      key: "Alt",       keyCode: 18,  label: "RAlt" },
+  tab:          { code: "Tab",           key: "Tab",       keyCode: 9,   label: "Tab" },
+  backspace:    { code: "Backspace",     key: "Backspace", keyCode: 8,   label: "Bksp" },
+  semicolon:    { code: "Semicolon",     key: ";",         keyCode: 186, label: ";" },
+  quote:        { code: "Quote",         key: "'",         keyCode: 222, label: "'" },
+  comma:        { code: "Comma",         key: ",",         keyCode: 188, label: "," },
+  period:       { code: "Period",        key: ".",         keyCode: 190, label: "." },
+  slash:        { code: "Slash",         key: "/",         keyCode: 191, label: "/" },
+  leftbracket:  { code: "BracketLeft",   key: "[",         keyCode: 219, label: "[" },
+  rightbracket: { code: "BracketRight",  key: "]",         keyCode: 221, label: "]" },
+  minus:        { code: "Minus",         key: "-",         keyCode: 189, label: "-" },
+  equals:       { code: "Equal",         key: "=",         keyCode: 187, label: "=" },
+  backquote:    { code: "Backquote",     key: "`",         keyCode: 192, label: "`" },
+  insert:       { code: "Insert",        key: "Insert",    keyCode: 45,  label: "Ins" },
+  del:          { code: "Delete",        key: "Delete",    keyCode: 46,  label: "Del" },
+  home:         { code: "Home",          key: "Home",      keyCode: 36,  label: "Home" },
+  end:          { code: "End",           key: "End",       keyCode: 35,  label: "End" },
+  pageup:       { code: "PageUp",        key: "PageUp",    keyCode: 33,  label: "PgUp" },
+  pagedown:     { code: "PageDown",      key: "PageDown",  keyCode: 34,  label: "PgDn" },
+  keypad0:      { code: "Numpad0",       key: "0",         keyCode: 96,  label: "Num0" },
+  keypad1:      { code: "Numpad1",       key: "1",         keyCode: 97,  label: "Num1" },
+  keypad2:      { code: "Numpad2",       key: "2",         keyCode: 98,  label: "Num2" },
+  keypad3:      { code: "Numpad3",       key: "3",         keyCode: 99,  label: "Num3" },
+  keypad4:      { code: "Numpad4",       key: "4",         keyCode: 100, label: "Num4" },
+  keypad5:      { code: "Numpad5",       key: "5",         keyCode: 101, label: "Num5" },
+  keypad6:      { code: "Numpad6",       key: "6",         keyCode: 102, label: "Num6" },
+  keypad7:      { code: "Numpad7",       key: "7",         keyCode: 103, label: "Num7" },
+  keypad8:      { code: "Numpad8",       key: "8",         keyCode: 104, label: "Num8" },
+  keypad9:      { code: "Numpad9",       key: "9",         keyCode: 105, label: "Num9" },
+  kp_enter:     { code: "NumpadEnter",   key: "Enter",     keyCode: 13,  label: "NumEnt" },
+  kp_plus:      { code: "NumpadAdd",     key: "+",         keyCode: 107, label: "Num+" },
+  kp_minus:     { code: "NumpadSubtract",key: "-",         keyCode: 109, label: "Num-" }
 };
 
-const SPECIAL_KEY_CODES = {
-  up: { code: "ArrowUp", key: "ArrowUp", keyCode: 38 },
-  down: { code: "ArrowDown", key: "ArrowDown", keyCode: 40 },
-  left: { code: "ArrowLeft", key: "ArrowLeft", keyCode: 37 },
-  right: { code: "ArrowRight", key: "ArrowRight", keyCode: 39 },
-  enter: { code: "Enter", key: "Enter", keyCode: 13 },
-  space: { code: "Space", key: " ", keyCode: 32 },
-  rshift: { code: "ShiftRight", key: "Shift", keyCode: 16 },
-  rctrl: { code: "ControlRight", key: "Control", keyCode: 17 },
-  tab: { code: "Tab", key: "Tab", keyCode: 9 },
-  leftbracket: { code: "BracketLeft", key: "[", keyCode: 219 },
-  rightbracket: { code: "BracketRight", key: "]", keyCode: 221 },
-  comma: { code: "Comma", key: ",", keyCode: 188 },
-  period: { code: "Period", key: ".", keyCode: 190 }
-};
+const CODE_TO_RA = new Map();
+for (const [ra, info] of Object.entries(SPECIAL_KEY_TABLE)) {
+  CODE_TO_RA.set(info.code, ra);
+}
+
+export function eventCodeToRetroarchKey(code) {
+  if (!code) return null;
+  if (CODE_TO_RA.has(code)) return CODE_TO_RA.get(code);
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
+  if (/^Digit[0-9]$/.test(code)) return `num${code.slice(5)}`;
+  return null;
+}
 
 export function retroarchKeyToEventInit(raKey) {
   if (!raKey) return null;
-  if (SPECIAL_KEY_CODES[raKey]) return SPECIAL_KEY_CODES[raKey];
+  if (SPECIAL_KEY_TABLE[raKey]) return SPECIAL_KEY_TABLE[raKey];
   if (raKey.length === 1 && /[a-z]/i.test(raKey)) {
     const up = raKey.toUpperCase();
-    return { code: `Key${up}`, key: raKey.toLowerCase(), keyCode: up.charCodeAt(0) };
+    return { code: `Key${up}`, key: raKey.toLowerCase(), keyCode: up.charCodeAt(0), label: up };
+  }
+  if (/^num[0-9]$/.test(raKey)) {
+    const d = raKey.slice(3);
+    return { code: `Digit${d}`, key: d, keyCode: 48 + Number(d), label: d };
   }
   return null;
 }
 
-// Build RetroArch keybindings dynamically for the active console so P1 & P2 keep the EXACT
-// same fighting-game key positions on BOTH Sega Mega Drive and PlayStation 1!
-export function buildRetroarchInputConfig(consoleId, presetId) {
+export function retroarchKeyToLabel(raKey) {
+  const info = retroarchKeyToEventInit(raKey);
+  return info ? info.label : String(raKey || "?").toUpperCase();
+}
+
+export function getActiveP1KeyMap(presetId, customKeys = null) {
+  const base = (KEY_PRESETS[presetId] || KEY_PRESETS.wasd_arrows).keys;
+  if (!customKeys || typeof customKeys !== "object") return { ...base };
+  return { ...base, ...customKeys };
+}
+
+export function getActiveP1Labels(presetId, customKeys = null) {
+  const keyMap = getActiveP1KeyMap(presetId, customKeys);
+  const out = {};
+  for (const act of ACTIONS_ORDER) {
+    out[act] = retroarchKeyToLabel(keyMap[act]);
+  }
+  return out;
+}
+
+// Dynamically allocate 12 collision-free single-letter/punctuation keys for Player 2
+// so Player 1 can bind ANY key on the keyboard without ever breaking AI Partner input!
+const P2_CANDIDATE_POOL = [
+  "t", "g", "f", "h", "r", "y", "p", "v", "b", "n", "c", "x", "z",
+  "u", "i", "o", "j", "k", "l", "q", "e",
+  "comma", "period", "slash", "semicolon", "quote", "leftbracket", "rightbracket", "minus", "equals"
+];
+
+export function allocateP2KeyMap(p1KeyMap) {
+  const used = new Set(Object.values(p1KeyMap || {}));
+  used.add("m"); // Keep M hotkey free
+  const free = P2_CANDIDATE_POOL.filter((k) => !used.has(k));
+  const map = {};
+  ACTIONS_ORDER.forEach((act, idx) => {
+    map[act] = free[idx] || P2_CANDIDATE_POOL[idx];
+  });
+  return map;
+}
+
+export function buildRetroarchInputConfig(consoleId, presetId, customKeys = null) {
   const sys = CONSOLES[consoleId] || CONSOLES.md;
-  const preset = KEY_PRESETS[presetId] || KEY_PRESETS.wasd_arrows;
+  const p1Map = getActiveP1KeyMap(presetId, customKeys);
+  const p2Map = allocateP2KeyMap(p1Map);
   const cfg = { ...sys.extraRetroarchConfig };
 
   for (const [action, rpBtn] of Object.entries(sys.actionToRetroPad)) {
-    const p1Key = preset.keys[action];
-    const p2Key = P2_KEYS_BY_ACTION[action];
-    if (p1Key) cfg[`input_player1_${rpBtn}`] = p1Key;
-    if (p2Key) cfg[`input_player2_${rpBtn}`] = p2Key;
-  }
-
-  // Extra convenience for PS1: mirror R1 & R2 without colliding with P2 letter keys
-  if (consoleId === "psx") {
-    cfg.input_player1_r = "leftbracket";
-    cfg.input_player1_r2 = "rightbracket";
-    cfg.input_player2_r = "comma";
-    cfg.input_player2_r2 = "period";
+    if (p1Map[action]) cfg[`input_player1_${rpBtn}`] = p1Map[action];
+    if (p2Map[action]) cfg[`input_player2_${rpBtn}`] = p2Map[action];
   }
 
   return cfg;
 }
 
-export function getKeyEventForRetroPad(consoleId, presetId, player, rpBtn) {
-  const cfg = buildRetroarchInputConfig(consoleId, presetId);
+export function getKeyEventForRetroPad(consoleId, presetId, player, rpBtn, customKeys = null) {
+  const cfg = buildRetroarchInputConfig(consoleId, presetId, customKeys);
   const raKey = cfg[`input_player${player}_${rpBtn}`];
   return retroarchKeyToEventInit(raKey);
+}
+
+export function buildCodeToP1ActionMap(presetId, customKeys = null) {
+  const p1Map = getActiveP1KeyMap(presetId, customKeys);
+  const out = new Map();
+  for (const [act, raKey] of Object.entries(p1Map)) {
+    const info = retroarchKeyToEventInit(raKey);
+    if (info?.code) out.set(info.code, act);
+  }
+  return out;
 }
 
 export function detectConsoleFromFile(fileName, fileSize = 0, forced = "auto") {

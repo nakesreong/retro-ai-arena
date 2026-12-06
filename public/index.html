@@ -255,6 +255,14 @@
             <option value="wasd">WASD + U I O / J K L</option>
             <option value="arrows">Arrows Move + Q W E / A S D Strikes</option>
           </select>
+          <div class="remap-header">
+            <span id="lbl-remap-hint" class="setting-note">Click any action below and press a key to remap (Esc cancels):</span>
+            <button id="btn-reset-keys" class="btn btn-ghost btn-xs" type="button">↺ Reset</button>
+          </div>
+          <div class="remap-grid" id="remap-grid"></div>
+          <div class="remap-actions hidden" id="remap-apply-bar">
+            <button id="btn-apply-keys" class="btn btn-accent" type="button">✅ Apply New Controls to Running Game</button>
+          </div>
           <p id="key-preset-note" class="setting-note"></p>
         </div>
 

@@ -15,8 +15,11 @@ npm start       # serves http://localhost:8765 (and LAN URL for mobile PWA)
 
 ## Watching & Playing Live as Player 2
 While the browser tab is open, `server.js` continuously updates:
-- `live_state/match_state.json` — current console (`md` / `psx`), match detection, P1/P2 HP (`0..100`), estimated fighter distance (`close` / `mid` / `far`), jump detection, active tactic, and recent events.
-- `live_state/frame.png` — latest rendered arena screenshot (inspectable via your IDE's file viewer / `read_file`).
+- `live_state/telemetry.json` & `GET /api/telemetry` — **primary ultra-fast combat telemetry (~250ms, ~150 bytes)**: `inMatch`, `round`, `roundSec`, `p1Hp`, `p2Hp`, `hpLeadP2`, `p1DmgTaken3s`, `p2DmgTaken3s`, `distance`, `cornered`, `p1BlockingNow`, `p1RunningNow`, `p1JumpedRecently`, `p1RecentInputs`, `p1SpecialsSeen` (live detection of uppercuts, sweeps, teleports, projectiles), and `p1Stats` (`punches`, `kicks`, `blocks`, `jumps`, `blockRatio`). **Prefer reading `telemetry.json` on most ticks and peek `frame.png` occasionally** (round start to see fighters/stage, and round end to see the finish!).
+- `live_state/frame.png` & `GET /api/frame.png` — periodic rendered arena screenshot (~2.2s, inspectable via `read_file`).
+- `live_state/match_state.json` & `GET /api/state` — high-level session state.
+- `live_state/match_log.jsonl` & `GET /api/log` — persistent chronological event log of matches, HP swings, detected specials, and AI remarks.
+- `POST /api/match/summary` — save a formatted Markdown chronicle into `live_state/match_history/`.
 
 ### Local HTTP Control Endpoints (`http://localhost:8765`)
 - `GET /api/state` — current match telemetry & connected browser status.

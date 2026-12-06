@@ -19,8 +19,9 @@ Most retro emulators give you a faceless, input-reading 1995 CPU that cheats on 
   - **Sega Mega Drive / Genesis** (`genesis_plus_gx`, full 6-button arcade pad support)
   - **PlayStation 1 (PSX)** (`pcsx_rearmed`, supports `.chd`, `.pbp`, `.iso`, and multi-track `.cue` + `.bin`, with built-in HLE BIOS + optional user BIOS in `./bios/`)
 - **Unified 6-Button Fighting Controls** across both consoles (`HP / LP / HK / LK / BLK / RUN`):
-  - **Desktop Keyboard:** `WASD` + `U I O / J K L` (exact 2×3 mirror of a 6-button arcade pad) or `Arrows` + `Q W E / A S D`
+  - **Desktop Keyboard + Interactive Key Remapper:** Click any action in Settings (`⚙️`) and press any key to remap (`WASD + Arrows + RShift/RCtrl`, `WASD + UIO/JKL`, or custom — Player 2 dynamically allocates collision-free keys automatically!)
   - **Mobile Fullscreen PWA:** Install directly to your phone's Home Screen over Wi-Fi; features a **gliding 8-way touch D-pad** (pull off quarter-circles without lifting your thumb), ergonomic 6-button arc with haptics, and quick-special macros
+- **Lightweight Real-Time Combat Telemetry (`GET /api/telemetry`) + Persistent Match Chronicles:** Tracks Player 1 inputs, special move attempts, block ratio, HP swings, cornering, and round history in tiny JSON (~150 bytes) so AI agents react fast without burning vision tokens on every tick, and save match summaries in `live_state/match_history/`
 - **CRT Tube / Crisp Pixel / Soft Retro Filters** so 90s digitized sprites look rich and alive on modern monitors
 - **Customizable AI Partner Identity & Bilingual UI (`EN / RU`):** Name Player 1 and your AI Partner, pick or customize their personality, and use `2P Start` + `Pick 2P` to have your AI join 2-Player Versus matches seamlessly
 - **Quick Save / Load States** (`F5` / `F8`) & offline `IndexedDB` caching
