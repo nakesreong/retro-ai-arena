@@ -12,11 +12,35 @@ const PUBLIC_DIR = path.join(ROOT_DIR, "public");
 const ROMS_DIR = path.join(ROOT_DIR, "roms");
 const BIOS_DIR = path.join(ROOT_DIR, "bios");
 const LIVE_DIR = path.join(ROOT_DIR, "live_state");
+const HISTORY_DIR = path.join(LIVE_DIR, "match_history");
+const MATCH_LOG_PATH = path.join(LIVE_DIR, "match_log.jsonl");
 const CORES_DIR = path.join(PUBLIC_DIR, "cores");
 
 fs.mkdirSync(ROMS_DIR, { recursive: true });
 fs.mkdirSync(BIOS_DIR, { recursive: true });
 fs.mkdirSync(LIVE_DIR, { recursive: true });
+fs.mkdirSync(HISTORY_DIR, { recursive: true });
+
+function appendMatchLog(entry) {
+  try {
+    const line = JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n";
+    fs.appendFileSync(MATCH_LOG_PATH, line, "utf8");
+  } catch {
+    // Non-fatal
+  }
+}
+
+function readRecentMatchLog(limit = 60) {
+  try {
+    if (!fs.existsSync(MATCH_LOG_PATH)) return [];
+    const lines = fs.readFileSync(MATCH_LOG_PATH, "utf8").trim().split(/\r?\n/).filter(Boolean);
+    return lines.slice(-limit).map((l) => {
+      try { return JSON.parse(l); } catch { return { raw: l }; }
+    });
+  } catch {
+    return [];
+  }
+}
 
 // Minimal .env loader (no external dependency)
 function loadEnvFile() {
@@ -445,11 +469,40 @@ const server = http.createServer(async (req, res) => {
     return res.end(latestFrameBuffer);
   }
 
+  if (req.method === "GET" && pathname === "/api/log") {
+    const limit = Math.min(200, Math.max(10, Number(reqUrl.searchParams.get("limit") || 60)));
+    return sendJson(res, 200, { entries: readRecentMatchLog(limit) });
+  }
+
+  if (req.method === "POST" && pathname === "/api/match/summary") {
+    try {
+      const body = await readJsonBody(req);
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      const outPath = path.join(HISTORY_DIR, `match_${stamp}.md`);
+      const md = [
+        `# Match Chronicle — ${new Date().toISOString()}`,
+        `- **ROM:** ${latestState.romName || "unknown"} (${latestState.system || "md"})`,
+        `- **Players:** ${latestState.playerName || "Player 1"} vs ${latestState.partnerName || "Partner AI"}`,
+        `- **Final HP Snapshot:** P1=${latestState.p1Hp}% | P2=${latestState.p2Hp}%`,
+        "",
+        "## Agent Notes & Highlights",
+        body.summary || "(no summary provided)",
+        ""
+      ].join("\n");
+      fs.writeFileSync(outPath, md, "utf8");
+      appendMatchLog({ event: "match_summary_saved", file: path.basename(outPath), summary: body.summary || "" });
+      return sendJson(res, 200, { ok: true, file: outPath });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
   // Local Agent Bridge command endpoint (both /api/partner/command and legacy /api/tiger/command)
   if (req.method === "POST" && (pathname === "/api/partner/command" || pathname === "/api/tiger/command")) {
     try {
       const cmd = await readJsonBody(req);
       const delivered = broadcastCommand(cmd);
+      appendMatchLog({ event: "partner_command", cmd, p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp });
       if (cmd.type === "say" && cmd.text) {
         latestState.lastTaunt = cmd.text;
         persistLiveState();
@@ -532,12 +585,22 @@ wss.on("connection", (ws) => {
     try {
       const msg = JSON.parse(raw.toString("utf8"));
       if (msg.kind === "state" && msg.payload) {
+        const prevInMatch = latestState.inMatch;
+        const prevP1 = latestState.p1Hp;
+        const prevP2 = latestState.p2Hp;
         latestState = {
           ...latestState,
           ...msg.payload,
           connected: true,
           updatedAt: new Date().toISOString()
         };
+        if (!prevInMatch && latestState.inMatch) {
+          appendMatchLog({ event: "match_started", rom: latestState.romName, p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp });
+        } else if (prevInMatch && !latestState.inMatch) {
+          appendMatchLog({ event: "match_ended", rom: latestState.romName, p1Hp: prevP1, p2Hp: prevP2 });
+        } else if (latestState.inMatch && (Math.abs(latestState.p1Hp - prevP1) >= 8 || Math.abs(latestState.p2Hp - prevP2) >= 8)) {
+          appendMatchLog({ event: "hp_swing", p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp, distance: latestState.distance });
+        }
         persistLiveState();
       } else if (msg.kind === "frame" && typeof msg.dataUrl === "string") {
         const comma = msg.dataUrl.indexOf(",");

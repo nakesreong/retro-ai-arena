@@ -180,11 +180,12 @@ export class ArenaVision {
         }
       }
 
-      if (leftW > 900) {
+      if (leftW > 1400) {
         const nx = leftXSum / leftW / w;
         p1X = p1X * 0.65 + nx * 0.35;
-        p1Motion = Math.min(1, leftW / 24000);
-        p1Airborne = leftUpper / leftW > 0.42 && leftW > 2200;
+        p1Motion = Math.min(1, leftW / 26000);
+        // Stricter airborne threshold so animated arena torches/skies don't false-trigger jumps
+        p1Airborne = leftUpper / leftW > 0.62 && leftW > 4500;
       }
       if (rightW > 900) {
         const nx = rightXSum / rightW / w;

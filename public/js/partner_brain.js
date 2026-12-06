@@ -249,7 +249,7 @@ export class PartnerBrain {
     this.activeTactic = "playful";
     this.p1Fighter = "Kung Lao";
 
-    this.cortexProvider = "local"; // local | gemini | openai_compat
+    this.cortexProvider = "agent"; // agent (Antigravity live, zero canned quips) | local | gemini | openai_compat
     this.apiKey = "";
     this.customEndpoint = "";
     this.customModel = "";
@@ -449,6 +449,8 @@ export class PartnerBrain {
   }
 
   _sayBanter(bucket, force = false) {
+    // In Live Agent mode, NEVER emit canned JS templates — only real AI remarks via Local Bridge!
+    if (this.cortexProvider === "agent") return;
     const langSet = BANTER[this.lang] || BANTER.en;
     const personaSet = langSet[this.persona] || langSet.playful;
     const list = personaSet[bucket] || langSet.playful[bucket] || [];
@@ -598,6 +600,15 @@ export class PartnerBrain {
       }
     } else {
       nextTactic = this.selectedTactic;
+    }
+
+    if (this.cortexProvider === "agent") {
+      this.onCortexMode?.("LIVE AGENT");
+      if (nextTactic !== this.activeTactic) {
+        this.activeTactic = nextTactic;
+        this.onTacticChange?.(nextTactic);
+      }
+      return;
     }
 
     if (this.cortexProvider !== "local") {

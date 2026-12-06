@@ -3,7 +3,8 @@
 
 export class PartnerVoice {
   constructor() {
-    this.enabled = localStorage.getItem("arena_voice_enabled") !== "false";
+    // Off by default — user requested no robotic browser TTS unless explicitly toggled on
+    this.enabled = localStorage.getItem("arena_voice_enabled_v2") === "true";
     this.lang = "en";
     this.voices = [];
     this.lastSpokenAt = 0;
@@ -23,7 +24,7 @@ export class PartnerVoice {
 
   setEnabled(flag) {
     this.enabled = Boolean(flag);
-    localStorage.setItem("arena_voice_enabled", String(this.enabled));
+    localStorage.setItem("arena_voice_enabled_v2", String(this.enabled));
     if (!this.enabled) this.stop();
   }
 

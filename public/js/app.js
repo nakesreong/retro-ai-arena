@@ -65,7 +65,7 @@ const prefs = {
   shader: localStorage.getItem("arena_shader") || "crt",
   p1Fighter: localStorage.getItem("arena_p1_fighter") || "Kung Lao",
   touchOpacity: Number(localStorage.getItem("arena_touch_opacity") || "0.78"),
-  cortexProvider: localStorage.getItem("arena_cortex_provider") || "local",
+  cortexProvider: localStorage.getItem("arena_cortex_provider_v2") || "agent",
   apiKey: localStorage.getItem("arena_api_key") || "",
   customEndpoint: localStorage.getItem("arena_custom_endpoint") || "",
   customModel: localStorage.getItem("arena_custom_model") || "",
@@ -324,9 +324,10 @@ function applyLanguage() {
   $("lbl-touch-opacity").textContent = tr.lblTouchOpacity;
 
   $("lbl-cortex-provider").textContent = tr.lblCortexProvider;
-  $("sel-cortex-provider").options[0].textContent = tr.providerLocal;
-  $("sel-cortex-provider").options[1].textContent = tr.providerGemini;
-  $("sel-cortex-provider").options[2].textContent = tr.providerOpenai;
+  $("sel-cortex-provider").options[0].textContent = tr.providerAgent;
+  $("sel-cortex-provider").options[1].textContent = tr.providerLocal;
+  $("sel-cortex-provider").options[2].textContent = tr.providerGemini;
+  $("sel-cortex-provider").options[3].textContent = tr.providerOpenai;
   $("lbl-api-key").textContent = tr.lblApiKey;
   $("lbl-custom-endpoint").textContent = tr.lblCustomEndpoint;
   $("lbl-custom-model").textContent = tr.lblCustomModel;
@@ -576,7 +577,8 @@ function onVisionTick() {
       );
     }
 
-    if (prefs.streamFrames && now - lastFrameSentAt >= 1500) {
+    const frameInterval = v.inMatch ? 700 : 1400;
+    if (prefs.streamFrames && now - lastFrameSentAt >= frameInterval) {
       lastFrameSentAt = now;
       const dataUrl = vision.captureFrameDataUrl(480);
       if (dataUrl) ws.send(JSON.stringify({ kind: "frame", dataUrl }));
@@ -685,7 +687,9 @@ async function refreshServerInfo() {
       ? urls.map((u) => `<div>${u}</div>`).join("")
       : `<div>http://localhost:${info.port}</div>`;
 
-    if (prefs.cortexProvider === "gemini" && (prefs.apiKey || info.geminiConfigured)) {
+    if (prefs.cortexProvider === "agent") {
+      cortexBadgeEl.textContent = "LIVE AGENT";
+    } else if (prefs.cortexProvider === "gemini" && (prefs.apiKey || info.geminiConfigured)) {
       cortexBadgeEl.textContent = "GEMINI API READY";
     } else if (prefs.cortexProvider === "openai_compat" && (prefs.customEndpoint || info.openaiCompatConfigured)) {
       cortexBadgeEl.textContent = "LLM API READY";
@@ -729,7 +733,7 @@ function connectBridge() {
 }
 
 function syncCloudFieldsUi() {
-  const show = prefs.cortexProvider !== "local";
+  const show = prefs.cortexProvider === "gemini" || prefs.cortexProvider === "openai_compat";
   $("cloud-cortex-fields").classList.toggle("hidden", !show);
   $("compat-endpoint-wrap").classList.toggle("hidden", prefs.cortexProvider !== "openai_compat");
 }
@@ -1000,7 +1004,7 @@ function bindUiEvents() {
 
   $("sel-cortex-provider").addEventListener("change", (e) => {
     prefs.cortexProvider = e.target.value;
-    localStorage.setItem("arena_cortex_provider", prefs.cortexProvider);
+    localStorage.setItem("arena_cortex_provider_v2", prefs.cortexProvider);
     syncCloudFieldsUi();
     syncPartnerConfig();
     refreshServerInfo();

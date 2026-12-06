@@ -56,7 +56,7 @@
           <button id="btn-pause" class="btn btn-ghost" title="Pause" disabled>⏸</button>
           <button id="btn-reset" class="btn btn-ghost" title="Reset" disabled>↺</button>
           <button id="btn-touch-toggle" class="btn btn-ghost" title="Toggle Touch Controller">📱</button>
-          <button id="btn-voice-toggle" class="btn btn-partner active" title="Toggle AI Partner Voice (TTS)">🔊 Voice</button>
+          <button id="btn-voice-toggle" class="btn btn-partner" title="Toggle Browser TTS (Off by default)">🔇 Muted</button>
           <button id="btn-feed-toggle" class="btn btn-ghost active" title="Show/Hide Live Commentary Feed">💬</button>
           <button id="btn-movelist" class="btn btn-crimson">📜 Moves</button>
           <button id="btn-lang" class="btn btn-ghost" title="Switch EN / RU">EN</button>
@@ -282,7 +282,8 @@
         <div class="setting-block">
           <label for="sel-cortex-provider" id="lbl-cortex-provider">AI Cortex Backend (100% ToS-Clean)</label>
           <select id="sel-cortex-provider" class="input-full">
-            <option value="local">Offline Local Cortex (Zero API calls)</option>
+            <option value="agent">Live Agent Mode (Antigravity / IDE — zero canned lines)</option>
+            <option value="local">Offline Local Cortex (Built-in banter, 0 API calls)</option>
             <option value="gemini">Official Google Gemini API (Google AI Studio key)</option>
             <option value="openai_compat">OpenAI-Compatible / Local Ollama / LM Studio</option>
           </select>
