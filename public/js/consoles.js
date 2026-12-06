@@ -125,21 +125,45 @@ export const KEY_PRESETS = {
   }
 };
 
-// Player 2 virtual RetroPad keys (Numpad — never collides with Player 1)
-const P2_KEYS_BY_ACTION = {
-  UP: "num8",
-  DOWN: "num2",
-  LEFT: "num4",
-  RIGHT: "num6",
-  HP: "num7",
-  RUN: "num5",
-  HK: "num9",
-  LP: "num1",
-  BLK: "num0",
-  LK: "num3",
-  START: "kp_enter",
-  MODE: "kp_plus"
+// Player 2 virtual RetroPad keys (collision-free single letters — avoids RetroArch num/keypad mismatch!)
+export const P2_KEYS_BY_ACTION = {
+  UP: "t",
+  DOWN: "g",
+  LEFT: "f",
+  RIGHT: "h",
+  HP: "r",
+  RUN: "y",
+  HK: "p",
+  LP: "v",
+  BLK: "b",
+  LK: "n",
+  START: "c",
+  MODE: "x"
 };
+
+const SPECIAL_KEY_CODES = {
+  up: { code: "ArrowUp", key: "ArrowUp", keyCode: 38 },
+  down: { code: "ArrowDown", key: "ArrowDown", keyCode: 40 },
+  left: { code: "ArrowLeft", key: "ArrowLeft", keyCode: 37 },
+  right: { code: "ArrowRight", key: "ArrowRight", keyCode: 39 },
+  enter: { code: "Enter", key: "Enter", keyCode: 13 },
+  space: { code: "Space", key: " ", keyCode: 32 },
+  rshift: { code: "ShiftRight", key: "Shift", keyCode: 16 },
+  leftbracket: { code: "BracketLeft", key: "[", keyCode: 219 },
+  rightbracket: { code: "BracketRight", key: "]", keyCode: 221 },
+  comma: { code: "Comma", key: ",", keyCode: 188 },
+  period: { code: "Period", key: ".", keyCode: 190 }
+};
+
+export function retroarchKeyToEventInit(raKey) {
+  if (!raKey) return null;
+  if (SPECIAL_KEY_CODES[raKey]) return SPECIAL_KEY_CODES[raKey];
+  if (raKey.length === 1 && /[a-z]/i.test(raKey)) {
+    const up = raKey.toUpperCase();
+    return { code: `Key${up}`, key: raKey.toLowerCase(), keyCode: up.charCodeAt(0) };
+  }
+  return null;
+}
 
 // Build RetroArch keybindings dynamically for the active console so P1 & P2 keep the EXACT
 // same fighting-game key positions on BOTH Sega Mega Drive and PlayStation 1!
@@ -155,15 +179,21 @@ export function buildRetroarchInputConfig(consoleId, presetId) {
     if (p2Key) cfg[`input_player2_${rpBtn}`] = p2Key;
   }
 
-  // Extra convenience for PS1: mirror R1=BLK (or unused) and R2=RUN
+  // Extra convenience for PS1: mirror R1 & R2 without colliding with P2 letter keys
   if (consoleId === "psx") {
-    cfg.input_player1_r = "p";
-    cfg.input_player1_r2 = "semicolon";
-    cfg.input_player2_r = "kp_minus";
-    cfg.input_player2_r2 = "kp_period";
+    cfg.input_player1_r = "leftbracket";
+    cfg.input_player1_r2 = "rightbracket";
+    cfg.input_player2_r = "comma";
+    cfg.input_player2_r2 = "period";
   }
 
   return cfg;
+}
+
+export function getKeyEventForRetroPad(consoleId, presetId, player, rpBtn) {
+  const cfg = buildRetroarchInputConfig(consoleId, presetId);
+  const raKey = cfg[`input_player${player}_${rpBtn}`];
+  return retroarchKeyToEventInit(raKey);
 }
 
 export function detectConsoleFromFile(fileName, fileSize = 0, forced = "auto") {

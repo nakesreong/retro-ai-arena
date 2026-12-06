@@ -6,6 +6,7 @@ import {
   CONSOLES,
   KEY_PRESETS,
   buildRetroarchInputConfig,
+  getKeyEventForRetroPad,
   detectConsoleFromFile
 } from "./consoles.js";
 import { FIGHTERS, formatMoveWithKeys } from "./movelists.js";
@@ -82,13 +83,31 @@ const t = () => I18N[prefs.lang] || I18N.en;
 patchCanvasPreserveDrawingBuffer(emuCanvas);
 const vision = new ArenaVision(emuCanvas);
 
+// Dispatch a real synthetic KeyboardEvent onto document so Emscripten's rwebinput
+// receives full code/key/keyCode/preventDefault without Nostalgist num/keypad bugs!
+function sendVirtualPad(type, rpBtn, player) {
+  if (!nostalgist) return;
+  if (type === "keydown" && isPaused) return;
+  const evInit = getKeyEventForRetroPad(activeSystem, prefs.preset, player, rpBtn);
+  if (evInit) {
+    const ev = new KeyboardEvent(type, {
+      code: evInit.code,
+      key: evInit.key,
+      keyCode: evInit.keyCode,
+      which: evInit.keyCode,
+      bubbles: true,
+      cancelable: true
+    });
+    document.dispatchEvent(ev);
+    return;
+  }
+  if (type === "keydown") nostalgist.pressDown({ button: rpBtn, player });
+  else nostalgist.pressUp({ button: rpBtn, player });
+}
+
 const partner = new PartnerBrain({
-  onPressP2: (rpBtn) => {
-    if (nostalgist && !isPaused) nostalgist.pressDown({ button: rpBtn, player: 2 });
-  },
-  onReleaseP2: (rpBtn) => {
-    if (nostalgist) nostalgist.pressUp({ button: rpBtn, player: 2 });
-  },
+  onPressP2: (rpBtn) => sendVirtualPad("keydown", rpBtn, 2),
+  onReleaseP2: (rpBtn) => sendVirtualPad("keyup", rpBtn, 2),
   onQuip: (text) => {
     partnerQuipEl.textContent = text;
   },
@@ -129,9 +148,9 @@ async function runP1Macro(macroName) {
   const back = facesRight ? "left" : "right";
 
   const tap = async (btns, ms = 75, gap = 25) => {
-    for (const b of btns) nostalgist.pressDown({ button: b, player: 1 });
+    for (const b of btns) sendVirtualPad("keydown", b, 1);
     await new Promise((r) => setTimeout(r, ms));
-    for (const b of btns) nostalgist.pressUp({ button: b, player: 1 });
+    for (const b of btns) sendVirtualPad("keyup", b, 1);
     if (gap) await new Promise((r) => setTimeout(r, gap));
   };
 
@@ -156,12 +175,8 @@ const touchPad = new TouchPadController({
   dpadEl: $("touch-dpad"),
   actionButtons: Array.from(document.querySelectorAll("[data-action]")),
   quickButtons: Array.from(document.querySelectorAll("[data-macro]")),
-  onPress: (rpBtn) => {
-    if (nostalgist && !isPaused) nostalgist.pressDown({ button: rpBtn, player: 1 });
-  },
-  onRelease: (rpBtn) => {
-    if (nostalgist) nostalgist.pressUp({ button: rpBtn, player: 1 });
-  },
+  onPress: (rpBtn) => sendVirtualPad("keydown", rpBtn, 1),
+  onRelease: (rpBtn) => sendVirtualPad("keyup", rpBtn, 1),
   onMacro: (macro) => runP1Macro(macro)
 });
 
@@ -709,8 +724,14 @@ function bindUiEvents() {
       : t().partnerDisabledMsg(prefs.partnerName);
   });
 
-  $("btn-p2-start").addEventListener("click", () => partner.pressStartP2());
-  $("btn-p2-pick").addEventListener("click", () => partner.randomPickFighterP2());
+  $("btn-p2-start").addEventListener("click", () => {
+    emuCanvas.focus();
+    partner.pressStartP2();
+  });
+  $("btn-p2-pick").addEventListener("click", () => {
+    emuCanvas.focus();
+    partner.randomPickFighterP2();
+  });
 
   $("sel-difficulty").addEventListener("change", (e) => {
     partner.setDifficulty(e.target.value);

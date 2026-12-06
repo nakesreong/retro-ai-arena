@@ -427,17 +427,19 @@ export class PartnerBrain {
   }
 
   async pressStartP2() {
-    await this.runSequence([{ hold: ["START"], ms: 140 }]);
+    await this.runSequence([{ hold: ["START"], ms: 160 }]);
   }
 
   async randomPickFighterP2() {
     const steps = [];
-    const hops = 2 + Math.floor(Math.random() * 5);
+    const hops = 3 + Math.floor(Math.random() * 6);
     const dirs = ["LEFT", "RIGHT", "UP", "DOWN"];
     for (let i = 0; i < hops; i++) {
-      steps.push({ hold: [pick(dirs)], ms: 90, gap: 80 });
+      steps.push({ hold: [pick(dirs)], ms: 120, gap: 90 });
     }
-    steps.push({ hold: ["START"], ms: 140 });
+    // Confirm with both LP (Sega A / PS1 X) and START for universal fighter-select support
+    steps.push({ hold: ["LP"], ms: 140, gap: 60 });
+    steps.push({ hold: ["START"], ms: 160 });
     await this.runSequence(steps);
     const msg =
       this.lang === "ru"
@@ -684,6 +686,11 @@ export class PartnerBrain {
         break;
       case "p2_pick":
         await this.randomPickFighterP2();
+        break;
+      case "p2_steps":
+        if (Array.isArray(cmd.steps) && cmd.steps.length > 0) {
+          await this.runSequence(cmd.steps);
+        }
         break;
     }
   }
