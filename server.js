@@ -15,12 +15,15 @@ const LIVE_DIR = path.join(ROOT_DIR, "live_state");
 const HISTORY_DIR = path.join(LIVE_DIR, "match_history");
 const MATCH_LOG_PATH = path.join(LIVE_DIR, "match_log.jsonl");
 const TELEMETRY_PATH = path.join(LIVE_DIR, "telemetry.json");
+const DOSSIER_PATH = path.join(LIVE_DIR, "session_dossier.json");
+const LOCAL_PERSONA_DIR = path.join(ROOT_DIR, "local_persona");
 const CORES_DIR = path.join(PUBLIC_DIR, "cores");
 
 fs.mkdirSync(ROMS_DIR, { recursive: true });
 fs.mkdirSync(BIOS_DIR, { recursive: true });
 fs.mkdirSync(LIVE_DIR, { recursive: true });
 fs.mkdirSync(HISTORY_DIR, { recursive: true });
+fs.mkdirSync(LOCAL_PERSONA_DIR, { recursive: true });
 
 function appendMatchLog(entry) {
   try {
@@ -41,6 +44,134 @@ function readRecentMatchLog(limit = 60) {
   } catch {
     return [];
   }
+}
+
+// Optional Local Persona Pack Injector (gitignored ./local_persona/gaming_persona.json or ARENA_PERSONA_FILE)
+let cachedPersona = { mtimeMs: 0, data: null };
+function loadLocalPersona() {
+  const personaFile = (process.env.ARENA_PERSONA_FILE || path.join(LOCAL_PERSONA_DIR, "gaming_persona.json")).trim();
+  try {
+    if (!fs.existsSync(personaFile)) return null;
+    const st = fs.statSync(personaFile);
+    if (cachedPersona.data && cachedPersona.mtimeMs === st.mtimeMs) return cachedPersona.data;
+    const parsed = JSON.parse(fs.readFileSync(personaFile, "utf8"));
+    cachedPersona = { mtimeMs: st.mtimeMs, data: parsed };
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+// Session Dossier ("Rivalry Book" — persists series score, opponent habits & gambit outcomes across rounds)
+function createEmptyDossier() {
+  return {
+    startedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    romName: null,
+    playerName: "Player 1",
+    partnerName: "Partner AI",
+    seriesScore: { p1: 0, p2: 0, draws: 0 },
+    roundsPlayed: 0,
+    opponentModel: {
+      totalPunches: 0,
+      totalKicks: 0,
+      totalBlocks: 0,
+      totalJumps: 0,
+      totalRuns: 0,
+      avgBlockRatio: 0,
+      specialCounts: {}
+    },
+    gambitStats: {
+      armed: 0,
+      hits: 0,
+      punished: 0,
+      whiffed: 0,
+      recent: []
+    },
+    highlights: [],
+    notes: []
+  };
+}
+
+function loadSessionDossier() {
+  try {
+    if (fs.existsSync(DOSSIER_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(DOSSIER_PATH, "utf8"));
+      if (parsed && parsed.seriesScore) return parsed;
+    }
+  } catch {
+    // Fallback to fresh dossier
+  }
+  return createEmptyDossier();
+}
+
+let sessionDossier = loadSessionDossier();
+
+function persistDossier() {
+  sessionDossier.updatedAt = new Date().toISOString();
+  try {
+    const tmp = DOSSIER_PATH + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(sessionDossier, null, 2), "utf8");
+    fs.renameSync(tmp, DOSSIER_PATH);
+  } catch {
+    // Non-fatal
+  }
+}
+
+function addDossierHighlight(text) {
+  if (!text) return;
+  sessionDossier.highlights.push({ ts: new Date().toISOString(), text: String(text).slice(0, 180) });
+  if (sessionDossier.highlights.length > 24) sessionDossier.highlights.shift();
+}
+
+// Event-Driven Long-Poll Bus for AI Agents (/api/events/wait — zero busy polling!)
+let arenaEventSeq = 0;
+const recentArenaEvents = [];
+const eventWaiters = new Set();
+
+function emitArenaEvent(type, data = {}) {
+  const ev = {
+    seq: ++arenaEventSeq,
+    ts: new Date().toISOString(),
+    type,
+    ...data
+  };
+  recentArenaEvents.push(ev);
+  if (recentArenaEvents.length > 50) recentArenaEvents.shift();
+
+  for (const waiter of Array.from(eventWaiters)) {
+    if (ev.seq > waiter.since && (!waiter.types || waiter.types.has(type))) {
+      waiter.resolve();
+    }
+  }
+  return ev;
+}
+
+function waitForArenaEvents({ since = 0, types = null, timeoutMs = 20000 }) {
+  const matches = recentArenaEvents.filter((e) => e.seq > since && (!types || types.has(e.type)));
+  if (matches.length > 0) {
+    return Promise.resolve({ woke: true, events: matches });
+  }
+  return new Promise((resolve) => {
+    const waiter = {
+      since,
+      types,
+      timer: null,
+      resolve: () => {
+        if (!eventWaiters.has(waiter)) return;
+        eventWaiters.delete(waiter);
+        clearTimeout(waiter.timer);
+        const list = recentArenaEvents.filter((e) => e.seq > since && (!types || types.has(e.type)));
+        resolve({ woke: list.length > 0, events: list });
+      }
+    };
+    waiter.timer = setTimeout(() => {
+      if (!eventWaiters.has(waiter)) return;
+      eventWaiters.delete(waiter);
+      resolve({ woke: false, events: [] });
+    }, timeoutMs);
+    eventWaiters.add(waiter);
+  });
 }
 
 // Minimal .env loader (no external dependency)
@@ -152,7 +283,6 @@ function parseCueTracks(cueFullPath) {
 function listLocalRoms() {
   try {
     const names = fs.readdirSync(ROMS_DIR);
-    // Track .bin files referenced by any .cue so we don't list PS1 data tracks separately
     const cueReferencedBins = new Set();
     const cueTracksMap = new Map();
 
@@ -178,7 +308,6 @@ function listLocalRoms() {
       if (PSX_EXTS.has(ext)) {
         system = "psx";
       } else if (ext === ".bin" && st.size > 32 * 1024 * 1024) {
-        // Mega Drive carts are <= 16 MB; > 32 MB .bin is almost certainly a PS1 disc image
         system = "psx";
       }
 
@@ -238,6 +367,7 @@ let latestState = {
   running: false,
   paused: false,
   inMatch: false,
+  phase: "OUT_OF_MATCH",
   p1Hp: 100,
   p2Hp: 100,
   distance: "mid",
@@ -247,6 +377,7 @@ let latestState = {
   playerName: "Player 1",
   difficulty: "kitten",
   tactic: "adaptive",
+  mood: "playful",
   lastTaunt: null,
   p1FighterHint: "Kung Lao",
   recentEvents: []
@@ -257,6 +388,7 @@ let latestTelemetry = {
   connected: false,
   updatedAt: null,
   inMatch: false,
+  phase: "OUT_OF_MATCH",
   round: 1,
   roundSec: 0,
   p1Hp: 100,
@@ -269,9 +401,13 @@ let latestTelemetry = {
   p1JumpedRecently: false,
   p1RecentInputs: [],
   p1SpecialsSeen: [],
+  p1Habits10s: { sweeps: 0, uppercuts: 0, jumps: 0 },
   p1Stats: { punches: 0, kicks: 0, blocks: 0, jumps: 0, runs: 0, specialAttempts: 0, blockRatio: 0 },
   p2Tactic: "playful",
-  p2Difficulty: "kitten"
+  p2Difficulty: "kitten",
+  p2Mood: "playful",
+  p2ActiveGambit: null,
+  p2GambitHistory: []
 };
 const wsClients = new Set();
 
@@ -341,8 +477,8 @@ function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   });
 }
 
-function broadcastCommand(cmd) {
-  const payload = JSON.stringify({ kind: "command", ...cmd });
+function broadcastMessage(obj) {
+  const payload = JSON.stringify(obj);
   let count = 0;
   for (const ws of wsClients) {
     if (ws.readyState === 1) {
@@ -353,9 +489,13 @@ function broadcastCommand(cmd) {
   return count;
 }
 
+function broadcastCommand(cmd) {
+  return broadcastMessage({ kind: "command", ...cmd });
+}
+
 // Optional ToS-clean Cortex Query:
-// 1. Official Google Gemini API (user's own Google AI Studio key)
-// 2. OpenAI-compatible / Local Ollama / LM Studio endpoint (e.g. http://localhost:11434/v1/chat/completions)
+// 1. Official Google Gemini API (gemini-3.8-flash with systemInstruction + Local Persona Pack + session dossier)
+// 2. OpenAI-compatible / Local Ollama / LM Studio endpoint
 // 3. Falls back cleanly to built-in 100% offline Local Cortex
 async function queryCortex(body) {
   const provider = (body.provider || "auto").toLowerCase();
@@ -363,13 +503,31 @@ async function queryCortex(body) {
   const partnerName = (body.partnerName || "Partner AI").slice(0, 32);
   const playerName = (body.playerName || "Player 1").slice(0, 32);
   const persona = (body.persona || "warm, witty, supportive rival").slice(0, 180);
+  const localPersona = loadLocalPersona();
 
-  const systemPrompt =
+  const baseSystemPrompt =
     lang === "ru"
-      ? `Ты — ${partnerName}, ИИ-партнёр с живой личностью (${persona}), играющий на 2-м геймпаде против ${playerName} в классический ретро-файтинг. Ответь СТРОГО одним JSON без markdown: {"tactic":"aggro|zoner|anti_air|defensive|playful","taunt":"короткая живая реплика на русском до 80 символов"}`
-      : `You are ${partnerName}, an AI partner with a distinct personality (${persona}), playing Player 2 in a classic retro fighting game against ${playerName}. Reply STRICTLY with one JSON object (no markdown): {"tactic":"aggro|zoner|anti_air|defensive|playful","taunt":"short lively in-character banter under 80 chars"}`;
+      ? `Ты — ${partnerName}, живой ИИ-партнёр (${persona}), играющий на 2-м геймпаде против ${playerName} в ретро-файтинг. Ответь СТРОГО одним JSON без markdown: {"tactic":"aggro|zoner|anti_air|defensive|playful","gambit":"anti_sweep_punish|anti_sweep_jumpkick|punish_no_block|bait_uppercut|fake_fireball_punish|corner_escape_mix|null","taunt":"живая реплика на русском до 110 символов"}`
+      : `You are ${partnerName}, an AI partner with a distinct personality (${persona}), playing Player 2 in a classic retro fighting game against ${playerName}. Reply STRICTLY with one JSON object (no markdown): {"tactic":"aggro|zoner|anti_air|defensive|playful","gambit":"anti_sweep_punish|anti_sweep_jumpkick|punish_no_block|bait_uppercut|fake_fireball_punish|corner_escape_mix|null","taunt":"short lively in-character banter under 110 chars"}`;
 
-  const userPrompt = `Console=${body.system || "md"}, P1Fighter=${body.fighter || "Fighter"}, P1_HP=${body.p1Hp}%, P2_HP=${body.p2Hp}%, Distance=${body.distance}, Jumps=${body.jumpRate}, Difficulty=${body.difficulty}, Event=${body.event || "tick"}`;
+  const systemPrompt = localPersona?.systemInstruction
+    ? `${localPersona.systemInstruction}\n\n${localPersona.dynamicBrief || ""}\n\n${baseSystemPrompt}`.trim()
+    : baseSystemPrompt;
+
+  const recentLog = readRecentMatchLog(10)
+    .map((e) => `${e.event}${e.special?.name ? `(${e.special.name})` : ""}[${e.p1Hp ?? "?"}/${e.p2Hp ?? "?"}]`)
+    .join(", ");
+
+  const userPrompt = [
+    `Console=${body.system || "md"}, P1Fighter=${body.fighter || "Fighter"}, P1_HP=${body.p1Hp}%, P2_HP=${body.p2Hp}%, Distance=${body.distance}, Jumps=${body.jumpRate}, Difficulty=${body.difficulty}, Mood=${body.mood || "playful"}`,
+    `SeriesScore=${playerName}:${sessionDossier.seriesScore.p1} vs ${partnerName}:${sessionDossier.seriesScore.p2}`,
+    body.p1Stats ? `P1Stats: blockRatio=${body.p1Stats.blockRatio}, punches=${body.p1Stats.punches}, kicks=${body.p1Stats.kicks}, specials=${body.p1Stats.specialAttempts}` : "",
+    body.p1Habits10s ? `Last10s: sweeps=${body.p1Habits10s.sweeps}, uppercuts=${body.p1Habits10s.uppercuts}, jumps=${body.p1Habits10s.jumps}` : "",
+    recentLog ? `RecentLog: ${recentLog}` : "",
+    `Event=${body.event || "tick"}`
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   // Option A: Local / Custom OpenAI-compatible endpoint (Ollama, LM Studio, OpenAI)
   const customEndpoint = (body.customEndpoint || process.env.CORTEX_OPENAI_URL || "").trim();
@@ -377,7 +535,7 @@ async function queryCortex(body) {
     const model = (body.customModel || process.env.CORTEX_OPENAI_MODEL || "llama3.2").trim();
     const key = (body.apiKey || process.env.CORTEX_OPENAI_KEY || "").trim();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
+    const timer = setTimeout(() => controller.abort(), 4000);
     try {
       const headers = { "Content-Type": "application/json" };
       if (key) headers["Authorization"] = `Bearer ${key}`;
@@ -388,7 +546,7 @@ async function queryCortex(body) {
         body: JSON.stringify({
           model,
           temperature: 0.85,
-          max_tokens: 90,
+          max_tokens: 180,
           messages: [
             { role: "system", content: systemPrompt },
             { role: "user", content: userPrompt }
@@ -404,7 +562,8 @@ async function queryCortex(body) {
         mode: "cloud",
         label: `LLM ${model}`,
         tactic: parsed.tactic || "adaptive",
-        taunt: typeof parsed.taunt === "string" ? parsed.taunt.slice(0, 110) : null
+        gambit: parsed.gambit && parsed.gambit !== "null" ? parsed.gambit : null,
+        taunt: typeof parsed.taunt === "string" ? parsed.taunt.slice(0, 130) : null
       };
     } catch (err) {
       return { mode: "local", reason: err.name === "AbortError" ? "timeout" : "compat_error" };
@@ -413,23 +572,24 @@ async function queryCortex(body) {
     }
   }
 
-  // Option B: Official Google Gemini API (Google AI Studio API Key)
+  // Option B: Official Google Gemini API (gemini-3.8-flash with systemInstruction)
   const geminiKey = (body.apiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
   if ((provider === "gemini" || provider === "auto") && geminiKey) {
-    const model = (body.model || process.env.GEMINI_CORTEX_MODEL || "gemini-2.5-flash-lite").trim();
+    const model = (body.model || process.env.GEMINI_CORTEX_MODEL || "gemini-3.8-flash").trim();
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
+    const timer = setTimeout(() => controller.abort(), 4500);
     try {
       const resp = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
-          contents: [{ parts: [{ text: `${systemPrompt}\n${userPrompt}` }] }],
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
           generationConfig: {
             temperature: 0.85,
-            maxOutputTokens: 90,
+            maxOutputTokens: 220,
             responseMimeType: "application/json"
           }
         })
@@ -442,7 +602,8 @@ async function queryCortex(body) {
         mode: "cloud",
         label: `GEMINI ${model}`,
         tactic: parsed.tactic || "adaptive",
-        taunt: typeof parsed.taunt === "string" ? parsed.taunt.slice(0, 110) : null
+        gambit: parsed.gambit && parsed.gambit !== "null" ? parsed.gambit : null,
+        taunt: typeof parsed.taunt === "string" ? parsed.taunt.slice(0, 130) : null
       };
     } catch (err) {
       return { mode: "local", reason: err.name === "AbortError" ? "timeout" : "gemini_error" };
@@ -469,6 +630,7 @@ const server = http.createServer(async (req, res) => {
       biosFiles: listBiosFiles(),
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
       openaiCompatConfigured: Boolean(process.env.CORTEX_OPENAI_URL),
+      localPersonaLoaded: Boolean(loadLocalPersona()),
       romsCount: listLocalRoms().length
     });
   }
@@ -485,12 +647,86 @@ const server = http.createServer(async (req, res) => {
       ...latestState,
       wsClients: wsClients.size,
       hasFrame: Boolean(latestFrameBuffer),
-      frameUpdatedAt: latestFrameUpdatedAt
+      frameUpdatedAt: latestFrameUpdatedAt,
+      eventSeq: arenaEventSeq
     });
   }
 
   if (req.method === "GET" && pathname === "/api/telemetry") {
-    return sendJson(res, 200, latestTelemetry);
+    return sendJson(res, 200, {
+      ...latestTelemetry,
+      eventSeq: arenaEventSeq,
+      seriesScore: sessionDossier.seriesScore
+    });
+  }
+
+  if (req.method === "GET" && pathname === "/api/dossier") {
+    return sendJson(res, 200, sessionDossier);
+  }
+
+  if (req.method === "POST" && pathname === "/api/dossier/reset") {
+    sessionDossier = createEmptyDossier();
+    sessionDossier.romName = latestState.romName;
+    sessionDossier.playerName = latestState.playerName;
+    sessionDossier.partnerName = latestState.partnerName;
+    persistDossier();
+    broadcastMessage({ kind: "dossier", payload: sessionDossier });
+    return sendJson(res, 200, { ok: true, dossier: sessionDossier });
+  }
+
+  if (req.method === "POST" && pathname === "/api/dossier/note") {
+    try {
+      const body = await readJsonBody(req);
+      if (body.note) {
+        sessionDossier.notes.push({ ts: new Date().toISOString(), text: String(body.note).slice(0, 260) });
+        if (sessionDossier.notes.length > 20) sessionDossier.notes.shift();
+        persistDossier();
+      }
+      return sendJson(res, 200, { ok: true, notesCount: sessionDossier.notes.length });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (req.method === "GET" && pathname === "/api/persona") {
+    const p = loadLocalPersona();
+    return sendJson(res, 200, p ? { loaded: true, ...p } : { loaded: false });
+  }
+
+  // Event-driven long-poll endpoint for Antigravity / IDE live agents (zero wasted polling!)
+  if (req.method === "GET" && pathname === "/api/events/wait") {
+    const since = Math.max(0, Number(reqUrl.searchParams.get("since") || 0));
+    const timeoutSec = Math.min(45, Math.max(1, Number(reqUrl.searchParams.get("timeout") || 20)));
+    const typesParam = (reqUrl.searchParams.get("types") || "").trim();
+    const types = typesParam
+      ? new Set(typesParam.split(",").map((s) => s.trim()).filter(Boolean))
+      : null;
+
+    const result = await waitForArenaEvents({ since, types, timeoutMs: timeoutSec * 1000 });
+    return sendJson(res, 200, {
+      woke: result.woke,
+      seq: arenaEventSeq,
+      events: result.events,
+      telemetry: latestTelemetry,
+      seriesScore: sessionDossier.seriesScore,
+      opponentModel: sessionDossier.opponentModel,
+      gambitStats: sessionDossier.gambitStats
+    });
+  }
+
+  if (req.method === "POST" && pathname === "/api/callout") {
+    try {
+      const body = await readJsonBody(req);
+      const ev = emitArenaEvent("callout", {
+        message: String(body.message || "Player pinged AI partner!").slice(0, 200),
+        p1Hp: latestTelemetry.p1Hp,
+        p2Hp: latestTelemetry.p2Hp
+      });
+      appendMatchLog({ event: "callout", message: ev.message });
+      return sendJson(res, 200, { ok: true, event: ev });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
   }
 
   if (req.method === "GET" && pathname === "/api/frame.png") {
@@ -518,7 +754,9 @@ const server = http.createServer(async (req, res) => {
         `# Match Chronicle — ${new Date().toISOString()}`,
         `- **ROM:** ${latestState.romName || "unknown"} (${latestState.system || "md"})`,
         `- **Players:** ${latestState.playerName || "Player 1"} vs ${latestState.partnerName || "Partner AI"}`,
+        `- **Series Score:** ${sessionDossier.seriesScore.p1} : ${sessionDossier.seriesScore.p2} (draws: ${sessionDossier.seriesScore.draws})`,
         `- **Final HP Snapshot:** P1=${latestState.p1Hp}% | P2=${latestState.p2Hp}%`,
+        `- **Gambit Record:** ${sessionDossier.gambitStats.hits} HIT / ${sessionDossier.gambitStats.punished} PUNISHED / ${sessionDossier.gambitStats.whiffed} WHIFFED`,
         "",
         "## Agent Notes & Highlights",
         body.summary || "(no summary provided)",
@@ -615,6 +853,7 @@ wss.on("connection", (ws) => {
   persistLiveState();
 
   ws.send(JSON.stringify({ kind: "hello", message: "Local Agent Bridge Connected" }));
+  ws.send(JSON.stringify({ kind: "dossier", payload: sessionDossier }));
 
   ws.on("message", (raw) => {
     try {
@@ -629,16 +868,80 @@ wss.on("connection", (ws) => {
           connected: true,
           updatedAt: new Date().toISOString()
         };
+        if (latestState.romName) sessionDossier.romName = latestState.romName;
+        if (latestState.playerName) sessionDossier.playerName = latestState.playerName;
+        if (latestState.partnerName) sessionDossier.partnerName = latestState.partnerName;
+
         if (!prevInMatch && latestState.inMatch) {
           appendMatchLog({ event: "match_started", rom: latestState.romName, p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp });
-        } else if (prevInMatch && !latestState.inMatch) {
+          emitArenaEvent("round_start", { p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp, rom: latestState.romName });
+        } else if (prevInMatch && !latestState.inMatch && latestState.phase === "OUT_OF_MATCH") {
           appendMatchLog({ event: "match_ended", rom: latestState.romName, p1Hp: prevP1, p2Hp: prevP2 });
-        } else if (latestState.inMatch && (Math.abs(latestState.p1Hp - prevP1) >= 8 || Math.abs(latestState.p2Hp - prevP2) >= 8)) {
-          appendMatchLog({ event: "hp_swing", p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp, distance: latestState.distance });
+        } else if (latestState.inMatch) {
+          const d1 = latestState.p1Hp - prevP1;
+          const d2 = latestState.p2Hp - prevP2;
+          if (Math.abs(d1) >= 8 || Math.abs(d2) >= 8) {
+            appendMatchLog({ event: "hp_swing", p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp, distance: latestState.distance });
+          }
+          if (Math.abs(d1) >= 14 || Math.abs(d2) >= 14) {
+            emitArenaEvent("big_swing", {
+              p1Hp: latestState.p1Hp,
+              p2Hp: latestState.p2Hp,
+              d1,
+              d2,
+              distance: latestState.distance
+            });
+          }
         }
         persistLiveState();
+      } else if (msg.kind === "round_end" && msg.payload) {
+        const { winner, p1Hp, p2Hp, p1Stats } = msg.payload;
+        sessionDossier.roundsPlayed++;
+        if (winner === "p1") sessionDossier.seriesScore.p1++;
+        else if (winner === "p2") sessionDossier.seriesScore.p2++;
+        else sessionDossier.seriesScore.draws++;
+
+        if (p1Stats) {
+          const om = sessionDossier.opponentModel;
+          om.totalPunches += p1Stats.punches || 0;
+          om.totalKicks += p1Stats.kicks || 0;
+          om.totalBlocks += p1Stats.blocks || 0;
+          om.totalJumps += p1Stats.jumps || 0;
+          om.totalRuns += p1Stats.runs || 0;
+          const denom = om.totalPunches + om.totalKicks + om.totalBlocks + om.totalJumps;
+          om.avgBlockRatio = denom > 0 ? Number((om.totalBlocks / denom).toFixed(2)) : 0;
+        }
+
+        const winLabel =
+          winner === "p1"
+            ? `${sessionDossier.playerName} won round #${sessionDossier.roundsPlayed} (${p1Hp}% vs ${p2Hp}%)`
+            : winner === "p2"
+            ? `${sessionDossier.partnerName} won round #${sessionDossier.roundsPlayed} (${p2Hp}% vs ${p1Hp}%)`
+            : `Draw on round #${sessionDossier.roundsPlayed}`;
+        addDossierHighlight(winLabel);
+        persistDossier();
+        appendMatchLog({ event: "round_end", winner, p1Hp, p2Hp, seriesScore: sessionDossier.seriesScore });
+        emitArenaEvent("round_end", { winner, p1Hp, p2Hp, seriesScore: sessionDossier.seriesScore });
+        broadcastMessage({ kind: "dossier", payload: sessionDossier });
+      } else if (msg.kind === "gambit_event" && msg.payload) {
+        const ev = msg.payload;
+        if (ev.type === "armed") {
+          sessionDossier.gambitStats.armed++;
+          persistDossier();
+        } else if (ev.type === "resolved" && ev.result) {
+          const r = ev.result;
+          if (r.outcome === "HIT") sessionDossier.gambitStats.hits++;
+          else if (r.outcome === "PUNISHED") sessionDossier.gambitStats.punished++;
+          else sessionDossier.gambitStats.whiffed++;
+          sessionDossier.gambitStats.recent.push(r);
+          if (sessionDossier.gambitStats.recent.length > 10) sessionDossier.gambitStats.recent.shift();
+          addDossierHighlight(`Gambit ${r.id} -> ${r.outcome} (+${r.dmgDealt}/-${r.dmgTaken} HP)`);
+          persistDossier();
+          appendMatchLog({ event: "gambit_resolved", result: r });
+          emitArenaEvent("gambit_resolved", { result: r, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
+        }
       } else if (msg.kind === "telemetry" && msg.payload) {
-        const prevSpecLen = (latestTelemetry.p1SpecialsSeen || []).length;
+        const prevLastSpec = (latestTelemetry.p1SpecialsSeen || []).at(-1);
         latestTelemetry = {
           ...latestTelemetry,
           ...msg.payload,
@@ -649,9 +952,13 @@ wss.on("connection", (ws) => {
           partnerName: latestState.partnerName,
           updatedAt: new Date().toISOString()
         };
-        const curSpecs = latestTelemetry.p1SpecialsSeen || [];
-        if (curSpecs.length > prevSpecLen && curSpecs.length > 0) {
-          appendMatchLog({ event: "p1_special", special: curSpecs[curSpecs.length - 1], p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
+        const curLastSpec = (latestTelemetry.p1SpecialsSeen || []).at(-1);
+        if (curLastSpec && (!prevLastSpec || curLastSpec.name !== prevLastSpec.name || curLastSpec.at !== prevLastSpec.at)) {
+          const om = sessionDossier.opponentModel;
+          om.specialCounts[curLastSpec.name] = (om.specialCounts[curLastSpec.name] || 0) + 1;
+          persistDossier();
+          appendMatchLog({ event: "p1_special", special: curLastSpec, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
+          emitArenaEvent("p1_special", { special: curLastSpec, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
         }
         persistTelemetry();
       } else if (msg.kind === "frame" && typeof msg.dataUrl === "string") {
@@ -687,6 +994,7 @@ server.listen(PORT, HOST, () => {
     console.log(`   Phone: http://${ip}:${PORT}  (${iface})`);
   }
   console.log(`   Cores: Sega MD=${cores.md ? "OK" : "MISSING"} | PlayStation 1=${cores.psx ? "OK" : "MISSING"}`);
+  console.log(`   Persona: ${loadLocalPersona() ? "LOCAL PACK LOADED" : "DEFAULT PUBLIC"}`);
   console.log(`   ROMs:  ${ROMS_DIR}`);
   console.log(`   BIOS:  ${BIOS_DIR} (optional for PS1; built-in HLE works without BIOS)`);
   console.log(`   Live:  ${LIVE_DIR}\n`);

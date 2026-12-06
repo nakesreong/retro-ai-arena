@@ -25,7 +25,7 @@ import {
 import { ArenaVision, patchCanvasPreserveDrawingBuffer } from "./vision.js";
 import { CombatTelemetry } from "./telemetry.js";
 import { PartnerVoice } from "./voice.js";
-import { PartnerBrain, TACTIC_LABELS } from "./partner_brain.js";
+import { PartnerBrain, TACTIC_LABELS, MOOD_LABELS, GAMBIT_CATALOG } from "./partner_brain.js";
 import { TouchPadController } from "./touchpad.js";
 
 const $ = (id) => document.getElementById(id);
@@ -44,7 +44,10 @@ const hudP1Val = $("hud-p1-val");
 const hudP2Val = $("hud-p2-val");
 const partnerQuipEl = $("partner-quip");
 const consoleBadgeEl = $("console-badge");
+const scoreBadgeEl = $("score-badge");
 const tacticBadgeEl = $("tactic-badge");
+const moodBadgeEl = $("mood-badge");
+const gambitBadgeEl = $("gambit-badge");
 const cortexBadgeEl = $("cortex-badge");
 const bridgeDotEl = $("bridge-dot");
 
@@ -100,6 +103,7 @@ let visionLoopId = null;
 let ws = null;
 let lastStateSentAt = 0;
 let lastTelemetrySentAt = 0;
+let lastTelemetryPacket = null;
 let lastFrameSentAt = 0;
 let subtitleHideTimer = null;
 let activeFighterId = "kung_lao";
@@ -193,6 +197,33 @@ function sendVirtualPad(type, rpBtn, player) {
   else nostalgist.pressUp({ button: rpBtn, player });
 }
 
+function updateMoodBadge(mood) {
+  if (!moodBadgeEl) return;
+  const labels = MOOD_LABELS[prefs.lang] || MOOD_LABELS.en;
+  moodBadgeEl.textContent = labels[mood] || mood;
+}
+
+function updateGambitBadge(ev) {
+  if (!gambitBadgeEl) return;
+  if (!ev || ev.type === "expired" || ev.type === "resolved") {
+    gambitBadgeEl.classList.add("hidden");
+    gambitBadgeEl.classList.remove("triggered");
+    return;
+  }
+  const id = ev.gambit?.id;
+  const spec = GAMBIT_CATALOG[id];
+  const label = spec ? (spec[prefs.lang] || spec.en) : id || "TRAP";
+  gambitBadgeEl.textContent = ev.type === "triggered" ? `⚡ ${label}` : `🎯 ${label}`;
+  gambitBadgeEl.classList.toggle("triggered", ev.type === "triggered");
+  gambitBadgeEl.classList.remove("hidden");
+}
+
+function updateScoreBadge(dossier) {
+  if (!scoreBadgeEl || !dossier?.seriesScore) return;
+  const { p1 = 0, p2 = 0 } = dossier.seriesScore;
+  scoreBadgeEl.textContent = `${p1} : ${p2}`;
+}
+
 const partner = new PartnerBrain({
   onPressP2: (rpBtn) => sendVirtualPad("keydown", rpBtn, 2),
   onReleaseP2: (rpBtn) => sendVirtualPad("keyup", rpBtn, 2),
@@ -205,6 +236,15 @@ const partner = new PartnerBrain({
   },
   onCortexMode: (label) => {
     cortexBadgeEl.textContent = label;
+  },
+  onMoodChange: (mood) => {
+    updateMoodBadge(mood);
+  },
+  onGambitUpdate: (ev) => {
+    updateGambitBadge(ev);
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ kind: "gambit_event", payload: ev }));
+    }
   }
 });
 
@@ -302,6 +342,7 @@ function applyLanguage() {
   const feedEmptyEl = $("feed-empty");
   if (feedEmptyEl) feedEmptyEl.textContent = tr.feedEmpty;
   updateVoiceToggleUi();
+  updateMoodBadge(partner.mood);
 
   const diffSel = $("sel-difficulty");
   diffSel.options[0].textContent = tr.diffKitten;
@@ -634,11 +675,26 @@ function onVisionTick() {
   hudP1Val.textContent = v.inMatch ? `${v.p1Hp}%` : "--";
   hudP2Val.textContent = v.inMatch ? `${v.p2Hp}%` : "--";
 
-  partner.tick(v);
+  partner.tick(v, lastTelemetryPacket);
   const telPacket = telemetry.update(v, partner);
+  lastTelemetryPacket = telPacket;
 
   const now = performance.now();
   if (ws && ws.readyState === WebSocket.OPEN) {
+    if (v.roundEnded && v.roundWinner) {
+      ws.send(
+        JSON.stringify({
+          kind: "round_end",
+          payload: {
+            winner: v.roundWinner,
+            p1Hp: v.p1Hp,
+            p2Hp: v.p2Hp,
+            p1Stats: telPacket.p1Stats
+          }
+        })
+      );
+    }
+
     if (now - lastTelemetrySentAt >= 250) {
       lastTelemetrySentAt = now;
       ws.send(JSON.stringify({ kind: "telemetry", payload: telPacket }));
@@ -655,6 +711,7 @@ function onVisionTick() {
             running: true,
             paused: isPaused,
             inMatch: v.inMatch,
+            phase: v.phase,
             p1Hp: v.p1Hp,
             p2Hp: v.p2Hp,
             distance: v.distance,
@@ -664,6 +721,7 @@ function onVisionTick() {
             playerName: prefs.playerName,
             difficulty: partner.difficulty,
             tactic: partner.activeTactic,
+            mood: partner.mood,
             p1FighterHint: partner.p1Fighter,
             lastTaunt: partnerQuipEl.textContent,
             recentEvents: partner.recentEvents
@@ -813,6 +871,8 @@ function connectBridge() {
           } else if (msg.type === "ai_toggle") {
             updatePartnerToggleUi();
           }
+        } else if (msg.kind === "dossier" && msg.payload) {
+          updateScoreBadge(msg.payload);
         }
       } catch {
         // Ignore
@@ -968,6 +1028,7 @@ function bindUiEvents() {
   $("btn-voice-toggle").addEventListener("click", () => {
     voice.setEnabled(!voice.enabled);
     updateVoiceToggleUi();
+  updateMoodBadge(partner.mood);
     emuCanvas.focus();
     if (voice.enabled) {
       const sample =
@@ -981,6 +1042,23 @@ function bindUiEvents() {
     commentaryRail.classList.toggle("hidden");
     $("btn-feed-toggle").classList.toggle("active", !commentaryRail.classList.contains("hidden"));
     emuCanvas.focus();
+  });
+  $("btn-callout")?.addEventListener("click", async () => {
+    emuCanvas.focus();
+    try {
+      await fetch("/api/callout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: `${prefs.playerName} pinged ${prefs.partnerName} from the arena!` })
+      });
+      const note =
+        prefs.lang === "ru"
+          ? `Сигнал отправлен ${prefs.partnerName} — жди ответку! 📣`
+          : `Pinged ${prefs.partnerName} — incoming response! 📣`;
+      partnerQuipEl.textContent = note;
+    } catch {
+      // Offline
+    }
   });
   $("btn-close-feed").addEventListener("click", () => {
     commentaryRail.classList.add("hidden");

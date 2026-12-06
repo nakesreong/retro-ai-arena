@@ -1,18 +1,18 @@
 // Real-Time Combat Telemetry Tracker for Retro AI Arena
-// Captures Player 1 actual button patterns, special move attempts, damage swings,
-// corner pressure, and round statistics into a lightweight JSON packet for AI agents.
+// Captures Player 1 button patterns, debounced special move attempts, rolling 10s habits,
+// damage swings, corner pressure, and Partner AI gambit/mood outcomes into a compact JSON packet.
 
 const SPECIAL_WINDOW_MS = 650;
+const SPECIAL_DEBOUNCE_MS = 700;
+const ROLLING_WINDOW_MS = 10000;
 
 export class CombatTelemetry {
   constructor() {
-    this.resetRound();
     this.heldActions = new Set();
-    this.inputRing = []; // { t, action }
-    this.hpHistory = []; // { t, p1Hp, p2Hp }
+    this.lastSpecialAt = {};
     this.roundNumber = 1;
-    this.roundStartedAt = null;
     this.wasInMatch = false;
+    this.resetRound();
   }
 
   resetRound() {
@@ -24,9 +24,9 @@ export class CombatTelemetry {
       runs: 0,
       specialAttempts: 0
     };
-    this.recentSpecials = [];
-    this.inputRing = [];
-    this.hpHistory = [];
+    this.recentSpecials = []; // { name, at, t }
+    this.inputRing = []; // { t, action }
+    this.hpHistory = []; // { t, p1Hp, p2Hp }
     this.roundStartedAt = performance.now();
   }
 
@@ -35,7 +35,7 @@ export class CombatTelemetry {
     const now = performance.now();
     this.heldActions.add(action);
     this.inputRing.push({ t: now, action });
-    if (this.inputRing.length > 20) this.inputRing.shift();
+    if (this.inputRing.length > 24) this.inputRing.shift();
 
     if (action === "HP" || action === "LP") this.stats.punches++;
     else if (action === "HK" || action === "LK") this.stats.kicks++;
@@ -45,9 +45,17 @@ export class CombatTelemetry {
 
     const detected = this._detectSpecialAttempt(now);
     if (detected) {
-      this.stats.specialAttempts++;
-      this.recentSpecials.push({ name: detected, at: Math.round((now - (this.roundStartedAt || now)) / 1000) });
-      if (this.recentSpecials.length > 6) this.recentSpecials.shift();
+      const prevAt = this.lastSpecialAt[detected] || 0;
+      if (now - prevAt >= SPECIAL_DEBOUNCE_MS) {
+        this.lastSpecialAt[detected] = now;
+        this.stats.specialAttempts++;
+        this.recentSpecials.push({
+          name: detected,
+          at: Math.round((now - (this.roundStartedAt || now)) / 1000),
+          t: now
+        });
+        if (this.recentSpecials.length > 10) this.recentSpecials.shift();
+      }
     }
   }
 
@@ -83,12 +91,16 @@ export class CombatTelemetry {
   update(vision, partner) {
     const now = performance.now();
 
-    if (vision.inMatch && !this.wasInMatch) {
+    if (vision.roundReset) {
+      this.roundNumber++;
+      this.resetRound();
+    } else if (vision.inMatch && !this.wasInMatch) {
       this.wasInMatch = true;
       this.resetRound();
-    } else if (!vision.inMatch && this.wasInMatch) {
+    } else if (vision.phase === "OUT_OF_MATCH" && this.wasInMatch) {
       this.wasInMatch = false;
-      this.roundNumber++;
+      const dur = now - (this.roundStartedAt || now);
+      if (dur >= 4000) this.roundNumber++;
     }
 
     if (vision.inMatch) {
@@ -111,10 +123,19 @@ export class CombatTelemetry {
     const recentActions = this.inputRing.slice(-8).map((x) => x.action);
     const totalPresses = this.stats.punches + this.stats.kicks + this.stats.blocks + this.stats.jumps;
 
+    // Rolling 10-second habit counters (used by honest past-window adaptation & AI agent)
+    const winSpecials = this.recentSpecials.filter((s) => now - s.t <= ROLLING_WINDOW_MS);
+    const sweeps10s = winSpecials.filter((s) => s.name === "sweep").length;
+    const uppercuts10s = winSpecials.filter((s) => s.name === "uppercut").length;
+    const jumps10s = this.inputRing.filter((x) => x.action === "UP" && now - x.t <= ROLLING_WINDOW_MS).length;
+
     return {
       inMatch: vision.inMatch,
+      phase: vision.phase || (vision.inMatch ? "IN_ROUND" : "OUT_OF_MATCH"),
       round: this.roundNumber,
       roundSec: vision.inMatch && this.roundStartedAt ? Math.round((now - this.roundStartedAt) / 1000) : 0,
+      roundEnded: Boolean(vision.roundEnded),
+      roundWinner: vision.roundWinner || null,
       p1Hp: vision.p1Hp,
       p2Hp: vision.p2Hp,
       hpLeadP2: vision.p2Hp - vision.p1Hp,
@@ -128,15 +149,24 @@ export class CombatTelemetry {
       p1RunningNow: this.heldActions.has("RUN"),
       p1JumpedRecently: this.inputRing.some((x) => x.action === "UP" && now - x.t < 1200),
       p1RecentInputs: recentActions,
-      p1SpecialsSeen: this.recentSpecials.slice(-4),
+      p1SpecialsSeen: this.recentSpecials.slice(-4).map(({ name, at }) => ({ name, at })),
+      p1Habits10s: {
+        sweeps: sweeps10s,
+        uppercuts: uppercuts10s,
+        jumps: jumps10s
+      },
       p1Stats: {
         ...this.stats,
         blockRatio: totalPresses > 0 ? Number((this.stats.blocks / totalPresses).toFixed(2)) : 0
       },
       p2Tactic: partner.activeTactic,
       p2Difficulty: partner.difficulty,
+      p2Mood: partner.mood || "playful",
+      p2LastMove: partner.lastMove || null,
+      p2ActiveGambit: partner.getActiveGambitSummary ? partner.getActiveGambitSummary() : null,
+      p2GambitHistory: partner.gambitHistory ? partner.gambitHistory.slice(-4) : [],
       p2Enabled: partner.enabled,
-      p2RecentEvents: partner.recentEvents.slice(-5)
+      p2RecentEvents: partner.recentEvents.slice(-6)
     };
   }
 }

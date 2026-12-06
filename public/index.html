@@ -78,7 +78,10 @@
         <div class="partner-bubble-meta">
           <span id="bridge-dot" class="bridge-dot" title="Local Agent Bridge WebSocket"></span>
           <span id="console-badge" class="console-badge">SEGA MD / PS1</span>
+          <span id="score-badge" class="score-badge" title="Series Score (1P : 2P)">0 : 0</span>
           <span id="tactic-badge" class="tactic-badge">READY</span>
+          <span id="mood-badge" class="mood-badge">😼 Playful</span>
+          <span id="gambit-badge" class="gambit-badge hidden">🎯 TRAP</span>
           <span id="cortex-badge" class="cortex-badge">LOCAL CORTEX</span>
         </div>
         <p id="partner-quip" class="partner-quip">Drop a Sega MD or PS1 fighting ROM — your AI partner is warming up on Player 2!</p>
@@ -148,7 +151,10 @@
       <aside class="commentary-rail" id="commentary-rail">
         <div class="rail-header">
           <h2 id="feed-title">💬 Live Partner Feed</h2>
-          <button id="btn-close-feed" class="btn btn-ghost">✕</button>
+          <div class="rail-header-actions">
+            <button id="btn-callout" class="btn btn-ghost btn-xs" title="Ping live AI partner agent">📣</button>
+            <button id="btn-close-feed" class="btn btn-ghost">✕</button>
+          </div>
         </div>
         <div class="feed-list" id="feed-list">
           <div class="feed-empty" id="feed-empty">Start a match — your AI partner's commentary appears live right here!</div>
@@ -308,7 +314,7 @@
           </div>
           <div class="setting-block">
             <label for="inp-custom-model" id="lbl-custom-model">Model Name</label>
-            <input id="inp-custom-model" type="text" placeholder="gemini-2.5-flash-lite / llama3.2" class="input-full" />
+            <input id="inp-custom-model" type="text" placeholder="gemini-3.8-flash / llama3.2" class="input-full" />
           </div>
         </div>
 

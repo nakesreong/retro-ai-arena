@@ -34,6 +34,10 @@ public/vendor/*
 live_state/*
 !live_state/.gitkeep
 
+# Private local persona packs & memory bridges (never commit to public!)
+local_persona/*
+!local_persona/.gitkeep
+
 # OS & editor junk
 .DS_Store
 Thumbs.db

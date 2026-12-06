@@ -1,5 +1,5 @@
 // Real-time Framebuffer Vision for 16-bit & 32-bit 2D Fighting Games (Sega MD + PS1)
-// Reads live rendered pixels directly — works across any region/revision without hardcoded RAM hacks!
+// Reads live rendered pixels directly with round-transition hysteresis and monotonic HP filtering.
 
 export function patchCanvasPreserveDrawingBuffer(canvas) {
   if (!canvas || canvas.__arenaPatched) return;
@@ -11,6 +11,13 @@ export function patchCanvasPreserveDrawingBuffer(canvas) {
     return origGetContext(type, attrs);
   };
   canvas.__arenaPatched = true;
+}
+
+function median3(arr) {
+  if (arr.length === 0) return 100;
+  if (arr.length === 1) return arr[0];
+  const sorted = [...arr].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
 }
 
 export class ArenaVision {
@@ -26,14 +33,28 @@ export class ArenaVision {
     this.snapCanvas = document.createElement("canvas");
     this.snapCtx = this.snapCanvas.getContext("2d");
 
+    this.reset();
+  }
+
+  reset() {
     this.prevLuma = null;
     this.p1HpSmooth = 100;
     this.p2HpSmooth = 100;
+    this.p1Samples = [];
+    this.p2Samples = [];
     this.inMatchFrames = 0;
-    this.outMatchFrames = 0;
+    this.fullRefillFrames = 0;
+    this.phase = "OUT_OF_MATCH"; // OUT_OF_MATCH | IN_ROUND | ROUND_TRANSITION
+    this.lastBarsSeenAt = 0;
+    this.barsLostAt = 0;
+    this.roundStartedAt = 0;
+    this.minP1InRound = 100;
+    this.minP2InRound = 100;
+    this.koReportedForRound = false;
 
     this.state = {
       inMatch: false,
+      phase: "OUT_OF_MATCH",
       p1Hp: 100,
       p2Hp: 100,
       p1X: 0.3,
@@ -44,14 +65,6 @@ export class ArenaVision {
       p1Motion: 0,
       p2Motion: 0
     };
-  }
-
-  reset() {
-    this.prevLuma = null;
-    this.p1HpSmooth = 100;
-    this.p2HpSmooth = 100;
-    this.inMatchFrames = 0;
-    this.outMatchFrames = 0;
   }
 
   // Matches classic arcade fighting health bars:
@@ -99,15 +112,16 @@ export class ArenaVision {
 
   sample() {
     if (!this.emuCanvas || this.emuCanvas.width === 0 || this.emuCanvas.height === 0) {
-      return { ...this.state, p1DeltaHp: 0, p2DeltaHp: 0 };
+      return { ...this.state, p1DeltaHp: 0, p2DeltaHp: 0, roundEnded: false, roundWinner: null, roundReset: false };
     }
 
     try {
       this.ctx.drawImage(this.emuCanvas, 0, 0, this.sampleW, this.sampleH);
     } catch {
-      return { ...this.state, p1DeltaHp: 0, p2DeltaHp: 0 };
+      return { ...this.state, p1DeltaHp: 0, p2DeltaHp: 0, roundEnded: false, roundWinner: null, roundReset: false };
     }
 
+    const now = performance.now();
     const img = this.ctx.getImageData(0, 0, this.sampleW, this.sampleH);
     const data = img.data;
     const w = this.sampleW;
@@ -120,26 +134,131 @@ export class ArenaVision {
     const p2Bar = this._scanHealthBar(data, w, Math.floor(w * 0.55), Math.floor(w * 0.96), yTop, yBot);
 
     const barsPresent = p1Bar.detected && p2Bar.detected;
+    let roundEnded = false;
+    let roundWinner = null;
+    let roundReset = false;
+
     if (barsPresent) {
       this.inMatchFrames = Math.min(30, this.inMatchFrames + 1);
-      this.outMatchFrames = 0;
+      const pauseDuration = this.barsLostAt ? now - this.barsLostAt : 0;
+      this.lastBarsSeenAt = now;
+      this.barsLostAt = 0;
+
+      if (this.phase === "OUT_OF_MATCH" && this.inMatchFrames >= 4) {
+        this.phase = "IN_ROUND";
+        this.roundStartedAt = now;
+        this.p1HpSmooth = p1Bar.hp ?? 100;
+        this.p2HpSmooth = p2Bar.hp ?? 100;
+        this.p1Samples = [this.p1HpSmooth];
+        this.p2Samples = [this.p2HpSmooth];
+        this.minP1InRound = this.p1HpSmooth;
+        this.minP2InRound = this.p2HpSmooth;
+        this.koReportedForRound = false;
+      } else if (this.phase === "ROUND_TRANSITION") {
+        // Bars came back after inter-round fade / FINISH HIM flash
+        this.phase = "IN_ROUND";
+        if (pauseDuration >= 650 && p1Bar.hp >= 90 && p2Bar.hp >= 90) {
+          roundReset = true;
+          this.roundStartedAt = now;
+          this.p1HpSmooth = p1Bar.hp;
+          this.p2HpSmooth = p2Bar.hp;
+          this.p1Samples = [p1Bar.hp];
+          this.p2Samples = [p2Bar.hp];
+          this.minP1InRound = p1Bar.hp;
+          this.minP2InRound = p2Bar.hp;
+          this.koReportedForRound = false;
+        }
+      }
     } else {
-      this.outMatchFrames = Math.min(30, this.outMatchFrames + 1);
       this.inMatchFrames = Math.max(0, this.inMatchFrames - 1);
+      if (this.phase === "IN_ROUND") {
+        if (!this.barsLostAt) this.barsLostAt = now;
+        // Brief flash (< 350ms) stays IN_ROUND; longer enters ROUND_TRANSITION
+        if (now - this.barsLostAt >= 350) {
+          this.phase = "ROUND_TRANSITION";
+        }
+      }
+      if (this.phase === "ROUND_TRANSITION" && this.lastBarsSeenAt && now - this.lastBarsSeenAt >= 3200) {
+        // Truly exited match (character select / title / game over)
+        const durMs = this.roundStartedAt ? now - this.roundStartedAt : 0;
+        if (!this.koReportedForRound && durMs >= 4000 && (this.minP1InRound < 90 || this.minP2InRound < 90)) {
+          roundEnded = true;
+          if (this.p1HpSmooth > this.p2HpSmooth + 3) roundWinner = "p1";
+          else if (this.p2HpSmooth > this.p1HpSmooth + 3) roundWinner = "p2";
+          else roundWinner = "draw";
+          this.koReportedForRound = true;
+        }
+        this.phase = "OUT_OF_MATCH";
+        this.p1Samples = [];
+        this.p2Samples = [];
+      }
     }
 
-    const inMatch = this.inMatchFrames >= 4 && this.outMatchFrames < 10;
-
+    const inMatch = this.phase === "IN_ROUND";
     let p1DeltaHp = 0;
     let p2DeltaHp = 0;
 
     if (inMatch && p1Bar.hp !== null && p2Bar.hp !== null) {
-      const prevP1 = this.p1HpSmooth;
-      const prevP2 = this.p2HpSmooth;
-      this.p1HpSmooth = p1Bar.hp < prevP1 ? prevP1 * 0.35 + p1Bar.hp * 0.65 : prevP1 * 0.5 + p1Bar.hp * 0.5;
-      this.p2HpSmooth = p2Bar.hp < prevP2 ? prevP2 * 0.35 + p2Bar.hp * 0.65 : prevP2 * 0.5 + p2Bar.hp * 0.5;
-      p1DeltaHp = Math.round(this.p1HpSmooth - prevP1);
-      p2DeltaHp = Math.round(this.p2HpSmooth - prevP2);
+      this.p1Samples.push(p1Bar.hp);
+      this.p2Samples.push(p2Bar.hp);
+      if (this.p1Samples.length > 3) this.p1Samples.shift();
+      if (this.p2Samples.length > 3) this.p2Samples.shift();
+
+      const medP1 = median3(this.p1Samples);
+      const medP2 = median3(this.p2Samples);
+
+      // Detect clean in-place new round refill (both bars back to >= 92% after significant damage)
+      const hadSignificantDamage = this.minP1InRound <= 55 || this.minP2InRound <= 55;
+      if (hadSignificantDamage && medP1 >= 92 && medP2 >= 92) {
+        this.fullRefillFrames++;
+        if (this.fullRefillFrames >= 3) {
+          const durMs = this.roundStartedAt ? now - this.roundStartedAt : 0;
+          if (!this.koReportedForRound && durMs >= 4000) {
+            roundEnded = true;
+            if (this.minP1InRound > this.minP2InRound + 4) roundWinner = "p1";
+            else if (this.minP2InRound > this.minP1InRound + 4) roundWinner = "p2";
+            else roundWinner = "draw";
+          }
+          roundReset = true;
+          this.roundStartedAt = now;
+          this.p1HpSmooth = medP1;
+          this.p2HpSmooth = medP2;
+          this.minP1InRound = medP1;
+          this.minP2InRound = medP2;
+          this.koReportedForRound = false;
+          this.fullRefillFrames = 0;
+        }
+      } else {
+        this.fullRefillFrames = 0;
+        const prevP1 = this.p1HpSmooth;
+        const prevP2 = this.p2HpSmooth;
+
+        // Monotonic HP filter inside an active round:
+        // Classic MK3/UMKT bars never heal mid-round; reject transient blue/green spark spikes!
+        const nextP1 = medP1 <= prevP1 ? prevP1 * 0.3 + medP1 * 0.7 : prevP1;
+        const nextP2 = medP2 <= prevP2 ? prevP2 * 0.3 + medP2 * 0.7 : prevP2;
+
+        // Still allow small upward calibration during the first 1.5s of a round while bars animate in
+        const inWarmup = this.roundStartedAt && now - this.roundStartedAt < 1500;
+        this.p1HpSmooth = inWarmup && medP1 > prevP1 ? prevP1 * 0.4 + medP1 * 0.6 : nextP1;
+        this.p2HpSmooth = inWarmup && medP2 > prevP2 ? prevP2 * 0.4 + medP2 * 0.6 : nextP2;
+
+        p1DeltaHp = Math.round(this.p1HpSmooth - prevP1);
+        p2DeltaHp = Math.round(this.p2HpSmooth - prevP2);
+
+        this.minP1InRound = Math.min(this.minP1InRound, this.p1HpSmooth);
+        this.minP2InRound = Math.min(this.minP2InRound, this.p2HpSmooth);
+
+        // Instant KO detection when either bar hits <= 2% after >= 4s of fighting
+        const durMs = this.roundStartedAt ? now - this.roundStartedAt : 0;
+        if (!this.koReportedForRound && durMs >= 4000 && (this.p1HpSmooth <= 2 || this.p2HpSmooth <= 2)) {
+          roundEnded = true;
+          if (this.p2HpSmooth <= 2 && this.p1HpSmooth > 2) roundWinner = "p1";
+          else if (this.p1HpSmooth <= 2 && this.p2HpSmooth > 2) roundWinner = "p2";
+          else roundWinner = "draw";
+          this.koReportedForRound = true;
+        }
+      }
     }
 
     const curLuma = new Uint8Array(w * h);
@@ -203,6 +322,7 @@ export class ArenaVision {
 
     this.state = {
       inMatch,
+      phase: this.phase,
       p1Hp: Math.max(0, Math.min(100, Math.round(this.p1HpSmooth))),
       p2Hp: Math.max(0, Math.min(100, Math.round(this.p2HpSmooth))),
       p1X: Number(p1X.toFixed(3)),
@@ -214,7 +334,7 @@ export class ArenaVision {
       p2Motion: Number(p2Motion.toFixed(2))
     };
 
-    return { ...this.state, p1DeltaHp, p2DeltaHp };
+    return { ...this.state, p1DeltaHp, p2DeltaHp, roundEnded, roundWinner, roundReset };
   }
 
   captureFrameDataUrl(maxWidth = 480) {
