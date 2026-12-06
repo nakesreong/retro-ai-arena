@@ -56,6 +56,8 @@
           <button id="btn-pause" class="btn btn-ghost" title="Pause" disabled>⏸</button>
           <button id="btn-reset" class="btn btn-ghost" title="Reset" disabled>↺</button>
           <button id="btn-touch-toggle" class="btn btn-ghost" title="Toggle Touch Controller">📱</button>
+          <button id="btn-voice-toggle" class="btn btn-partner active" title="Toggle AI Partner Voice (TTS)">🔊 Voice</button>
+          <button id="btn-feed-toggle" class="btn btn-ghost active" title="Show/Hide Live Commentary Feed">💬</button>
           <button id="btn-movelist" class="btn btn-crimson">📜 Moves</button>
           <button id="btn-lang" class="btn btn-ghost" title="Switch EN / RU">EN</button>
           <button id="btn-settings" class="btn btn-ghost" title="Settings & AI Partner Persona">⚙️</button>
@@ -97,6 +99,12 @@
           <div class="crt-scanlines" aria-hidden="true"></div>
           <div class="crt-vignette" aria-hidden="true"></div>
 
+          <!-- Floating In-Arena Live Subtitle -->
+          <div class="arena-subtitle hidden" id="arena-subtitle" aria-live="polite">
+            <span class="sub-speaker" id="sub-speaker">ТИГР</span>
+            <span class="sub-text" id="sub-text"></span>
+          </div>
+
           <!-- BYOR Cartridge & Disc Launcher Overlay -->
           <div class="launcher-overlay" id="launcher-overlay">
             <div class="launcher-card">
@@ -135,6 +143,17 @@
 
         <div class="kbd-strip" id="kbd-strip"></div>
       </div>
+
+      <!-- Live AI Partner Commentary Feed (Docked Side Rail on Desktop) -->
+      <aside class="commentary-rail" id="commentary-rail">
+        <div class="rail-header">
+          <h2 id="feed-title">💬 Live Partner Feed</h2>
+          <button id="btn-close-feed" class="btn btn-ghost">✕</button>
+        </div>
+        <div class="feed-list" id="feed-list">
+          <div class="feed-empty" id="feed-empty">Start a match — your AI partner's commentary appears live right here!</div>
+        </div>
+      </aside>
 
       <!-- Move List Drawer -->
       <aside class="drawer hidden" id="movelist-drawer">
@@ -232,8 +251,9 @@
         <div class="setting-block">
           <label for="sel-key-preset" id="lbl-key-preset">Keyboard Layout (Player 1)</label>
           <select id="sel-key-preset" class="input-full">
+            <option value="wasd_arrows">WASD Move + Arrows Strikes + RShift Block + RCtrl Run</option>
             <option value="wasd">WASD + U I O / J K L</option>
-            <option value="arrows">Arrows + Q W E / A S D</option>
+            <option value="arrows">Arrows Move + Q W E / A S D Strikes</option>
           </select>
           <p id="key-preset-note" class="setting-note"></p>
         </div>

@@ -18,6 +18,7 @@ import {
   loadQuickState
 } from "./romstore.js";
 import { ArenaVision, patchCanvasPreserveDrawingBuffer } from "./vision.js";
+import { PartnerVoice } from "./voice.js";
 import { PartnerBrain, TACTIC_LABELS } from "./partner_brain.js";
 import { TouchPadController } from "./touchpad.js";
 
@@ -44,6 +45,11 @@ const bridgeDotEl = $("bridge-dot");
 const movelistDrawer = $("movelist-drawer");
 const fighterTabsEl = $("fighter-tabs");
 const movelistBodyEl = $("movelist-body");
+const commentaryRail = $("commentary-rail");
+const feedListEl = $("feed-list");
+const arenaSubtitleEl = $("arena-subtitle");
+const subSpeakerEl = $("sub-speaker");
+const subTextEl = $("sub-text");
 const touchOverlay = $("touch-overlay");
 const settingsModal = $("settings-modal");
 
@@ -55,7 +61,7 @@ const prefs = {
   partnerName: localStorage.getItem("arena_partner_name") || (detectDefaultLang() === "ru" ? "Тигр" : "Partner AI"),
   persona: localStorage.getItem("arena_persona") || "playful",
   customPrompt: localStorage.getItem("arena_custom_prompt") || "",
-  preset: localStorage.getItem("arena_key_preset") || "wasd",
+  preset: localStorage.getItem("arena_key_preset_v2") || "wasd_arrows",
   shader: localStorage.getItem("arena_shader") || "crt",
   p1Fighter: localStorage.getItem("arena_p1_fighter") || "Kung Lao",
   touchOpacity: Number(localStorage.getItem("arena_touch_opacity") || "0.78"),
@@ -76,12 +82,71 @@ let visionLoopId = null;
 let ws = null;
 let lastStateSentAt = 0;
 let lastFrameSentAt = 0;
+let subtitleHideTimer = null;
 let activeFighterId = "kung_lao";
 
 const t = () => I18N[prefs.lang] || I18N.en;
 
 patchCanvasPreserveDrawingBuffer(emuCanvas);
 const vision = new ArenaVision(emuCanvas);
+const voice = new PartnerVoice();
+
+function showPartnerLine(text, { speak = true, forceSpeak = false, pushFeed = true } = {}) {
+  if (!text) return;
+  partnerQuipEl.textContent = text;
+
+  // Floating in-arena subtitle (visible right inside peripheral vision during a fight!)
+  if (arenaSubtitleEl && subSpeakerEl && subTextEl) {
+    subSpeakerEl.textContent = prefs.partnerName.toUpperCase();
+    subTextEl.textContent = text;
+    arenaSubtitleEl.classList.remove("hidden");
+    arenaSubtitleEl.style.animation = "none";
+    void arenaSubtitleEl.offsetWidth;
+    arenaSubtitleEl.style.animation = "";
+    if (subtitleHideTimer) clearTimeout(subtitleHideTimer);
+    subtitleHideTimer = setTimeout(() => {
+      arenaSubtitleEl.classList.add("hidden");
+    }, 5800);
+  }
+
+  // Docked live commentary rail on wide monitors
+  if (pushFeed && feedListEl) {
+    const empty = feedListEl.querySelector(".feed-empty");
+    if (empty) empty.remove();
+    const now = new Date();
+    const hhmmss = now.toTimeString().slice(0, 8);
+    const tLabels = TACTIC_LABELS[prefs.lang] || TACTIC_LABELS.en;
+    const tact = tLabels[partner.activeTactic] || "";
+
+    const card = document.createElement("div");
+    card.className = "feed-item";
+    const head = document.createElement("div");
+    head.className = "feed-item-head";
+    const nameEl = document.createElement("span");
+    nameEl.className = "feed-name";
+    nameEl.textContent = prefs.partnerName;
+    const metaEl = document.createElement("span");
+    metaEl.className = "feed-meta";
+    metaEl.textContent = tact ? `${tact} • ${hhmmss}` : hhmmss;
+    head.append(nameEl, metaEl);
+
+    const msgEl = document.createElement("p");
+    msgEl.className = "feed-msg";
+    msgEl.textContent = text;
+
+    card.append(head, msgEl);
+    feedListEl.appendChild(card);
+
+    while (feedListEl.children.length > 40) {
+      feedListEl.firstElementChild.remove();
+    }
+    feedListEl.scrollTop = feedListEl.scrollHeight;
+  }
+
+  if (speak) {
+    voice.speak(text, { force: forceSpeak });
+  }
+}
 
 // Dispatch a real synthetic KeyboardEvent onto document so Emscripten's rwebinput
 // receives full code/key/keyCode/preventDefault without Nostalgist num/keypad bugs!
@@ -109,7 +174,7 @@ const partner = new PartnerBrain({
   onPressP2: (rpBtn) => sendVirtualPad("keydown", rpBtn, 2),
   onReleaseP2: (rpBtn) => sendVirtualPad("keyup", rpBtn, 2),
   onQuip: (text) => {
-    partnerQuipEl.textContent = text;
+    showPartnerLine(text, { speak: true, forceSpeak: false, pushFeed: true });
   },
   onTacticChange: (mode) => {
     const labels = TACTIC_LABELS[prefs.lang] || TACTIC_LABELS.en;
@@ -187,8 +252,16 @@ function updatePartnerToggleUi() {
   btn.textContent = `🤖 ${prefs.partnerName} 2P: ${partner.enabled ? tr.partnerOn : tr.partnerOff}`;
 }
 
+function updateVoiceToggleUi() {
+  const btn = $("btn-voice-toggle");
+  const tr = t();
+  btn.classList.toggle("active", voice.enabled);
+  btn.textContent = voice.enabled ? tr.btnVoiceOn : tr.btnVoiceOff;
+}
+
 function applyLanguage() {
   const tr = t();
+  voice.setLang(prefs.lang);
   document.documentElement.lang = prefs.lang;
   $("btn-lang").textContent = prefs.lang.toUpperCase();
   $("brand-title").textContent = tr.title;
@@ -196,6 +269,10 @@ function applyLanguage() {
   $("btn-p2-start").textContent = tr.btnP2Start;
   $("btn-p2-pick").textContent = tr.btnP2Pick;
   $("btn-movelist").textContent = tr.btnMoves;
+  $("feed-title").textContent = tr.feedTitle;
+  const feedEmptyEl = $("feed-empty");
+  if (feedEmptyEl) feedEmptyEl.textContent = tr.feedEmpty;
+  updateVoiceToggleUi();
 
   const diffSel = $("sel-difficulty");
   diffSel.options[0].textContent = tr.diffKitten;
@@ -239,8 +316,9 @@ function applyLanguage() {
   $("lbl-custom-prompt").textContent = tr.lblCustomPrompt;
 
   $("lbl-key-preset").textContent = tr.lblKeyPreset;
-  $("sel-key-preset").options[0].textContent = prefs.lang === "ru" ? KEY_PRESETS.wasd.labelRu : KEY_PRESETS.wasd.labelEn;
-  $("sel-key-preset").options[1].textContent = prefs.lang === "ru" ? KEY_PRESETS.arrows.labelRu : KEY_PRESETS.arrows.labelEn;
+  $("sel-key-preset").options[0].textContent = prefs.lang === "ru" ? KEY_PRESETS.wasd_arrows.labelRu : KEY_PRESETS.wasd_arrows.labelEn;
+  $("sel-key-preset").options[1].textContent = prefs.lang === "ru" ? KEY_PRESETS.wasd.labelRu : KEY_PRESETS.wasd.labelEn;
+  $("sel-key-preset").options[2].textContent = prefs.lang === "ru" ? KEY_PRESETS.arrows.labelRu : KEY_PRESETS.arrows.labelEn;
   $("key-preset-note").textContent = tr.keyPresetNote;
   $("lbl-fighter-hint").textContent = tr.lblFighterHint;
   $("lbl-touch-opacity").textContent = tr.lblTouchOpacity;
@@ -278,7 +356,7 @@ function applyShader(mode) {
 }
 
 function renderKeyLegends() {
-  const preset = KEY_PRESETS[prefs.preset] || KEY_PRESETS.wasd;
+  const preset = KEY_PRESETS[prefs.preset] || KEY_PRESETS.wasd_arrows;
   const L = preset.labels;
   const sub = (CONSOLES[activeSystem] || CONSOLES.md).buttonSubLabels;
   const tr = t();
@@ -297,7 +375,7 @@ function renderKeyLegends() {
 }
 
 function renderMoveList() {
-  const preset = KEY_PRESETS[prefs.preset] || KEY_PRESETS.wasd;
+  const preset = KEY_PRESETS[prefs.preset] || KEY_PRESETS.wasd_arrows;
   const isRu = prefs.lang === "ru";
   const tr = t();
 
@@ -437,7 +515,7 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
 
     const tLabels = TACTIC_LABELS[prefs.lang] || TACTIC_LABELS.en;
     tacticBadgeEl.textContent = tLabels[partner.activeTactic] || "READY";
-    partnerQuipEl.textContent = t().loadedWelcome(sys.name, prefs.partnerName);
+    showPartnerLine(t().loadedWelcome(sys.name, prefs.partnerName), { speak: true, forceSpeak: true, pushFeed: true });
 
     // Cache single-file carts (<= 64MB) offline in IndexedDB
     if (filesArr.length === 1) {
@@ -787,6 +865,28 @@ function bindUiEvents() {
   });
 
   $("btn-touch-toggle").addEventListener("click", () => touchOverlay.classList.toggle("hidden"));
+  $("btn-voice-toggle").addEventListener("click", () => {
+    voice.setEnabled(!voice.enabled);
+    updateVoiceToggleUi();
+    emuCanvas.focus();
+    if (voice.enabled) {
+      const sample =
+        prefs.lang === "ru"
+          ? `Голос подключён! Слышишь меня, ${prefs.playerName}? Погнали!`
+          : `Voice online! Loud and clear, ${prefs.playerName}!`;
+      showPartnerLine(sample, { speak: true, forceSpeak: true, pushFeed: true });
+    }
+  });
+  $("btn-feed-toggle").addEventListener("click", () => {
+    commentaryRail.classList.toggle("hidden");
+    $("btn-feed-toggle").classList.toggle("active", !commentaryRail.classList.contains("hidden"));
+    emuCanvas.focus();
+  });
+  $("btn-close-feed").addEventListener("click", () => {
+    commentaryRail.classList.add("hidden");
+    $("btn-feed-toggle").classList.remove("active");
+    emuCanvas.focus();
+  });
   $("btn-movelist").addEventListener("click", () => movelistDrawer.classList.toggle("hidden"));
   $("btn-close-movelist").addEventListener("click", () => movelistDrawer.classList.add("hidden"));
 
@@ -865,7 +965,7 @@ function bindUiEvents() {
 
   $("sel-key-preset").addEventListener("change", async (e) => {
     prefs.preset = e.target.value;
-    localStorage.setItem("arena_key_preset", prefs.preset);
+    localStorage.setItem("arena_key_preset_v2", prefs.preset);
     renderKeyLegends();
     renderMoveList();
     if (nostalgist && currentRomFiles && currentRomName) {
@@ -933,6 +1033,9 @@ function bindUiEvents() {
 
   window.addEventListener("keydown", (e) => {
     if (e.target && ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+    if (nostalgist && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab"].includes(e.code)) {
+      e.preventDefault();
+    }
     if (e.code === "F5") {
       e.preventDefault();
       $("btn-save-state").click();

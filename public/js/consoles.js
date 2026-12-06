@@ -73,6 +73,31 @@ export const CONSOLES = {
 };
 
 export const KEY_PRESETS = {
+  wasd_arrows: {
+    id: "wasd_arrows",
+    labelEn: "WASD Move + Arrows Strikes + RShift Block + RCtrl Run",
+    labelRu: "WASD Движение + Стрелки Удары + RShift Блок + RCtrl Бег",
+    keys: {
+      UP: "w",
+      DOWN: "s",
+      LEFT: "a",
+      RIGHT: "d",
+      HP: "up",       // Arrow Up -> High Punch
+      LP: "left",     // Arrow Left -> Low Punch
+      HK: "right",    // Arrow Right -> High Kick
+      LK: "down",     // Arrow Down -> Low Kick
+      BLK: "rshift",  // Right Shift -> Block
+      RUN: "rctrl",   // Right Ctrl -> Run
+      START: "enter",
+      MODE: "tab"
+    },
+    labels: {
+      UP: "W", DOWN: "S", LEFT: "A", RIGHT: "D",
+      HP: "↑", RUN: "RCtrl", HK: "→",
+      LP: "←", BLK: "RShift", LK: "↓",
+      START: "Enter", MODE: "Tab"
+    }
+  },
   wasd: {
     id: "wasd",
     labelEn: "WASD + U I O / J K L (6-Button Arcade Mirror)",
@@ -100,8 +125,8 @@ export const KEY_PRESETS = {
   },
   arrows: {
     id: "arrows",
-    labelEn: "Arrows + Q W E / A S D (Classic Keyboard)",
-    labelRu: "Стрелки + Q W E / A S D (Классика)",
+    labelEn: "Arrows Move + Q W E / A S D Strikes",
+    labelRu: "Стрелки Движение + Q W E / A S D Удары",
     keys: {
       UP: "up",
       DOWN: "down",
@@ -149,6 +174,8 @@ const SPECIAL_KEY_CODES = {
   enter: { code: "Enter", key: "Enter", keyCode: 13 },
   space: { code: "Space", key: " ", keyCode: 32 },
   rshift: { code: "ShiftRight", key: "Shift", keyCode: 16 },
+  rctrl: { code: "ControlRight", key: "Control", keyCode: 17 },
+  tab: { code: "Tab", key: "Tab", keyCode: 9 },
   leftbracket: { code: "BracketLeft", key: "[", keyCode: 219 },
   rightbracket: { code: "BracketRight", key: "]", keyCode: 221 },
   comma: { code: "Comma", key: ",", keyCode: 188 },
@@ -169,7 +196,7 @@ export function retroarchKeyToEventInit(raKey) {
 // same fighting-game key positions on BOTH Sega Mega Drive and PlayStation 1!
 export function buildRetroarchInputConfig(consoleId, presetId) {
   const sys = CONSOLES[consoleId] || CONSOLES.md;
-  const preset = KEY_PRESETS[presetId] || KEY_PRESETS.wasd;
+  const preset = KEY_PRESETS[presetId] || KEY_PRESETS.wasd_arrows;
   const cfg = { ...sys.extraRetroarchConfig };
 
   for (const [action, rpBtn] of Object.entries(sys.actionToRetroPad)) {

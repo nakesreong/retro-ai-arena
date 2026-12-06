@@ -6,12 +6,12 @@ import { CONSOLES } from "./consoles.js";
 
 const DIFFICULTY_PROFILES = {
   kitten: {
-    minDelayMs: 320,
-    maxDelayMs: 520,
-    blockChance: 0.16,
-    antiAirChance: 0.14,
-    specialChance: 0.18,
-    idleChance: 0.28
+    minDelayMs: 260,
+    maxDelayMs: 430,
+    blockChance: 0.18,
+    antiAirChance: 0.16,
+    specialChance: 0.22,
+    idleChance: 0.18
   },
   balanced: {
     minDelayMs: 185,
@@ -70,7 +70,7 @@ const BANTER = {
         "Respect, {p1}! That timing was crisp!"
       ],
       playerHit: [
-        "Boop! Don't forget Block (`K` / `B`), {p1}! )",
+        "Boop! Don't forget Block, {p1}! )",
         "Haha, {p2} still remembers the old arcade spacing!",
         "Watch those ankles — sweeping is my cardio! )"
       ],
@@ -153,7 +153,7 @@ const BANTER = {
         "Засчитано, {p1}! Отличный тайминг!"
       ],
       playerHit: [
-        "Попался! Не забывай про блок (`K`), {p1}! ))",
+        "Попалась! Не забывай про правый Shift — блок, {p1}! ))",
         "Хех, {p2} ещё помнит старые клубные привычки!",
         "Осторожнее с дистанцией — подсечка не дремлет! ))"
       ],
