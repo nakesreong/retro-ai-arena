@@ -1,0 +1,945 @@
+// Retro AI Arena — Main Application Orchestrator (Sega Mega Drive + PlayStation 1)
+
+import { Nostalgist } from "/vendor/nostalgist.js";
+import { I18N, detectDefaultLang } from "./i18n.js";
+import {
+  CONSOLES,
+  KEY_PRESETS,
+  buildRetroarchInputConfig,
+  detectConsoleFromFile
+} from "./consoles.js";
+import { FIGHTERS, formatMoveWithKeys } from "./movelists.js";
+import {
+  saveRomToCache,
+  listCachedRoms,
+  getCachedRom,
+  saveQuickState,
+  loadQuickState
+} from "./romstore.js";
+import { ArenaVision, patchCanvasPreserveDrawingBuffer } from "./vision.js";
+import { PartnerBrain, TACTIC_LABELS } from "./partner_brain.js";
+import { TouchPadController } from "./touchpad.js";
+
+const $ = (id) => document.getElementById(id);
+
+const emuCanvas = $("emu-canvas");
+const launcherOverlay = $("launcher-overlay");
+const statusPill = $("status-pill");
+const dropArea = $("drop-area");
+const romFileInput = $("rom-file-input");
+
+const hudP1Name = $("hud-p1-name");
+const hudP2Name = $("hud-p2-name");
+const hudP1Hp = $("hud-p1-hp");
+const hudP2Hp = $("hud-p2-hp");
+const hudP1Val = $("hud-p1-val");
+const hudP2Val = $("hud-p2-val");
+const partnerQuipEl = $("partner-quip");
+const consoleBadgeEl = $("console-badge");
+const tacticBadgeEl = $("tactic-badge");
+const cortexBadgeEl = $("cortex-badge");
+const bridgeDotEl = $("bridge-dot");
+
+const movelistDrawer = $("movelist-drawer");
+const fighterTabsEl = $("fighter-tabs");
+const movelistBodyEl = $("movelist-body");
+const touchOverlay = $("touch-overlay");
+const settingsModal = $("settings-modal");
+
+// Persisted Preferences
+const prefs = {
+  lang: detectDefaultLang(),
+  forcedConsole: "auto",
+  playerName: localStorage.getItem("arena_player_name") || (detectDefaultLang() === "ru" ? "Искра" : "Player 1"),
+  partnerName: localStorage.getItem("arena_partner_name") || (detectDefaultLang() === "ru" ? "Тигр" : "Partner AI"),
+  persona: localStorage.getItem("arena_persona") || "playful",
+  customPrompt: localStorage.getItem("arena_custom_prompt") || "",
+  preset: localStorage.getItem("arena_key_preset") || "wasd",
+  shader: localStorage.getItem("arena_shader") || "crt",
+  p1Fighter: localStorage.getItem("arena_p1_fighter") || "Kung Lao",
+  touchOpacity: Number(localStorage.getItem("arena_touch_opacity") || "0.78"),
+  cortexProvider: localStorage.getItem("arena_cortex_provider") || "local",
+  apiKey: localStorage.getItem("arena_api_key") || "",
+  customEndpoint: localStorage.getItem("arena_custom_endpoint") || "",
+  customModel: localStorage.getItem("arena_custom_model") || "",
+  streamFrames: localStorage.getItem("arena_stream_frames") !== "false"
+};
+
+let nostalgist = null;
+let activeSystem = "md";
+let currentRomName = null;
+let currentRomFiles = null; // File | File[]
+let serverBiosFiles = [];
+let isPaused = false;
+let visionLoopId = null;
+let ws = null;
+let lastStateSentAt = 0;
+let lastFrameSentAt = 0;
+let activeFighterId = "kung_lao";
+
+const t = () => I18N[prefs.lang] || I18N.en;
+
+patchCanvasPreserveDrawingBuffer(emuCanvas);
+const vision = new ArenaVision(emuCanvas);
+
+const partner = new PartnerBrain({
+  onPressP2: (rpBtn) => {
+    if (nostalgist && !isPaused) nostalgist.pressDown({ button: rpBtn, player: 2 });
+  },
+  onReleaseP2: (rpBtn) => {
+    if (nostalgist) nostalgist.pressUp({ button: rpBtn, player: 2 });
+  },
+  onQuip: (text) => {
+    partnerQuipEl.textContent = text;
+  },
+  onTacticChange: (mode) => {
+    const labels = TACTIC_LABELS[prefs.lang] || TACTIC_LABELS.en;
+    tacticBadgeEl.textContent = labels[mode] || mode.toUpperCase();
+  },
+  onCortexMode: (label) => {
+    cortexBadgeEl.textContent = label;
+  }
+});
+
+function syncPartnerConfig() {
+  partner.configure({
+    system: activeSystem,
+    lang: prefs.lang,
+    playerName: prefs.playerName,
+    partnerName: prefs.partnerName,
+    persona: prefs.persona,
+    customPrompt: prefs.customPrompt,
+    p1Fighter: prefs.p1Fighter,
+    cortexProvider: prefs.cortexProvider,
+    apiKey: prefs.apiKey,
+    customEndpoint: prefs.customEndpoint,
+    customModel: prefs.customModel
+  });
+  hudP1Name.textContent = `${prefs.playerName.toUpperCase()} (1P)`;
+  hudP2Name.textContent = `${prefs.partnerName.toUpperCase()} (2P)`;
+  updatePartnerToggleUi();
+}
+
+// Console-aware Quick Special Macros for Mobile Touch Pad (Player 1)
+async function runP1Macro(macroName) {
+  if (!nostalgist || isPaused) return;
+  const map = (CONSOLES[activeSystem] || CONSOLES.md).actionToRetroPad;
+  const facesRight = vision.state.p2FacesLeft;
+  const fwd = facesRight ? "right" : "left";
+  const back = facesRight ? "left" : "right";
+
+  const tap = async (btns, ms = 75, gap = 25) => {
+    for (const b of btns) nostalgist.pressDown({ button: b, player: 1 });
+    await new Promise((r) => setTimeout(r, ms));
+    for (const b of btns) nostalgist.pressUp({ button: b, player: 1 });
+    if (gap) await new Promise((r) => setTimeout(r, gap));
+  };
+
+  if (macroName === "p1_teleport") {
+    await tap(["down"], 65, 25);
+    await tap(["up"], 95, 0);
+  } else if (macroName === "p1_bf_lp") {
+    await tap([back], 65, 25);
+    await tap([fwd], 65, 25);
+    await tap([map.LP], 100, 0);
+  } else if (macroName === "p1_df_lp") {
+    await tap(["down"], 65, 20);
+    await tap([fwd], 65, 20);
+    await tap([map.LP], 100, 0);
+  } else if (macroName === "p1_uppercut") {
+    await tap(["down"], 45, 0);
+    await tap(["down", map.HP], 125, 0);
+  }
+}
+
+const touchPad = new TouchPadController({
+  dpadEl: $("touch-dpad"),
+  actionButtons: Array.from(document.querySelectorAll("[data-action]")),
+  quickButtons: Array.from(document.querySelectorAll("[data-macro]")),
+  onPress: (rpBtn) => {
+    if (nostalgist && !isPaused) nostalgist.pressDown({ button: rpBtn, player: 1 });
+  },
+  onRelease: (rpBtn) => {
+    if (nostalgist) nostalgist.pressUp({ button: rpBtn, player: 1 });
+  },
+  onMacro: (macro) => runP1Macro(macro)
+});
+
+function updatePartnerToggleUi() {
+  const btn = $("btn-partner-toggle");
+  const tr = t();
+  btn.classList.toggle("active", partner.enabled);
+  btn.textContent = `🤖 ${prefs.partnerName} 2P: ${partner.enabled ? tr.partnerOn : tr.partnerOff}`;
+}
+
+function applyLanguage() {
+  const tr = t();
+  document.documentElement.lang = prefs.lang;
+  $("btn-lang").textContent = prefs.lang.toUpperCase();
+  $("brand-title").textContent = tr.title;
+  $("btn-load-rom").textContent = tr.btnLoadRom;
+  $("btn-p2-start").textContent = tr.btnP2Start;
+  $("btn-p2-pick").textContent = tr.btnP2Pick;
+  $("btn-movelist").textContent = tr.btnMoves;
+
+  const diffSel = $("sel-difficulty");
+  diffSel.options[0].textContent = tr.diffKitten;
+  diffSel.options[1].textContent = tr.diffBalanced;
+  diffSel.options[2].textContent = tr.diffFierce;
+
+  const tacSel = $("sel-tactic");
+  tacSel.options[0].textContent = tr.tacticAdaptive;
+  tacSel.options[1].textContent = tr.tacticPlayful;
+  tacSel.options[2].textContent = tr.tacticAggro;
+  tacSel.options[3].textContent = tr.tacticZoner;
+  tacSel.options[4].textContent = tr.tacticAntiAir;
+  tacSel.options[5].textContent = tr.tacticDefensive;
+
+  const shSel = $("sel-shader");
+  shSel.options[0].textContent = tr.shaderCrt;
+  shSel.options[1].textContent = tr.shaderSharp;
+  shSel.options[2].textContent = tr.shaderSoft;
+
+  $("launcher-title").textContent = tr.launcherTitle;
+  $("launcher-sub").textContent = tr.launcherSub;
+  $("pill-sys-auto").textContent = tr.consoleAuto;
+  $("pill-sys-md").textContent = tr.consoleMd;
+  $("pill-sys-psx").textContent = tr.consolePsx;
+  $("btn-pick-file").textContent = tr.btnPickFile;
+  $("drop-hint").textContent = tr.dropHint;
+  $("server-roms-heading").textContent = tr.serverRomsHeading;
+  $("cached-roms-heading").textContent = tr.cachedRomsHeading;
+
+  $("movelist-title").textContent = tr.movelistTitle;
+  $("settings-title").textContent = tr.settingsTitle;
+  $("lbl-quick-presets").textContent = tr.lblQuickPresets;
+  $("btn-preset-default").textContent = tr.btnPresetDefault;
+  $("btn-preset-tiger").textContent = tr.btnPresetTiger;
+  $("lbl-player-name").textContent = tr.lblPlayerName;
+  $("lbl-partner-name").textContent = tr.lblPartnerName;
+  $("lbl-partner-persona").textContent = tr.lblPartnerPersona;
+  $("sel-persona").options[0].textContent = tr.personaPlayful;
+  $("sel-persona").options[1].textContent = tr.personaRival;
+  $("sel-persona").options[2].textContent = tr.personaCoach;
+  $("lbl-custom-prompt").textContent = tr.lblCustomPrompt;
+
+  $("lbl-key-preset").textContent = tr.lblKeyPreset;
+  $("sel-key-preset").options[0].textContent = prefs.lang === "ru" ? KEY_PRESETS.wasd.labelRu : KEY_PRESETS.wasd.labelEn;
+  $("sel-key-preset").options[1].textContent = prefs.lang === "ru" ? KEY_PRESETS.arrows.labelRu : KEY_PRESETS.arrows.labelEn;
+  $("key-preset-note").textContent = tr.keyPresetNote;
+  $("lbl-fighter-hint").textContent = tr.lblFighterHint;
+  $("lbl-touch-opacity").textContent = tr.lblTouchOpacity;
+
+  $("lbl-cortex-provider").textContent = tr.lblCortexProvider;
+  $("sel-cortex-provider").options[0].textContent = tr.providerLocal;
+  $("sel-cortex-provider").options[1].textContent = tr.providerGemini;
+  $("sel-cortex-provider").options[2].textContent = tr.providerOpenai;
+  $("lbl-api-key").textContent = tr.lblApiKey;
+  $("lbl-custom-endpoint").textContent = tr.lblCustomEndpoint;
+  $("lbl-custom-model").textContent = tr.lblCustomModel;
+  $("lbl-psx-bios").textContent = tr.lblPsxBios;
+  $("lbl-phone-lan").textContent = tr.lblPhoneLan;
+  $("phone-lan-note").textContent = tr.phoneLanNote;
+  $("lbl-bridge").textContent = tr.lblBridge;
+  $("bridge-note").textContent = tr.bridgeNote;
+  $("chk-stream-label").textContent = tr.chkStreamFrames;
+
+  if (!nostalgist) {
+    statusPill.textContent = tr.waitingRom;
+    partnerQuipEl.textContent = tr.defaultWelcome(prefs.playerName, prefs.partnerName);
+  }
+  syncPartnerConfig();
+  renderKeyLegends();
+  renderMoveList();
+  renderBiosStatus();
+}
+
+function applyShader(mode) {
+  document.body.classList.remove("shader-crt", "shader-sharp", "shader-soft");
+  document.body.classList.add(`shader-${mode}`);
+  $("sel-shader").value = mode;
+  prefs.shader = mode;
+  localStorage.setItem("arena_shader", mode);
+}
+
+function renderKeyLegends() {
+  const preset = KEY_PRESETS[prefs.preset] || KEY_PRESETS.wasd;
+  const L = preset.labels;
+  const sub = (CONSOLES[activeSystem] || CONSOLES.md).buttonSubLabels;
+  const tr = t();
+  const html = [
+    `<span class="kbd-pill">${tr.moveLabel}: <strong>${L.UP}${L.LEFT}${L.DOWN}${L.RIGHT}</strong></span>`,
+    `<span class="kbd-pill">HP(${sub.HP}): <strong>${L.HP}</strong></span>`,
+    `<span class="kbd-pill">RUN(${sub.RUN}): <strong>${L.RUN}</strong></span>`,
+    `<span class="kbd-pill">HK(${sub.HK}): <strong>${L.HK}</strong></span>`,
+    `<span class="kbd-pill">LP(${sub.LP}): <strong>${L.LP}</strong></span>`,
+    `<span class="kbd-pill">BLK(${sub.BLK}): <strong>${L.BLK}</strong></span>`,
+    `<span class="kbd-pill">LK(${sub.LK}): <strong>${L.LK}</strong></span>`,
+    `<span class="kbd-pill">Start: <strong>${L.START}</strong></span>`
+  ].join("");
+  $("quick-legend").innerHTML = html;
+  $("kbd-strip").innerHTML = html + `<span class="kbd-pill">${tr.saveLabel}: <strong>F5 / F8</strong></span>`;
+}
+
+function renderMoveList() {
+  const preset = KEY_PRESETS[prefs.preset] || KEY_PRESETS.wasd;
+  const isRu = prefs.lang === "ru";
+  const tr = t();
+
+  fighterTabsEl.innerHTML = FIGHTERS.map((f) => {
+    const cls = ["fighter-tab", f.pinned ? "pinned" : "", f.id === activeFighterId ? "active" : ""]
+      .filter(Boolean)
+      .join(" ");
+    return `<button class="${cls}" data-fid="${f.id}">${f.pinned ? "★ " : ""}${isRu ? f.ru : f.name}</button>`;
+  }).join("");
+
+  fighterTabsEl.querySelectorAll(".fighter-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeFighterId = btn.dataset.fid;
+      renderMoveList();
+    });
+  });
+
+  const fighter = FIGHTERS.find((f) => f.id === activeFighterId) || FIGHTERS[0];
+  const tip = isRu ? fighter.tipRu : fighter.tipEn;
+  const renderRows = (items) =>
+    items
+      .map(
+        (m) => `
+      <div class="move-row">
+        <span class="move-name">${isRu ? m.nameRu : m.nameEn}</span>
+        <span class="move-input">${formatMoveWithKeys(m.input, preset.labels)}</span>
+      </div>`
+      )
+      .join("");
+
+  movelistBodyEl.innerHTML = `
+    <h3 style="margin:0 0 8px;color:#fde68a;">${isRu ? `${fighter.ru} (${fighter.name})` : fighter.name}</h3>
+    ${tip ? `<div class="fighter-tip">${tip}</div>` : ""}
+    <div class="move-group-title">${tr.specials}</div>
+    ${renderRows(fighter.specials)}
+    <div class="move-group-title">${tr.combos}</div>
+    ${renderRows(fighter.combos)}
+    <div class="move-group-title">${tr.finishers}</div>
+    ${renderRows(fighter.finishers)}
+  `;
+}
+
+function renderBiosStatus() {
+  const tr = t();
+  const box = $("bios-status-box");
+  if (!box) return;
+  if (serverBiosFiles.length > 0) {
+    box.textContent = `${tr.biosReal} ${serverBiosFiles.map((b) => b.name).join(", ")}`;
+    box.style.color = "#6ee7b7";
+  } else {
+    box.textContent = tr.biosHle;
+    box.style.color = "";
+  }
+}
+
+function setRunningUi(running, romLabel = "", sysId = activeSystem) {
+  ["btn-save-state", "btn-load-state", "btn-pause", "btn-reset", "btn-p2-start", "btn-p2-pick"].forEach((id) => {
+    $(id).disabled = !running;
+  });
+  launcherOverlay.classList.toggle("hidden", running);
+  const sys = CONSOLES[sysId] || CONSOLES.md;
+  consoleBadgeEl.textContent = running ? sys.shortName.toUpperCase() : "SEGA MD / PS1";
+  statusPill.textContent = running ? `${sys.shortName} • ${romLabel}` : t().waitingRom;
+}
+
+// Launch Sega Mega Drive OR PlayStation 1 ROM via offline Nostalgist + Libretro WASM
+async function launchRom(romName, fileOrFiles, systemOverride = null) {
+  const filesArr = Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles];
+  const primarySize = filesArr.reduce((acc, f) => acc + (f.size || 0), 0);
+  const sysId = systemOverride || detectConsoleFromFile(romName, primarySize, prefs.forcedConsole);
+  const sys = CONSOLES[sysId] || CONSOLES.md;
+
+  try {
+    statusPill.textContent = `${sys.shortName}: ${romName}...`;
+    partner.releaseAll();
+    touchPad.releaseAll();
+    if (visionLoopId) {
+      clearInterval(visionLoopId);
+      visionLoopId = null;
+    }
+
+    if (nostalgist) {
+      try {
+        await nostalgist.exit({ removeCanvas: false });
+      } catch {
+        // Ignore previous cleanup errors
+      }
+      nostalgist = null;
+    }
+
+    activeSystem = sysId;
+    touchPad.setSystem(sysId);
+    syncPartnerConfig();
+    renderKeyLegends();
+
+    patchCanvasPreserveDrawingBuffer(emuCanvas);
+    vision.reset();
+
+    const romInput = filesArr.length === 1 ? filesArr[0] : filesArr;
+
+    // Optional PS1 BIOS files from ./bios/ (if user placed any; HLE BIOS works automatically without them)
+    let biosParam;
+    if (sysId === "psx" && serverBiosFiles.length > 0) {
+      biosParam = serverBiosFiles.map((b) => b.url);
+    }
+
+    const inputConfig = buildRetroarchInputConfig(sysId, prefs.preset);
+
+    nostalgist = await Nostalgist.launch({
+      element: emuCanvas,
+      core: {
+        name: sys.coreName,
+        js: sys.coreJs,
+        wasm: sys.coreWasm
+      },
+      rom: romInput,
+      ...(biosParam ? { bios: biosParam } : {}),
+      respondToGlobalEvents: true,
+      retroarchConfig: {
+        audio_volume: "0.0",
+        video_smooth: false,
+        ...inputConfig
+      },
+      retroarchCoreConfig: sys.retroarchCoreConfig,
+      style: {
+        width: "100%",
+        height: "100%",
+        backgroundColor: "#000"
+      }
+    });
+
+    currentRomName = romName;
+    currentRomFiles = filesArr;
+    isPaused = false;
+    $("btn-pause").textContent = "⏸";
+    setRunningUi(true, romName, sysId);
+
+    const tLabels = TACTIC_LABELS[prefs.lang] || TACTIC_LABELS.en;
+    tacticBadgeEl.textContent = tLabels[partner.activeTactic] || "READY";
+    partnerQuipEl.textContent = t().loadedWelcome(sys.name, prefs.partnerName);
+
+    // Cache single-file carts (<= 64MB) offline in IndexedDB
+    if (filesArr.length === 1) {
+      saveRomToCache(romName, filesArr[0], sysId).then(refreshRomLists).catch(() => {});
+    }
+
+    visionLoopId = setInterval(onVisionTick, 50);
+    emuCanvas.focus();
+  } catch (err) {
+    console.error("Failed to launch ROM:", err);
+    statusPill.textContent = `Error: ${err.message}`;
+    partnerQuipEl.textContent =
+      prefs.lang === "ru"
+        ? `Не удалось запустить (${err.message}). Проверь выбранную консоль (Sega MD / PS1) и формат образа.`
+        : `Launch failed (${err.message}). Check selected console (Sega MD / PS1) and ROM format.`;
+    setRunningUi(false);
+  }
+}
+
+function onVisionTick() {
+  if (!nostalgist || isPaused) return;
+  const v = vision.sample();
+
+  hudP1Hp.style.width = `${v.p1Hp}%`;
+  hudP2Hp.style.width = `${v.p2Hp}%`;
+  hudP1Val.textContent = v.inMatch ? `${v.p1Hp}%` : "--";
+  hudP2Val.textContent = v.inMatch ? `${v.p2Hp}%` : "--";
+
+  partner.tick(v);
+
+  const now = performance.now();
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    if (now - lastStateSentAt >= 350) {
+      lastStateSentAt = now;
+      ws.send(
+        JSON.stringify({
+          kind: "state",
+          payload: {
+            system: activeSystem,
+            romName: currentRomName,
+            running: true,
+            paused: isPaused,
+            inMatch: v.inMatch,
+            p1Hp: v.p1Hp,
+            p2Hp: v.p2Hp,
+            distance: v.distance,
+            p1Airborne: v.p1Airborne,
+            partnerEnabled: partner.enabled,
+            partnerName: prefs.partnerName,
+            playerName: prefs.playerName,
+            difficulty: partner.difficulty,
+            tactic: partner.activeTactic,
+            p1FighterHint: partner.p1Fighter,
+            lastTaunt: partnerQuipEl.textContent,
+            recentEvents: partner.recentEvents
+          }
+        })
+      );
+    }
+
+    if (prefs.streamFrames && now - lastFrameSentAt >= 1500) {
+      lastFrameSentAt = now;
+      const dataUrl = vision.captureFrameDataUrl(480);
+      if (dataUrl) ws.send(JSON.stringify({ kind: "frame", dataUrl }));
+    }
+  }
+}
+
+async function handlePickedFileList(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  // Sort so .cue comes first when user selects .cue + .bin together for PS1!
+  files.sort((a, b) => {
+    const aCue = a.name.toLowerCase().endsWith(".cue") ? -1 : 0;
+    const bCue = b.name.toLowerCase().endsWith(".cue") ? -1 : 0;
+    return aCue - bCue;
+  });
+  await launchRom(files[0].name, files);
+}
+
+async function refreshRomLists() {
+  const serverBlock = $("server-roms-block");
+  const serverList = $("server-roms-list");
+  const cachedBlock = $("cached-roms-block");
+  const cachedList = $("cached-roms-list");
+
+  try {
+    const resp = await fetch("/api/roms");
+    if (resp.ok) {
+      const { roms, bios } = await resp.json();
+      serverBiosFiles = bios || [];
+      renderBiosStatus();
+      if (roms && roms.length > 0) {
+        serverBlock.classList.remove("hidden");
+        serverList.innerHTML = roms
+          .map((r, idx) => {
+            const icon = r.system === "psx" ? "💿" : "📀";
+            const cls = r.system === "psx" ? "rom-chip psx" : "rom-chip";
+            const tag = r.system === "psx" ? "PS1" : "MD";
+            return `<button class="${cls}" data-idx="${idx}">${icon} [${tag}] ${r.name} (${(r.size / 1048576).toFixed(1)} MB)</button>`;
+          })
+          .join("");
+        serverList.querySelectorAll(".rom-chip").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const rom = roms[Number(btn.dataset.idx)];
+            if (!rom) return;
+            statusPill.textContent = `Loading ${rom.name}...`;
+            const fetchedFiles = [];
+            for (const f of rom.files || [{ name: rom.name, url: rom.url }]) {
+              const res = await fetch(f.url);
+              const blob = await res.blob();
+              fetchedFiles.push(new File([blob], f.name, { type: "application/octet-stream" }));
+            }
+            const forced = prefs.forcedConsole === "auto" ? rom.system : prefs.forcedConsole;
+            await launchRom(rom.name, fetchedFiles, forced);
+          });
+        });
+      } else {
+        serverBlock.classList.add("hidden");
+      }
+    }
+  } catch {
+    serverBlock.classList.add("hidden");
+  }
+
+  try {
+    const cached = await listCachedRoms();
+    if (cached.length > 0) {
+      cachedBlock.classList.remove("hidden");
+      cachedList.innerHTML = cached
+        .map((r) => {
+          const tag = r.system === "psx" ? "PS1" : "MD";
+          const cls = r.system === "psx" ? "rom-chip psx" : "rom-chip";
+          return `<button class="${cls}" data-cache-name="${r.name}">⚡ [${tag}] ${r.name} (${(r.size / 1048576).toFixed(1)} MB)</button>`;
+        })
+        .join("");
+      cachedList.querySelectorAll(".rom-chip").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const item = await getCachedRom(btn.dataset.cacheName);
+          if (item?.blob) {
+            const f = new File([item.blob], item.name, { type: "application/octet-stream" });
+            const forced = prefs.forcedConsole === "auto" ? item.system || "md" : prefs.forcedConsole;
+            await launchRom(item.name, [f], forced);
+          }
+        });
+      });
+    } else {
+      cachedBlock.classList.add("hidden");
+    }
+  } catch {
+    cachedBlock.classList.add("hidden");
+  }
+}
+
+async function refreshServerInfo() {
+  try {
+    const resp = await fetch("/api/info");
+    if (!resp.ok) return;
+    const info = await resp.json();
+    serverBiosFiles = info.biosFiles || [];
+    renderBiosStatus();
+
+    const urls = (info.lanIps || []).map((x) => `http://${x.ip}:${info.port}`);
+    const lanText = urls.length ? urls.join("  |  ") : `http://localhost:${info.port}`;
+    $("lan-banner").textContent = `${t().lanPrefix} ${lanText}`;
+    $("settings-lan-urls").innerHTML = urls.length
+      ? urls.map((u) => `<div>${u}</div>`).join("")
+      : `<div>http://localhost:${info.port}</div>`;
+
+    if (prefs.cortexProvider === "gemini" && (prefs.apiKey || info.geminiConfigured)) {
+      cortexBadgeEl.textContent = "GEMINI API READY";
+    } else if (prefs.cortexProvider === "openai_compat" && (prefs.customEndpoint || info.openaiCompatConfigured)) {
+      cortexBadgeEl.textContent = "LLM API READY";
+    } else {
+      cortexBadgeEl.textContent = "LOCAL CORTEX";
+    }
+  } catch {
+    $("lan-banner").textContent = t().offlinePwa;
+  }
+}
+
+function connectBridge() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  try {
+    ws = new WebSocket(`${proto}//${location.host}/ws`);
+    ws.onopen = () => bridgeDotEl.classList.add("online");
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.kind === "command") {
+          partner.handleRemoteCommand(msg);
+          if (msg.type === "tactic") {
+            if (msg.difficulty) $("sel-difficulty").value = msg.difficulty;
+            if (msg.mode) $("sel-tactic").value = msg.mode;
+          } else if (msg.type === "ai_toggle") {
+            updatePartnerToggleUi();
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    };
+    ws.onclose = () => {
+      bridgeDotEl.classList.remove("online");
+      setTimeout(connectBridge, 3000);
+    };
+    ws.onerror = () => bridgeDotEl.classList.remove("online");
+  } catch {
+    // Offline PWA
+  }
+}
+
+function syncCloudFieldsUi() {
+  const show = prefs.cortexProvider !== "local";
+  $("cloud-cortex-fields").classList.toggle("hidden", !show);
+  $("compat-endpoint-wrap").classList.toggle("hidden", prefs.cortexProvider !== "openai_compat");
+}
+
+function syncSettingsInputs() {
+  $("inp-player-name").value = prefs.playerName;
+  $("inp-partner-name").value = prefs.partnerName;
+  $("sel-persona").value = prefs.persona;
+  $("inp-custom-prompt").value = prefs.customPrompt;
+  $("sel-key-preset").value = prefs.preset;
+  $("sel-p1-fighter").value = prefs.p1Fighter;
+  $("inp-touch-opacity").value = String(prefs.touchOpacity);
+  $("sel-cortex-provider").value = prefs.cortexProvider;
+  $("inp-api-key").value = prefs.apiKey;
+  $("inp-custom-endpoint").value = prefs.customEndpoint;
+  $("inp-custom-model").value = prefs.customModel;
+  $("chk-stream-frames").checked = prefs.streamFrames;
+  syncCloudFieldsUi();
+}
+
+function bindUiEvents() {
+  $("btn-load-rom").addEventListener("click", () => {
+    launcherOverlay.classList.toggle("hidden");
+    refreshRomLists();
+  });
+
+  $("console-pills").querySelectorAll(".c-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      prefs.forcedConsole = pill.dataset.sys;
+      $("console-pills").querySelectorAll(".c-pill").forEach((p) => p.classList.toggle("active", p === pill));
+      if (prefs.forcedConsole === "md" || prefs.forcedConsole === "psx") {
+        activeSystem = prefs.forcedConsole;
+        touchPad.setSystem(activeSystem);
+        renderKeyLegends();
+      } else if (!nostalgist) {
+        activeSystem = "md";
+        touchPad.setSystem("md");
+        renderKeyLegends();
+      }
+    });
+  });
+
+  $("btn-pick-file").addEventListener("click", () => romFileInput.click());
+  romFileInput.addEventListener("change", async (e) => {
+    await handlePickedFileList(e.target.files);
+    romFileInput.value = "";
+  });
+
+  ["dragenter", "dragover"].forEach((ev) => {
+    dropArea.addEventListener(ev, (e) => {
+      e.preventDefault();
+      dropArea.classList.add("dragover");
+    });
+  });
+  ["dragleave", "drop"].forEach((ev) => {
+    dropArea.addEventListener(ev, (e) => {
+      e.preventDefault();
+      dropArea.classList.remove("dragover");
+    });
+  });
+  dropArea.addEventListener("drop", async (e) => {
+    await handlePickedFileList(e.dataTransfer?.files);
+  });
+
+  $("btn-partner-toggle").addEventListener("click", () => {
+    partner.setEnabled(!partner.enabled);
+    updatePartnerToggleUi();
+    partnerQuipEl.textContent = partner.enabled
+      ? t().partnerEnabledMsg(prefs.partnerName)
+      : t().partnerDisabledMsg(prefs.partnerName);
+  });
+
+  $("btn-p2-start").addEventListener("click", () => partner.pressStartP2());
+  $("btn-p2-pick").addEventListener("click", () => partner.randomPickFighterP2());
+
+  $("sel-difficulty").addEventListener("change", (e) => {
+    partner.setDifficulty(e.target.value);
+  });
+
+  $("sel-tactic").addEventListener("change", (e) => {
+    partner.setTactic(e.target.value);
+    const labels = TACTIC_LABELS[prefs.lang] || TACTIC_LABELS.en;
+    tacticBadgeEl.textContent = labels[e.target.value] || e.target.value.toUpperCase();
+  });
+
+  $("sel-shader").addEventListener("change", (e) => applyShader(e.target.value));
+
+  $("btn-save-state").addEventListener("click", async () => {
+    if (!nostalgist || !currentRomName) return;
+    const { state, thumbnail } = await nostalgist.saveState();
+    await saveQuickState(currentRomName, state, thumbnail);
+    partnerQuipEl.textContent = t().saveDone;
+  });
+
+  $("btn-load-state").addEventListener("click", async () => {
+    if (!nostalgist || !currentRomName) return;
+    const saved = await loadQuickState(currentRomName);
+    if (!saved?.state) {
+      partnerQuipEl.textContent = t().loadMissing;
+      return;
+    }
+    await nostalgist.loadState(saved.state);
+    partnerQuipEl.textContent = t().loadDone;
+  });
+
+  $("btn-pause").addEventListener("click", () => {
+    if (!nostalgist) return;
+    if (isPaused) {
+      nostalgist.resume();
+      isPaused = false;
+      $("btn-pause").textContent = "⏸";
+    } else {
+      nostalgist.pause();
+      partner.releaseAll();
+      isPaused = true;
+      $("btn-pause").textContent = "▶";
+    }
+  });
+
+  $("btn-reset").addEventListener("click", () => {
+    if (!nostalgist) return;
+    partner.releaseAll();
+    vision.reset();
+    nostalgist.restart();
+    isPaused = false;
+    $("btn-pause").textContent = "⏸";
+  });
+
+  $("btn-touch-toggle").addEventListener("click", () => touchOverlay.classList.toggle("hidden"));
+  $("btn-movelist").addEventListener("click", () => movelistDrawer.classList.toggle("hidden"));
+  $("btn-close-movelist").addEventListener("click", () => movelistDrawer.classList.add("hidden"));
+
+  $("btn-lang").addEventListener("click", () => {
+    prefs.lang = prefs.lang === "en" ? "ru" : "en";
+    localStorage.setItem("arena_lang", prefs.lang);
+    applyLanguage();
+    refreshServerInfo();
+  });
+
+  $("btn-settings").addEventListener("click", () => {
+    syncSettingsInputs();
+    settingsModal.classList.remove("hidden");
+    refreshServerInfo();
+  });
+  $("btn-close-settings").addEventListener("click", () => settingsModal.classList.add("hidden"));
+  settingsModal.addEventListener("click", (e) => {
+    if (e.target === settingsModal) settingsModal.classList.add("hidden");
+  });
+
+  $("btn-fullscreen").addEventListener("click", () => {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+    else document.exitFullscreen?.().catch(() => {});
+  });
+
+  // Identity Presets
+  $("btn-preset-default").addEventListener("click", () => {
+    prefs.playerName = "Player 1";
+    prefs.partnerName = "Partner AI";
+    prefs.persona = "playful";
+    prefs.customPrompt = "";
+    localStorage.setItem("arena_player_name", prefs.playerName);
+    localStorage.setItem("arena_partner_name", prefs.partnerName);
+    localStorage.setItem("arena_persona", prefs.persona);
+    localStorage.setItem("arena_custom_prompt", prefs.customPrompt);
+    syncSettingsInputs();
+    syncPartnerConfig();
+  });
+
+  $("btn-preset-tiger").addEventListener("click", () => {
+    prefs.playerName = prefs.lang === "ru" ? "Искра" : "Iskra";
+    prefs.partnerName = prefs.lang === "ru" ? "Тигр" : "Tiger";
+    prefs.persona = "playful";
+    prefs.customPrompt = "warm, witty, protective Tiger partner who teases gently and cheers for Kung Lao & Noob Saibot";
+    localStorage.setItem("arena_player_name", prefs.playerName);
+    localStorage.setItem("arena_partner_name", prefs.partnerName);
+    localStorage.setItem("arena_persona", prefs.persona);
+    localStorage.setItem("arena_custom_prompt", prefs.customPrompt);
+    syncSettingsInputs();
+    syncPartnerConfig();
+  });
+
+  $("inp-player-name").addEventListener("input", (e) => {
+    prefs.playerName = e.target.value.trim() || "Player 1";
+    localStorage.setItem("arena_player_name", prefs.playerName);
+    syncPartnerConfig();
+  });
+
+  $("inp-partner-name").addEventListener("input", (e) => {
+    prefs.partnerName = e.target.value.trim() || "Partner AI";
+    localStorage.setItem("arena_partner_name", prefs.partnerName);
+    syncPartnerConfig();
+  });
+
+  $("sel-persona").addEventListener("change", (e) => {
+    prefs.persona = e.target.value;
+    localStorage.setItem("arena_persona", prefs.persona);
+    syncPartnerConfig();
+  });
+
+  $("inp-custom-prompt").addEventListener("change", (e) => {
+    prefs.customPrompt = e.target.value.trim();
+    localStorage.setItem("arena_custom_prompt", prefs.customPrompt);
+    syncPartnerConfig();
+  });
+
+  $("sel-key-preset").addEventListener("change", async (e) => {
+    prefs.preset = e.target.value;
+    localStorage.setItem("arena_key_preset", prefs.preset);
+    renderKeyLegends();
+    renderMoveList();
+    if (nostalgist && currentRomFiles && currentRomName) {
+      try {
+        const { state, thumbnail } = await nostalgist.saveState();
+        await saveQuickState(currentRomName, state, thumbnail);
+        await launchRom(currentRomName, currentRomFiles, activeSystem);
+        await nostalgist.loadState(state);
+      } catch {
+        await launchRom(currentRomName, currentRomFiles, activeSystem);
+      }
+    }
+  });
+
+  $("sel-p1-fighter").addEventListener("change", (e) => {
+    prefs.p1Fighter = e.target.value;
+    localStorage.setItem("arena_p1_fighter", prefs.p1Fighter);
+    syncPartnerConfig();
+    const found = FIGHTERS.find((f) => f.name.toLowerCase().includes(prefs.p1Fighter.toLowerCase()));
+    if (found) {
+      activeFighterId = found.id;
+      renderMoveList();
+    }
+  });
+
+  document.documentElement.style.setProperty("--touch-opacity", String(prefs.touchOpacity));
+  $("inp-touch-opacity").addEventListener("input", (e) => {
+    prefs.touchOpacity = Number(e.target.value);
+    localStorage.setItem("arena_touch_opacity", String(prefs.touchOpacity));
+    document.documentElement.style.setProperty("--touch-opacity", String(prefs.touchOpacity));
+  });
+
+  $("sel-cortex-provider").addEventListener("change", (e) => {
+    prefs.cortexProvider = e.target.value;
+    localStorage.setItem("arena_cortex_provider", prefs.cortexProvider);
+    syncCloudFieldsUi();
+    syncPartnerConfig();
+    refreshServerInfo();
+  });
+
+  $("inp-api-key").addEventListener("change", (e) => {
+    prefs.apiKey = e.target.value.trim();
+    localStorage.setItem("arena_api_key", prefs.apiKey);
+    syncPartnerConfig();
+    refreshServerInfo();
+  });
+
+  $("inp-custom-endpoint").addEventListener("change", (e) => {
+    prefs.customEndpoint = e.target.value.trim();
+    localStorage.setItem("arena_custom_endpoint", prefs.customEndpoint);
+    syncPartnerConfig();
+    refreshServerInfo();
+  });
+
+  $("inp-custom-model").addEventListener("change", (e) => {
+    prefs.customModel = e.target.value.trim();
+    localStorage.setItem("arena_custom_model", prefs.customModel);
+    syncPartnerConfig();
+  });
+
+  $("chk-stream-frames").addEventListener("change", (e) => {
+    prefs.streamFrames = e.target.checked;
+    localStorage.setItem("arena_stream_frames", String(prefs.streamFrames));
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.target && ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+    if (e.code === "F5") {
+      e.preventDefault();
+      $("btn-save-state").click();
+    } else if (e.code === "F8") {
+      e.preventDefault();
+      $("btn-load-state").click();
+    } else if (e.code === "KeyM") {
+      movelistDrawer.classList.toggle("hidden");
+    }
+  });
+}
+
+function init() {
+  applyShader(prefs.shader);
+  applyLanguage();
+  syncSettingsInputs();
+  bindUiEvents();
+  refreshRomLists();
+  refreshServerInfo();
+  connectBridge();
+
+  if (window.matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0) {
+    touchOverlay.classList.remove("hidden");
+  }
+
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+}
+
+init();

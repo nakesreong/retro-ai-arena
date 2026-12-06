@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0c0b12" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Retro AI Arena — Play Classic Fighters With Your AI Partner</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="shader-crt">
+  <div class="app-shell">
+    <!-- Top Arcade Command Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-icon">🕹️</span>
+        <div class="brand-text">
+          <h1 id="brand-title">RETRO AI ARENA</h1>
+          <span id="status-pill" class="status-pill">Bring Your Own ROM (.bin / .md / .chd / .cue)</span>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <button id="btn-load-rom" class="btn btn-accent">📀 Load Game</button>
+
+        <div class="control-group">
+          <button id="btn-partner-toggle" class="btn btn-partner active">🤖 AI 2P: ON</button>
+          <button id="btn-p2-start" class="btn btn-ghost" disabled>2P Start</button>
+          <button id="btn-p2-pick" class="btn btn-ghost" disabled>🎲 Pick 2P</button>
+          <select id="sel-difficulty" class="select-compact">
+            <option value="kitten" selected>🐾 Chill</option>
+            <option value="balanced">🔥 Balanced</option>
+            <option value="fierce">⚡ Fierce</option>
+          </select>
+          <select id="sel-tactic" class="select-compact">
+            <option value="adaptive" selected>🧠 Adaptive</option>
+            <option value="playful">😼 Playful</option>
+            <option value="aggro">🥊 Pressure</option>
+            <option value="zoner">🔥 Zoning</option>
+            <option value="anti_air">⬆️ Anti-Air</option>
+            <option value="defensive">🛡️ Defensive</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <select id="sel-shader" class="select-compact">
+            <option value="crt" selected>📺 CRT Tube</option>
+            <option value="sharp">🔲 Crisp Pixels</option>
+            <option value="soft">✨ Soft Retro</option>
+          </select>
+          <button id="btn-save-state" class="btn btn-ghost" title="Quick Save (F5)" disabled>💾</button>
+          <button id="btn-load-state" class="btn btn-ghost" title="Load Save (F8)" disabled>📂</button>
+          <button id="btn-pause" class="btn btn-ghost" title="Pause" disabled>⏸</button>
+          <button id="btn-reset" class="btn btn-ghost" title="Reset" disabled>↺</button>
+          <button id="btn-touch-toggle" class="btn btn-ghost" title="Toggle Touch Controller">📱</button>
+          <button id="btn-movelist" class="btn btn-crimson">📜 Moves</button>
+          <button id="btn-lang" class="btn btn-ghost" title="Switch EN / RU">EN</button>
+          <button id="btn-settings" class="btn btn-ghost" title="Settings & AI Partner Persona">⚙️</button>
+          <button id="btn-fullscreen" class="btn btn-ghost" title="Fullscreen">⛶</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Live AI Partner Commentary & Telemetry Strip -->
+    <section class="partner-hud" id="partner-hud">
+      <div class="hud-fighter hud-p1">
+        <span id="hud-p1-name" class="hud-label">PLAYER 1 (1P)</span>
+        <div class="hp-track"><div id="hud-p1-hp" class="hp-fill hp-p1" style="width: 100%"></div></div>
+        <span id="hud-p1-val" class="hp-num">--</span>
+      </div>
+
+      <div class="partner-bubble">
+        <div class="partner-bubble-meta">
+          <span id="bridge-dot" class="bridge-dot" title="Local Agent Bridge WebSocket"></span>
+          <span id="console-badge" class="console-badge">SEGA MD / PS1</span>
+          <span id="tactic-badge" class="tactic-badge">READY</span>
+          <span id="cortex-badge" class="cortex-badge">LOCAL CORTEX</span>
+        </div>
+        <p id="partner-quip" class="partner-quip">Drop a Sega MD or PS1 fighting ROM — your AI partner is warming up on Player 2!</p>
+      </div>
+
+      <div class="hud-fighter hud-p2">
+        <span id="hud-p2-val" class="hp-num">--</span>
+        <div class="hp-track"><div id="hud-p2-hp" class="hp-fill hp-p2" style="width: 100%"></div></div>
+        <span id="hud-p2-name" class="hud-label">PARTNER AI (2P)</span>
+      </div>
+    </section>
+
+    <!-- Main Stage + Slide-out Move Guide -->
+    <main class="arena-main">
+      <div class="stage-wrap" id="stage-wrap">
+        <div class="crt-bezel" id="crt-bezel">
+          <canvas id="emu-canvas" width="640" height="480" tabindex="0"></canvas>
+          <div class="crt-scanlines" aria-hidden="true"></div>
+          <div class="crt-vignette" aria-hidden="true"></div>
+
+          <!-- BYOR Cartridge & Disc Launcher Overlay -->
+          <div class="launcher-overlay" id="launcher-overlay">
+            <div class="launcher-card">
+              <div class="launcher-emblem">🕹️</div>
+              <h2 id="launcher-title">RETRO AI ARENA</h2>
+              <p id="launcher-sub" class="launcher-sub">Sega Mega Drive / Genesis & PlayStation 1 • 100% Offline BYOR</p>
+
+              <div class="console-pills" id="console-pills">
+                <button class="c-pill active" data-sys="auto" id="pill-sys-auto">Console: Auto</button>
+                <button class="c-pill" data-sys="md" id="pill-sys-md">Sega Mega Drive</button>
+                <button class="c-pill" data-sys="psx" id="pill-sys-psx">PlayStation 1</button>
+              </div>
+
+              <div class="drop-area" id="drop-area">
+                <input type="file" id="rom-file-input" accept=".bin,.md,.gen,.smd,.zip,.chd,.pbp,.iso,.cue,.img" multiple hidden />
+                <button id="btn-pick-file" class="btn btn-accent btn-lg">Choose ROM / Disc File</button>
+                <p id="drop-hint" class="drop-hint">or drag & drop here</p>
+              </div>
+
+              <div id="roms-lists" class="roms-lists">
+                <div id="server-roms-block" class="rom-section hidden">
+                  <h3 id="server-roms-heading">📁 From local ./roms/ folder</h3>
+                  <div id="server-roms-list" class="rom-chips"></div>
+                </div>
+                <div id="cached-roms-block" class="rom-section hidden">
+                  <h3 id="cached-roms-heading">⚡ Recent (cached offline)</h3>
+                  <div id="cached-roms-list" class="rom-chips"></div>
+                </div>
+              </div>
+
+              <div class="quick-legend" id="quick-legend"></div>
+              <div class="lan-banner" id="lan-banner"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="kbd-strip" id="kbd-strip"></div>
+      </div>
+
+      <!-- Move List Drawer -->
+      <aside class="drawer hidden" id="movelist-drawer">
+        <div class="drawer-header">
+          <h2 id="movelist-title">📜 6-Button Move Guide</h2>
+          <button id="btn-close-movelist" class="btn btn-ghost">✕</button>
+        </div>
+        <div class="fighter-tabs" id="fighter-tabs"></div>
+        <div class="movelist-body" id="movelist-body"></div>
+      </aside>
+    </main>
+
+    <!-- Mobile / Touch Controller Overlay -->
+    <div class="touch-overlay hidden" id="touch-overlay">
+      <div class="touch-left">
+        <div class="touch-meta-row">
+          <button class="t-pill" data-action="START">START</button>
+          <button class="t-pill" data-action="MODE">SELECT</button>
+        </div>
+        <div class="dpad" id="touch-dpad">
+          <div class="dpad-ring"></div>
+          <div class="dpad-seg dpad-up" data-dir="UP">▲</div>
+          <div class="dpad-seg dpad-down" data-dir="DOWN">▼</div>
+          <div class="dpad-seg dpad-left" data-dir="LEFT">◀</div>
+          <div class="dpad-seg dpad-right" data-dir="RIGHT">▶</div>
+          <div class="dpad-center"></div>
+        </div>
+      </div>
+
+      <div class="touch-right">
+        <div class="quick-specials-row">
+          <button class="t-macro" data-macro="p1_teleport" title="Teleport (↓ ↑)">⚡ ↓↑</button>
+          <button class="t-macro" data-macro="p1_bf_lp" title="Special (← → LP)">🌀 ←→LP</button>
+          <button class="t-macro" data-macro="p1_df_lp" title="Special (↓ → LP)">🔥 ↓→LP</button>
+          <button class="t-macro" data-macro="p1_uppercut" title="Uppercut (↓ + HP)">🥊 ↓HP</button>
+        </div>
+        <div class="sega-6btn">
+          <div class="sega-row sega-row-top">
+            <button class="s-btn s-hp" data-action="HP"><span>HP</span><small>X</small></button>
+            <button class="s-btn s-run" data-action="RUN"><span>RUN</span><small>Y</small></button>
+            <button class="s-btn s-hk" data-action="HK"><span>HK</span><small>Z</small></button>
+          </div>
+          <div class="sega-row sega-row-bot">
+            <button class="s-btn s-lp" data-action="LP"><span>LP</span><small>A</small></button>
+            <button class="s-btn s-blk" data-action="BLK"><span>BLK</span><small>B</small></button>
+            <button class="s-btn s-lk" data-action="LK"><span>LK</span><small>C</small></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings & AI Partner Persona Modal -->
+    <div class="modal-backdrop hidden" id="settings-modal">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="settings-title">⚙️ Arena & AI Partner Settings</h2>
+          <button id="btn-close-settings" class="btn btn-ghost">✕</button>
+        </div>
+
+        <div class="setting-block">
+          <label id="lbl-quick-presets">Identity Presets</label>
+          <div class="preset-row">
+            <button id="btn-preset-default" class="btn btn-ghost">Default (Player vs Partner AI)</button>
+            <button id="btn-preset-tiger" class="btn btn-partner active">🐯 Tiger & Iskra Preset</button>
+          </div>
+        </div>
+
+        <div class="setting-grid-2">
+          <div class="setting-block">
+            <label for="inp-player-name" id="lbl-player-name">Player 1 Name</label>
+            <input id="inp-player-name" type="text" maxlength="24" class="input-full" />
+          </div>
+          <div class="setting-block">
+            <label for="inp-partner-name" id="lbl-partner-name">AI Partner Name</label>
+            <input id="inp-partner-name" type="text" maxlength="24" class="input-full" />
+          </div>
+        </div>
+
+        <div class="setting-block">
+          <label for="sel-persona" id="lbl-partner-persona">AI Partner Personality</label>
+          <select id="sel-persona" class="input-full">
+            <option value="playful">Warm & Playful Partner</option>
+            <option value="rival">Sharp Arcade Rival</option>
+            <option value="coach">Chill Fighting Coach</option>
+          </select>
+        </div>
+
+        <div class="setting-block">
+          <label for="inp-custom-prompt" id="lbl-custom-prompt">Custom Personality Note</label>
+          <input id="inp-custom-prompt" type="text" maxlength="160" placeholder="e.g. cheeky British humor, loves cats, roots for my combos" class="input-full" />
+        </div>
+
+        <hr class="modal-sep" />
+
+        <div class="setting-block">
+          <label for="sel-key-preset" id="lbl-key-preset">Keyboard Layout (Player 1)</label>
+          <select id="sel-key-preset" class="input-full">
+            <option value="wasd">WASD + U I O / J K L</option>
+            <option value="arrows">Arrows + Q W E / A S D</option>
+          </select>
+          <p id="key-preset-note" class="setting-note"></p>
+        </div>
+
+        <div class="setting-block">
+          <label for="sel-p1-fighter" id="lbl-fighter-hint">Your Current Fighter</label>
+          <select id="sel-p1-fighter" class="input-full">
+            <option value="Kung Lao">Kung Lao</option>
+            <option value="Noob Saibot">Noob Saibot</option>
+            <option value="Scorpion">Scorpion</option>
+            <option value="Sub-Zero">Sub-Zero</option>
+            <option value="Kitana">Kitana</option>
+            <option value="Sindel">Sindel</option>
+            <option value="Cyrax">Cyrax</option>
+            <option value="Smoke">Smoke</option>
+          </select>
+        </div>
+
+        <div class="setting-block">
+          <label for="inp-touch-opacity" id="lbl-touch-opacity">Touch Controller Opacity</label>
+          <input id="inp-touch-opacity" type="range" min="0.25" max="1" step="0.05" value="0.78" class="input-full" />
+        </div>
+
+        <hr class="modal-sep" />
+
+        <div class="setting-block">
+          <label for="sel-cortex-provider" id="lbl-cortex-provider">AI Cortex Backend (100% ToS-Clean)</label>
+          <select id="sel-cortex-provider" class="input-full">
+            <option value="local">Offline Local Cortex (Zero API calls)</option>
+            <option value="gemini">Official Google Gemini API (Google AI Studio key)</option>
+            <option value="openai_compat">OpenAI-Compatible / Local Ollama / LM Studio</option>
+          </select>
+        </div>
+
+        <div id="cloud-cortex-fields" class="hidden">
+          <div class="setting-block">
+            <label for="inp-api-key" id="lbl-api-key">API Key</label>
+            <input id="inp-api-key" type="password" placeholder="Leave empty for local Ollama or server .env" class="input-full" />
+          </div>
+          <div class="setting-block" id="compat-endpoint-wrap">
+            <label for="inp-custom-endpoint" id="lbl-custom-endpoint">OpenAI-Compatible URL</label>
+            <input id="inp-custom-endpoint" type="text" placeholder="http://localhost:11434/v1/chat/completions" class="input-full" />
+          </div>
+          <div class="setting-block">
+            <label for="inp-custom-model" id="lbl-custom-model">Model Name</label>
+            <input id="inp-custom-model" type="text" placeholder="gemini-2.5-flash-lite / llama3.2" class="input-full" />
+          </div>
+        </div>
+
+        <hr class="modal-sep" />
+
+        <div class="setting-block">
+          <label id="lbl-psx-bios">💿 PlayStation 1 BIOS Status</label>
+          <div id="bios-status-box" class="setting-note"></div>
+        </div>
+
+        <div class="setting-block">
+          <label id="lbl-phone-lan">📱 Phone LAN URL</label>
+          <div id="settings-lan-urls" class="lan-box">Loading...</div>
+          <p id="phone-lan-note" class="setting-note"></p>
+        </div>
+
+        <div class="setting-block">
+          <label id="lbl-bridge">🤖 Local Agent Bridge</label>
+          <p id="bridge-note" class="setting-note"></p>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chk-stream-frames" checked />
+            <span id="chk-stream-label">Stream live arena frame to live_state/frame.png every 1.5s</span>
+          </label>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

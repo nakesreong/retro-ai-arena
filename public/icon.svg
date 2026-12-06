@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="55%" stop-color="#991b1b"/>
+      <stop offset="100%" stop-color="#09090f"/>
+    </radialGradient>
+  </defs>
+  <rect width="256" height="256" rx="52" fill="#09090f"/>
+  <circle cx="128" cy="128" r="102" fill="url(#bg)" stroke="#fbbf24" stroke-width="7"/>
+  <!-- Stylized arcade D-pad + 6 buttons -->
+  <rect x="64" y="108" width="48" height="18" rx="5" fill="#0b0b12" stroke="#fef3c7" stroke-width="3"/>
+  <rect x="79" y="93" width="18" height="48" rx="5" fill="#0b0b12" stroke="#fef3c7" stroke-width="3"/>
+  <circle cx="144" cy="105" r="8" fill="#fef3c7"/>
+  <circle cx="166" cy="101" r="8" fill="#fde68a"/>
+  <circle cx="188" cy="105" r="8" fill="#fbbf24"/>
+  <circle cx="144" cy="129" r="8" fill="#f87171"/>
+  <circle cx="166" cy="125" r="8" fill="#60a5fa"/>
+  <circle cx="188" cy="129" r="8" fill="#34d399"/>
+  <text x="128" y="196" font-family="system-ui, sans-serif" font-weight="900" font-size="28" text-anchor="middle" fill="#fef3c7" letter-spacing="3">ARENA</text>
+</svg>

@@ -1,0 +1,27 @@
+{
+  "name": "retro-ai-arena",
+  "version": "1.0.0",
+  "description": "Bring-Your-Own-ROM web & mobile retro fighting emulator (Sega Mega Drive / Genesis + PlayStation 1) with a customizable 2-contour AI partner and Local Agent Bridge.",
+  "main": "server.js",
+  "license": "MIT",
+  "scripts": {
+    "setup": "node scripts/fetch-cores.mjs",
+    "fetch-cores": "node scripts/fetch-cores.mjs",
+    "start": "node server.js"
+  },
+  "keywords": [
+    "retro-gaming",
+    "emulator",
+    "webassembly",
+    "sega-genesis",
+    "playstation-1",
+    "fighting-games",
+    "ai-companion",
+    "antigravity",
+    "pwa"
+  ],
+  "dependencies": {
+    "nostalgist": "^0.23.0",
+    "ws": "^8.18.0"
+  }
+}

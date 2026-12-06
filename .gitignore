@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+
+# Secrets & local environment
+.env
+.env.*
+
+# User-supplied ROMs, disc images, and BIOS files (BYOR — never commit!)
+roms/*
+!roms/.gitkeep
+bios/*
+!bios/.gitkeep
+*.bin
+*.md.rom
+*.gen
+*.smd
+*.chd
+*.pbp
+*.iso
+*.cue
+*.img
+*.mds
+*.mdf
+*.zip
+
+# Downloaded Libretro WASM cores & vendored browser bundle (fetched via `npm run setup`)
+public/cores/*
+!public/cores/.gitkeep
+public/vendor/*
+!public/vendor/.gitkeep
+*.wasm
+
+# Runtime telemetry & screenshots
+live_state/*
+!live_state/.gitkeep
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.log
