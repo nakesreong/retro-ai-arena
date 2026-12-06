@@ -54,11 +54,13 @@ export class ArenaVision {
     this.outMatchFrames = 0;
   }
 
-  // Matches classic arcade fighting health bars: bright green/yellow-green (MK, SF, etc.) vs depleted red
+  // Matches classic arcade fighting health bars:
+  // Green (MK3/UMK3), Royal Blue (MK Trilogy / UMKT), Yellow (SF2/KOF) vs depleted Red
   _isHealthFill(r, g, b) {
     const brightGreen = g >= 105 && g > r * 1.1 && g > b * 1.25;
+    const brightBlue = b >= 115 && b > r * 1.35 && b >= g * 1.05;
     const brightYellow = r >= 175 && g >= 165 && b < 85;
-    return brightGreen || brightYellow;
+    return brightGreen || brightBlue || brightYellow;
   }
 
   _isDamageEmpty(r, g, b) {
