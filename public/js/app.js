@@ -993,15 +993,32 @@ function bindUiEvents() {
 
   $("sel-difficulty").addEventListener("change", (e) => {
     partner.setDifficulty(e.target.value);
+    e.target.blur();
+    emuCanvas.focus();
   });
 
   $("sel-tactic").addEventListener("change", (e) => {
     partner.setTactic(e.target.value);
     const labels = TACTIC_LABELS[prefs.lang] || TACTIC_LABELS.en;
     tacticBadgeEl.textContent = labels[e.target.value] || e.target.value.toUpperCase();
+    e.target.blur();
+    emuCanvas.focus();
   });
 
-  $("sel-shader").addEventListener("change", (e) => applyShader(e.target.value));
+  $("sel-shader").addEventListener("change", (e) => {
+    applyShader(e.target.value);
+    e.target.blur();
+    emuCanvas.focus();
+  });
+
+  // Keep toolbar buttons from stealing Enter/Space focus while a game is running
+  document.querySelector(".topbar")?.addEventListener("click", (e) => {
+    const btn = e.target?.closest?.("button");
+    if (btn && nostalgist && settingsModal.classList.contains("hidden")) {
+      btn.blur();
+      setTimeout(() => emuCanvas.focus(), 0);
+    }
+  });
 
   $("btn-save-state").addEventListener("click", async () => {
     if (!nostalgist || !currentRomName) return;
@@ -1286,7 +1303,11 @@ function bindUiEvents() {
       if (p1Act) telemetry.onP1ActionDown(p1Act);
     }
 
-    if (nostalgist && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab", "Space"].includes(e.code)) {
+    if (
+      nostalgist &&
+      settingsModal.classList.contains("hidden") &&
+      ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab", "Space", "Enter", "AltLeft", "AltRight"].includes(e.code)
+    ) {
       e.preventDefault();
     }
     if (e.code === "F5") {

@@ -248,11 +248,25 @@ export function allocateP2KeyMap(p1KeyMap) {
   return map;
 }
 
+const ALL_RETROPAD_BTNS = [
+  "up", "down", "left", "right",
+  "a", "b", "x", "y",
+  "l", "r", "l2", "r2", "l3", "r3",
+  "start", "select"
+];
+
 export function buildRetroarchInputConfig(consoleId, presetId, customKeys = null) {
   const sys = CONSOLES[consoleId] || CONSOLES.md;
   const p1Map = getActiveP1KeyMap(presetId, customKeys);
   const p2Map = allocateP2KeyMap(p1Map);
   const cfg = { ...sys.extraRetroarchConfig };
+
+  // Clear ALL default RetroArch player bindings first so unused buttons (like default P1 R1="w"!)
+  // NEVER collide with custom WASD / Arrows keys on PS1 or Sega MD!
+  for (const rpBtn of ALL_RETROPAD_BTNS) {
+    cfg[`input_player1_${rpBtn}`] = "nul";
+    cfg[`input_player2_${rpBtn}`] = "nul";
+  }
 
   for (const [action, rpBtn] of Object.entries(sys.actionToRetroPad)) {
     if (p1Map[action]) cfg[`input_player1_${rpBtn}`] = p1Map[action];
