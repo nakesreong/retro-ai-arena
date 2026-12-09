@@ -1327,6 +1327,22 @@ function bindUiEvents() {
       if (p1Act) telemetry.onP1ActionUp(p1Act);
     }
   }, true);
+
+  const releaseAllStuckInputs = () => {
+    if (nostalgist && telemetry.heldActions.size > 0) {
+      const sys = CONSOLES[activeSystem] || CONSOLES.md;
+      for (const act of Array.from(telemetry.heldActions)) {
+        const rp = sys.actionToRetroPad[act];
+        if (rp) sendVirtualPad("keyup", rp, 1);
+      }
+    }
+    telemetry.clearHeld();
+    partner.releaseAll();
+  };
+  window.addEventListener("blur", releaseAllStuckInputs);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) releaseAllStuckInputs();
+  });
 }
 
 function init() {
