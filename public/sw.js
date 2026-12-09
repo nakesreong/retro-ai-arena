@@ -1,4 +1,4 @@
-const CACHE_NAME = "retro-ai-arena-v7";
+const CACHE_NAME = "retro-ai-arena-v8";
 const STATIC_ASSETS = [
   "/",
   "/index.html",

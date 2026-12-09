@@ -249,12 +249,12 @@ export class ArenaVision {
         this.minP1InRound = Math.min(this.minP1InRound, this.p1HpSmooth);
         this.minP2InRound = Math.min(this.minP2InRound, this.p2HpSmooth);
 
-        // Instant KO detection when either bar hits <= 2% after >= 4s of fighting
+        // Instant KO detection only when a bar is truly depleted (0%), never on 1-2% pixel comebacks!
         const durMs = this.roundStartedAt ? now - this.roundStartedAt : 0;
-        if (!this.koReportedForRound && durMs >= 4000 && (this.p1HpSmooth <= 2 || this.p2HpSmooth <= 2)) {
+        if (!this.koReportedForRound && durMs >= 4000 && (this.p1HpSmooth <= 0.5 || this.p2HpSmooth <= 0.5)) {
           roundEnded = true;
-          if (this.p2HpSmooth <= 2 && this.p1HpSmooth > 2) roundWinner = "p1";
-          else if (this.p1HpSmooth <= 2 && this.p2HpSmooth > 2) roundWinner = "p2";
+          if (this.p2HpSmooth <= 0.5 && this.p1HpSmooth > 0.5) roundWinner = "p1";
+          else if (this.p1HpSmooth <= 0.5 && this.p2HpSmooth > 0.5) roundWinner = "p2";
           else roundWinner = "draw";
           this.koReportedForRound = true;
         }

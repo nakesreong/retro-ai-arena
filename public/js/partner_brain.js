@@ -774,7 +774,7 @@ export class PartnerBrain {
     }
 
     if (!this.enabled || this.macroBusy || now < this.nextThinkAt) return;
-    if (vision.p1Hp <= 2 || vision.p2Hp <= 2) return;
+    if (vision.p1Hp <= 0 || vision.p2Hp <= 0) return;
 
     const prof = DIFFICULTY_PROFILES[this.difficulty] || DIFFICULTY_PROFILES.kitten;
     // Slight adrenaline boost when tilted/hyped on fierce (still strictly humane!)
@@ -990,6 +990,7 @@ export class PartnerBrain {
         if (cmd.mood) this.setMood(cmd.mood);
         break;
       case "set_gambit":
+      case "gambit":
         if (cmd.id && GAMBIT_CATALOG[cmd.id]) {
           this.armGambit(cmd.id, {
             durationSec: cmd.durationSec,
