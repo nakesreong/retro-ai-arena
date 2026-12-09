@@ -602,7 +602,12 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
     patchCanvasPreserveDrawingBuffer(emuCanvas);
     vision.reset();
 
-    const romInput = filesArr.length === 1 ? filesArr[0] : filesArr;
+    // Pass explicit { fileName, fileContent } so Nostalgist preserves exact .cue / Track XX.bin names in Emscripten FS!
+    const romEntries = filesArr.map((f) => ({
+      fileName: f.name || romName,
+      fileContent: f
+    }));
+    const romInput = romEntries.length === 1 ? romEntries[0] : romEntries;
 
     // Optional PS1 BIOS files from ./bios/ (if user placed any; HLE BIOS works automatically without them)
     let biosParam;
@@ -779,12 +784,27 @@ async function refreshRomLists() {
             const rom = roms[Number(btn.dataset.idx)];
             if (!rom) return;
             statusPill.textContent = `Loading ${rom.name}...`;
-            const fetchedFiles = [];
-            for (const f of rom.files || [{ name: rom.name, url: rom.url }]) {
-              const res = await fetch(f.url);
-              const blob = await res.blob();
-              fetchedFiles.push(new File([blob], f.name, { type: "application/octet-stream" }));
-            }
+            const list = rom.files || [{ name: rom.name, url: rom.url }];
+            const fetchedFiles = new Array(list.length);
+            let doneCount = 0;
+            const concurrency = Math.min(4, list.length);
+            let cursor = 0;
+            const worker = async () => {
+              while (cursor < list.length) {
+                const i = cursor++;
+                const f = list[i];
+                const res = await fetch(f.url);
+                if (!res.ok) throw new Error(`HTTP ${res.status} loading ${f.name}`);
+                const blob = await res.blob();
+                fetchedFiles[i] = new File([blob], f.name, { type: "application/octet-stream" });
+                doneCount++;
+                statusPill.textContent =
+                  list.length > 1
+                    ? `Loading ${rom.name} (${doneCount}/${list.length})...`
+                    : `Loading ${rom.name}...`;
+              }
+            };
+            await Promise.all(Array.from({ length: concurrency }, worker));
             const forced = prefs.forcedConsole === "auto" ? rom.system : prefs.forcedConsole;
             await launchRom(rom.name, fetchedFiles, forced);
           });

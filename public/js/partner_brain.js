@@ -774,6 +774,7 @@ export class PartnerBrain {
     }
 
     if (!this.enabled || this.macroBusy || now < this.nextThinkAt) return;
+    if (vision.p1Hp <= 2 || vision.p2Hp <= 2) return;
 
     const prof = DIFFICULTY_PROFILES[this.difficulty] || DIFFICULTY_PROFILES.kitten;
     // Slight adrenaline boost when tilted/hyped on fierce (still strictly humane!)
