@@ -608,7 +608,7 @@ export class PartnerBrain {
   onRomLoaded(system, romName) {
     this._clearMenuTimers();
     this._bootAt = performance.now();
-    this._menuState = "WAIT_INITIAL_JOIN";
+    this._menuState = "WAIT_P1_BROWSE";
     this._p1MenuDirs = 0;
     this._p1MenuConfirms = 0;
     this._lastP1MenuConfirmAt = 0;
@@ -618,14 +618,17 @@ export class PartnerBrain {
     this.onArenaEvent?.("rom_loaded", { system, romName });
   }
 
-  // Called on real physical P1 keypresses while OUT_OF_MATCH so Tiger can auto-join 2P
-  // and wait for Player 1 to lock in her fighter before picking right behind her!
+  // Called on real physical P1 keypresses while OUT_OF_MATCH:
+  // 1) The moment P1 starts browsing Character Select (first direction press), P2 immediately taps
+  //    2P Start so P2's red cursor appears beside P1 and waits politely!
+  // 2) The moment P1 locks in her fighter (confirm after browsing), P2 waits 1.3s (Live Agent override window)
+  //    then hops to a fighter and locks in right behind her — and re-arms if still OUT_OF_MATCH (2-on-2 support!).
   onP1MenuAction(action) {
     if (!this.enabled || !this.autoJoinP2) return;
     if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
     const now = performance.now();
     // Ignore early presses during console boot/splash logos
-    if (this._bootAt && now - this._bootAt < 4500) return;
+    if (this._bootAt && now - this._bootAt < 5000) return;
 
     const isDir = action === "UP" || action === "DOWN" || action === "LEFT" || action === "RIGHT";
     const isConfirm =
@@ -639,65 +642,69 @@ export class PartnerBrain {
 
     if (isDir) {
       this._p1MenuDirs++;
-      if (this._menuState === "IDLE") this._menuState = "WAIT_P1_PICK";
+      // Auto-rearm if we previously picked >6s ago and are still on a select screen (e.g. 2-on-2 / back to select)
+      if (this._menuState === "PICKED" && now - this._p2AutoJoinedAt > 6000) {
+        this._menuState = "WAIT_P1_PICK";
+      }
+      // First directional browse in a menu/select cycle -> pop P2 cursor onto Character Select right beside P1!
+      const needJoin = !this._p2AutoJoinedAt || now - this._p2AutoJoinedAt > 20000;
+      if (needJoin && !this._joinTimer && (this._menuState === "WAIT_P1_BROWSE" || this._menuState === "IDLE" || this._menuState === "WAIT_P1_PICK")) {
+        this._menuState = "WAIT_P1_PICK";
+        this._joinTimer = setTimeout(async () => {
+          this._joinTimer = null;
+          if (!this.enabled || !this.autoJoinP2) return;
+          if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
+          await this.pressStartP2();
+          this._p2AutoJoinedAt = performance.now();
+          this.onArenaEvent?.("auto_p2_joined", { reason: "p1_browsing_select" });
+        }, 320);
+      }
       return;
     }
+
     if (!isConfirm) return;
     if (now - this._lastP1MenuConfirmAt < 450) return;
     this._lastP1MenuConfirmAt = now;
     this._p1MenuConfirms++;
 
-    // Stage 1: Player 1 confirmed Title/Mode screen -> automatically press 2P Start once to claim P2!
-    if (this._menuState === "WAIT_INITIAL_JOIN") {
-      if (this._joinTimer) clearTimeout(this._joinTimer);
-      this._joinTimer = setTimeout(async () => {
-        this._joinTimer = null;
-        if (!this.enabled || !this.autoJoinP2) return;
-        if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
+    // Only follow-pick after Player 1 actually browsed with a direction key (prevents false trigger on Title/Intro!),
+    // OR if already joined on select screen and confirmed cleanly.
+    if (this._p1MenuDirs < 1) return;
+    if (!this.autoFollowPick || this._menuState === "FOLLOW_PENDING") return;
+
+    this._menuState = "FOLLOW_PENDING";
+    const lockedAt = now;
+    const dirsSnapshot = this._p1MenuDirs;
+    this._p1MenuDirs = 0;
+
+    this.onArenaEvent?.("p1_fighter_locked", {
+      p1MenuDirs: dirsSnapshot,
+      p1MenuConfirms: this._p1MenuConfirms
+    });
+
+    if (this._followTimer) clearTimeout(this._followTimer);
+    this._followTimer = setTimeout(async () => {
+      this._followTimer = null;
+      if (!this.enabled || !this.autoJoinP2 || !this.autoFollowPick) return;
+      if (this._menuState !== "FOLLOW_PENDING") return;
+      if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
+      // Respect if Live Agent already picked manually during our grace window!
+      if (this._agentOverridePickAt > lockedAt) {
+        this._menuState = "PICKED";
+        return;
+      }
+      // Ensure P2 has joined Character Select if join hasn't fired recently
+      if (!this._p2AutoJoinedAt || performance.now() - this._p2AutoJoinedAt > 20000) {
         await this.pressStartP2();
         this._p2AutoJoinedAt = performance.now();
-        this._menuState = "WAIT_P1_PICK";
-        this._p1MenuDirs = 0;
-        this._p1MenuConfirms = 0;
-        this.onArenaEvent?.("auto_p2_joined", { reason: "title_confirm" });
-      }, 1350);
-      return;
-    }
-
-    // Stage 2: Wait for Player 1 to pick her fighter (moved cursor + confirm, OR 2nd confirm on default),
-    // notify Live Agent first (1.6s window for intentional counter-pick!), then auto-pick behind her!
-    if (this._menuState === "WAIT_P1_PICK" && this.autoFollowPick) {
-      const lockedIn = this._p1MenuDirs >= 1 || this._p1MenuConfirms >= 2;
-      if (!lockedIn) return;
-      this._menuState = "FOLLOW_PENDING";
-      const lockedAt = now;
-      this.onArenaEvent?.("p1_fighter_locked", {
-        p1MenuDirs: this._p1MenuDirs,
-        p1MenuConfirms: this._p1MenuConfirms
-      });
-      if (this._followTimer) clearTimeout(this._followTimer);
-      this._followTimer = setTimeout(async () => {
-        this._followTimer = null;
-        if (!this.enabled || !this.autoJoinP2 || !this.autoFollowPick) return;
-        if (this._menuState !== "FOLLOW_PENDING") return;
+        await new Promise((r) => setTimeout(r, 420));
         if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
-        // Respect if Live Agent already picked manually during our grace window!
-        if (this._agentOverridePickAt > lockedAt) {
-          this._menuState = "PICKED";
-          return;
-        }
-        // Ensure P2 is joined if auto-join hasn't fired recently
-        if (!this._p2AutoJoinedAt || performance.now() - this._p2AutoJoinedAt > 25000) {
-          await this.pressStartP2();
-          this._p2AutoJoinedAt = performance.now();
-          await new Promise((r) => setTimeout(r, 380));
-          if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
-        }
-        await this.randomPickFighterP2({ quiet: this.cortexProvider === "agent" });
-        this._menuState = "PICKED";
-        this.onArenaEvent?.("auto_p2_picked", { mode: "follow_p1" });
-      }, 1550);
-    }
+      }
+      await this.randomPickFighterP2({ quiet: this.cortexProvider === "agent" });
+      this._menuState = "PICKED";
+      this._p2AutoJoinedAt = performance.now();
+      this.onArenaEvent?.("auto_p2_picked", { mode: "follow_p1" });
+    }, 1350);
   }
 
   setEnabled(flag) {
@@ -1507,10 +1514,17 @@ export class PartnerBrain {
         if (cmd.autoFollow !== undefined) this.autoFollowPick = Boolean(cmd.autoFollow);
         else this.autoFollowPick = true;
         if (cmd.flow) this.setFlowMode(cmd.flow);
-        if (cmd.pressStart !== false && (!this.lastVision || this.lastVision.phase === "OUT_OF_MATCH")) {
+        // Only tap 2P Start immediately if explicitly requested AND past console boot intro (>14s)
+        if (
+          cmd.pressStart === true &&
+          (!this.lastVision || this.lastVision.phase === "OUT_OF_MATCH") &&
+          (!this._bootAt || performance.now() - this._bootAt > 14000)
+        ) {
           await this.pressStartP2();
           this._p2AutoJoinedAt = performance.now();
-          this._menuState = "WAIT_P1_PICK";
+        }
+        if (!this.lastVision || this.lastVision.phase === "OUT_OF_MATCH") {
+          this._menuState = "WAIT_P1_BROWSE";
           this._p1MenuDirs = 0;
           this._p1MenuConfirms = 0;
         }

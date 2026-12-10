@@ -230,13 +230,14 @@ export function getActiveP1Labels(presetId, customKeys = null) {
 }
 
 // Dynamically allocate 12 collision-free keys for Player 2 far away from WASD / Arrows
-// (nav cluster + right-side punctuation first, so Player 1's left hand NEVER brushes 2P Start/buttons!)
+// Uses proven right-side letters & punctuation (100% reliable in RetroArch rwebinput on Sega MD & PS1,
+// zero keys anywhere near WASD so Player 1's left hand NEVER brushes 2P Start/buttons!)
 const P2_CANDIDATE_POOL = [
-  "pageup", "pagedown", "home", "end",
-  "leftbracket", "rightbracket", "semicolon", "quote",
-  "minus", "equals", "insert", "slash",
-  "comma", "period", "backquote",
-  "p", "o", "i", "u", "l", "k", "j", "n", "y", "h", "b"
+  "i", "k", "j", "l",
+  "u", "o", "h", "n",
+  "y", "b", "p", "period",
+  "comma", "semicolon", "quote", "leftbracket", "rightbracket", "minus", "equals", "slash",
+  "num7", "num8", "num9", "num0"
 ];
 
 export function allocateP2KeyMap(p1KeyMap) {
