@@ -961,6 +961,11 @@ wss.on("connection", (ws) => {
           emitArenaEvent("p1_special", { special: curLastSpec, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
         }
         persistTelemetry();
+      } else if (msg.kind === "arena_event" && msg.eventType) {
+        const evType = String(msg.eventType).slice(0, 48);
+        const evPayload = msg.payload && typeof msg.payload === "object" ? msg.payload : {};
+        appendMatchLog({ event: evType, ...evPayload });
+        emitArenaEvent(evType, evPayload);
       } else if (msg.kind === "frame" && typeof msg.dataUrl === "string") {
         const comma = msg.dataUrl.indexOf(",");
         if (comma !== -1) {

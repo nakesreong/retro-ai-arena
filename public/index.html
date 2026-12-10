@@ -332,6 +332,24 @@
         </div>
 
         <div class="setting-block">
+          <label for="sel-flow-mode" id="lbl-flow-mode">🎯 Sparring Flow & Auto-2P Copilot</label>
+          <select id="sel-flow-mode" class="input-full">
+            <option value="sport">Sport (Dynamic Ebb & Flow — claws out or sporting comebacks)</option>
+            <option value="predator">Predator (Full Competitive Claws)</option>
+            <option value="mentor">Sensei / Mentor (Spaced Show-and-Teach)</option>
+            <option value="fixed">Fixed (Strict Selected Difficulty)</option>
+          </select>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chk-auto-join-p2" checked />
+            <span id="chk-auto-join-label">Auto-claim Player 2 on game boot & post-match Continue</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chk-auto-follow-pick" checked />
+            <span id="chk-auto-follow-label">Wait for Player 1's fighter pick, then follow-pick right behind</span>
+          </label>
+        </div>
+
+        <div class="setting-block">
           <label id="lbl-bridge">🤖 Local Agent Bridge</label>
           <p id="bridge-note" class="setting-note"></p>
           <label class="checkbox-row">

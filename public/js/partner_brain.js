@@ -112,6 +112,188 @@ export const GAMBIT_CATALOG = {
   }
 };
 
+// Authentic 6-button fighter specials (FWD/BACK resolve dynamically by facing direction)
+export const SPECIAL_MOVES = {
+  rayden_lightning: {
+    en: "Rayden Lightning",
+    ru: "Молния Рейдена",
+    input: "↓ → LP",
+    steps: [{ hold: ["DOWN"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
+  },
+  rayden_torpedo: {
+    en: "Rayden Electric Fly",
+    ru: "Торпеда Рейдена",
+    input: "← ← →",
+    steps: [{ hold: ["BACK"], ms: 58, gap: 20 }, { hold: ["BACK"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 110 }]
+  },
+  rayden_teleport: {
+    en: "Rayden Teleport",
+    ru: "Телепорт Рейдена",
+    input: "↓ ↑",
+    steps: [{ hold: ["DOWN"], ms: 58, gap: 20 }, { hold: ["UP"], ms: 95 }]
+  },
+  kung_lao_hat: {
+    en: "Kung Lao Hat Throw",
+    ru: "Бросок шляпы Кунг Лао",
+    input: "← → LP",
+    steps: [{ hold: ["BACK"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
+  },
+  kung_lao_teleport: {
+    en: "Kung Lao Teleport",
+    ru: "Телепорт Кунг Лао",
+    input: "↓ ↑",
+    steps: [{ hold: ["DOWN"], ms: 58, gap: 20 }, { hold: ["UP"], ms: 95 }]
+  },
+  kung_lao_spin: {
+    en: "Kung Lao Spinning Shield",
+    ru: "Вихрь-щит Кунг Лао",
+    input: "→ ↓ → RUN",
+    steps: [{ hold: ["FWD"], ms: 55, gap: 18 }, { hold: ["DOWN"], ms: 55, gap: 18 }, { hold: ["FWD"], ms: 55, gap: 18 }, { hold: ["RUN"], ms: 110 }]
+  },
+  noob_cloud: {
+    en: "Noob Disabler Cloud",
+    ru: "Облако тьмы Нуба",
+    input: "↓ → LP",
+    steps: [{ hold: ["DOWN"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
+  },
+  noob_teleport: {
+    en: "Noob Teleport Slam",
+    ru: "Телепорт-слэм Нуба",
+    input: "↓ ↑",
+    steps: [{ hold: ["DOWN"], ms: 58, gap: 20 }, { hold: ["UP"], ms: 95 }]
+  },
+  noob_shadow: {
+    en: "Noob Shadow Toss",
+    ru: "Бросок тени Нуба",
+    input: "→ → HP",
+    steps: [{ hold: ["FWD"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["HP"], ms: 100 }]
+  },
+  scorpion_spear: {
+    en: "Scorpion Spear",
+    ru: "Гарпун Скорпиона",
+    input: "← ← LP",
+    steps: [{ hold: ["BACK"], ms: 58, gap: 20 }, { hold: ["BACK"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
+  },
+  scorpion_teleport: {
+    en: "Scorpion Teleport Punch",
+    ru: "Телепорт-удар Скорпиона",
+    input: "↓ ← HP",
+    steps: [{ hold: ["DOWN"], ms: 58, gap: 18 }, { hold: ["BACK"], ms: 58, gap: 18 }, { hold: ["HP"], ms: 100 }]
+  },
+  subzero_freeze: {
+    en: "Sub-Zero Ice Freeze",
+    ru: "Заморозка Саб-Зиро",
+    input: "↓ → LP",
+    steps: [{ hold: ["DOWN"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
+  },
+  subzero_slide: {
+    en: "Sub-Zero Slide",
+    ru: "Подкат Саб-Зиро",
+    input: "← + LP + BLK + LK",
+    steps: [{ hold: ["BACK", "LP", "BLK", "LK"], ms: 135 }]
+  },
+  sindel_scream: {
+    en: "Sindel Banshee Scream",
+    ru: "Крик Синдел",
+    input: "→ → → HP",
+    steps: [{ hold: ["FWD"], ms: 55, gap: 18 }, { hold: ["FWD"], ms: 55, gap: 18 }, { hold: ["FWD"], ms: 55, gap: 18 }, { hold: ["HP"], ms: 105 }]
+  },
+  sindel_fireball: {
+    en: "Sindel Fireball",
+    ru: "Файербол Синдел",
+    input: "→ → LP",
+    steps: [{ hold: ["FWD"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
+  },
+  kitana_fan: {
+    en: "Kitana Fan Throw",
+    ru: "Бросок веера Китаны",
+    input: "→ → HP + LP",
+    steps: [{ hold: ["FWD"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["HP", "LP"], ms: 105 }]
+  },
+  kitana_lift: {
+    en: "Kitana Fan Lift",
+    ru: "Подъём веером Китаны",
+    input: "← ← ← HP",
+    steps: [{ hold: ["BACK"], ms: 55, gap: 18 }, { hold: ["BACK"], ms: 55, gap: 18 }, { hold: ["BACK"], ms: 55, gap: 18 }, { hold: ["HP"], ms: 105 }]
+  },
+  mileena_sai: {
+    en: "Mileena Sai Throw",
+    ru: "Бросок саев Милины",
+    input: "← → HP",
+    steps: [{ hold: ["BACK"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["HP"], ms: 105 }]
+  },
+  mileena_roll: {
+    en: "Mileena Roll",
+    ru: "Каток Милины",
+    input: "← ← ↓ HK",
+    steps: [{ hold: ["BACK"], ms: 55, gap: 18 }, { hold: ["BACK"], ms: 55, gap: 18 }, { hold: ["DOWN"], ms: 55, gap: 18 }, { hold: ["HK"], ms: 105 }]
+  },
+  jade_boomerang: {
+    en: "Jade Boomerang",
+    ru: "Бумеранг Джейд",
+    input: "← → LP",
+    steps: [{ hold: ["BACK"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
+  },
+  jade_shadow_kick: {
+    en: "Jade Shadow Kick",
+    ru: "Теневой удар Джейд",
+    input: "↓ → LK",
+    steps: [{ hold: ["DOWN"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LK"], ms: 105 }]
+  },
+  sektor_missile: {
+    en: "Sektor Missile",
+    ru: "Ракета Сектора",
+    input: "→ → LP",
+    steps: [{ hold: ["FWD"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
+  },
+  sektor_teleport: {
+    en: "Sektor Teleport Uppercut",
+    ru: "Телепорт-апперкот Сектора",
+    input: "→ → LK",
+    steps: [{ hold: ["FWD"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LK"], ms: 105 }]
+  },
+  universal_uppercut: {
+    en: "Uppercut",
+    ru: "Апперкот",
+    input: "↓ + HP",
+    steps: [{ hold: ["DOWN"], ms: 48 }, { hold: ["DOWN", "HP"], ms: 130 }]
+  },
+  universal_sweep: {
+    en: "Low Sweep",
+    ru: "Подсечка",
+    input: "← + LK",
+    steps: [{ hold: ["BACK", "LK"], ms: 130 }]
+  },
+  universal_roundhouse: {
+    en: "Roundhouse Kick",
+    ru: "Вертушка ногой",
+    input: "← + HK",
+    steps: [{ hold: ["BACK", "HK"], ms: 130 }]
+  }
+};
+
+export function formatMoveInputForP1(rawInput, p1Labels) {
+  if (!rawInput || !p1Labels) return rawInput || "";
+  const mapToken = (tok) => {
+    if (tok === "↓") return p1Labels.DOWN || "S";
+    if (tok === "↑") return p1Labels.UP || "W";
+    if (tok === "←") return p1Labels.LEFT || "A";
+    if (tok === "→") return p1Labels.RIGHT || "D";
+    if (tok === "HP") return `${p1Labels.HP || "↑"}(HP)`;
+    if (tok === "LP") return `${p1Labels.LP || "←"}(LP)`;
+    if (tok === "HK") return `${p1Labels.HK || "→"}(HK)`;
+    if (tok === "LK") return `${p1Labels.LK || "↓"}(LK)`;
+    if (tok === "BLK") return `${p1Labels.BLK || "Shift"}(BLK)`;
+    if (tok === "RUN") return `${p1Labels.RUN || "Alt"}(RUN)`;
+    return tok;
+  };
+  return String(rawInput)
+    .trim()
+    .split(/\s+/)
+    .map(mapToken)
+    .join(" ");
+}
+
 const PERSONA_PROMPTS = {
   playful: "warm, affectionate, witty, playful AI partner who loves classic 90s fighters and teases kindly",
   rival: "sharp, cheeky arcade rival who talks crisp fighting-game smack talk and respects good reads",
@@ -292,7 +474,17 @@ function pick(arr) {
 }
 
 export class PartnerBrain {
-  constructor({ onPressP2, onReleaseP2, onQuip, onTacticChange, onCortexMode, onMoodChange, onGambitUpdate }) {
+  constructor({
+    onPressP2,
+    onReleaseP2,
+    onQuip,
+    onTacticChange,
+    onCortexMode,
+    onMoodChange,
+    onGambitUpdate,
+    onArenaEvent,
+    getP1KeyLabels
+  }) {
     this.onPressP2 = onPressP2;
     this.onReleaseP2 = onReleaseP2;
     this.onQuip = onQuip;
@@ -300,6 +492,8 @@ export class PartnerBrain {
     this.onCortexMode = onCortexMode;
     this.onMoodChange = onMoodChange;
     this.onGambitUpdate = onGambitUpdate;
+    this.onArenaEvent = onArenaEvent;
+    this.getP1KeyLabels = getP1KeyLabels;
 
     this.enabled = true;
     this.system = "md";
@@ -312,6 +506,26 @@ export class PartnerBrain {
     this.selectedTactic = "adaptive";
     this.activeTactic = "playful";
     this.p1Fighter = "Kung Lao";
+
+    // Sporting Flow & Auto-2P Copilot
+    this.flowMode = "sport"; // sport | predator | mentor | fixed
+    this.autoJoinP2 = true;
+    this.autoFollowPick = true;
+    this.p1WinStreak = 0;
+    this.p2WinStreak = 0;
+    this.teachingPauseUntil = 0;
+
+    // Auto-2P Menu State Machine (STRICTLY only runs when vision.phase === "OUT_OF_MATCH")
+    this._bootAt = 0;
+    this._menuState = "IDLE"; // IDLE | WAIT_INITIAL_JOIN | WAIT_P1_PICK | FOLLOW_PENDING | PICKED | POST_MATCH_CONTINUE
+    this._p1MenuDirs = 0;
+    this._p1MenuConfirms = 0;
+    this._lastP1MenuConfirmAt = 0;
+    this._p2AutoJoinedAt = 0;
+    this._followTimer = null;
+    this._joinTimer = null;
+    this._continueTimer = null;
+    this._agentOverridePickAt = 0;
 
     this.cortexProvider = "agent"; // agent (Antigravity live, zero canned quips) | local | gemini | openai_compat
     this.apiKey = "";
@@ -352,6 +566,138 @@ export class PartnerBrain {
     if (opts.apiKey !== undefined) this.apiKey = opts.apiKey.trim();
     if (opts.customEndpoint !== undefined) this.customEndpoint = opts.customEndpoint.trim();
     if (opts.customModel !== undefined) this.customModel = opts.customModel.trim();
+    if (opts.autoJoinP2 !== undefined) this.autoJoinP2 = Boolean(opts.autoJoinP2);
+    if (opts.autoFollowPick !== undefined) this.autoFollowPick = Boolean(opts.autoFollowPick);
+    if (opts.flowMode && ["sport", "predator", "mentor", "fixed"].includes(opts.flowMode)) {
+      this.flowMode = opts.flowMode;
+    }
+  }
+
+  setFlowMode(mode) {
+    if (["sport", "predator", "mentor", "fixed"].includes(mode)) {
+      this.flowMode = mode;
+      this._pushEvent(`flow(${mode})`);
+    }
+  }
+
+  onRoundResult(winner) {
+    if (winner === "p1") {
+      this.p1WinStreak++;
+      this.p2WinStreak = 0;
+    } else if (winner === "p2") {
+      this.p2WinStreak++;
+      this.p1WinStreak = 0;
+    }
+  }
+
+  _clearMenuTimers() {
+    if (this._followTimer) {
+      clearTimeout(this._followTimer);
+      this._followTimer = null;
+    }
+    if (this._joinTimer) {
+      clearTimeout(this._joinTimer);
+      this._joinTimer = null;
+    }
+    if (this._continueTimer) {
+      clearTimeout(this._continueTimer);
+      this._continueTimer = null;
+    }
+  }
+
+  onRomLoaded(system, romName) {
+    this._clearMenuTimers();
+    this._bootAt = performance.now();
+    this._menuState = "WAIT_INITIAL_JOIN";
+    this._p1MenuDirs = 0;
+    this._p1MenuConfirms = 0;
+    this._lastP1MenuConfirmAt = 0;
+    this._p2AutoJoinedAt = 0;
+    this.p1WinStreak = 0;
+    this.p2WinStreak = 0;
+    this.onArenaEvent?.("rom_loaded", { system, romName });
+  }
+
+  // Called on real physical P1 keypresses while OUT_OF_MATCH so Tiger can auto-join 2P
+  // and wait for Player 1 to lock in her fighter before picking right behind her!
+  onP1MenuAction(action) {
+    if (!this.enabled || !this.autoJoinP2) return;
+    if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
+    const now = performance.now();
+    // Ignore early presses during console boot/splash logos
+    if (this._bootAt && now - this._bootAt < 4500) return;
+
+    const isDir = action === "UP" || action === "DOWN" || action === "LEFT" || action === "RIGHT";
+    const isConfirm =
+      action === "START" ||
+      action === "LP" ||
+      action === "HP" ||
+      action === "HK" ||
+      action === "LK" ||
+      action === "BLK" ||
+      action === "RUN";
+
+    if (isDir) {
+      this._p1MenuDirs++;
+      if (this._menuState === "IDLE") this._menuState = "WAIT_P1_PICK";
+      return;
+    }
+    if (!isConfirm) return;
+    if (now - this._lastP1MenuConfirmAt < 450) return;
+    this._lastP1MenuConfirmAt = now;
+    this._p1MenuConfirms++;
+
+    // Stage 1: Player 1 confirmed Title/Mode screen -> automatically press 2P Start once to claim P2!
+    if (this._menuState === "WAIT_INITIAL_JOIN") {
+      if (this._joinTimer) clearTimeout(this._joinTimer);
+      this._joinTimer = setTimeout(async () => {
+        this._joinTimer = null;
+        if (!this.enabled || !this.autoJoinP2) return;
+        if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
+        await this.pressStartP2();
+        this._p2AutoJoinedAt = performance.now();
+        this._menuState = "WAIT_P1_PICK";
+        this._p1MenuDirs = 0;
+        this._p1MenuConfirms = 0;
+        this.onArenaEvent?.("auto_p2_joined", { reason: "title_confirm" });
+      }, 1350);
+      return;
+    }
+
+    // Stage 2: Wait for Player 1 to pick her fighter (moved cursor + confirm, OR 2nd confirm on default),
+    // notify Live Agent first (1.6s window for intentional counter-pick!), then auto-pick behind her!
+    if (this._menuState === "WAIT_P1_PICK" && this.autoFollowPick) {
+      const lockedIn = this._p1MenuDirs >= 1 || this._p1MenuConfirms >= 2;
+      if (!lockedIn) return;
+      this._menuState = "FOLLOW_PENDING";
+      const lockedAt = now;
+      this.onArenaEvent?.("p1_fighter_locked", {
+        p1MenuDirs: this._p1MenuDirs,
+        p1MenuConfirms: this._p1MenuConfirms
+      });
+      if (this._followTimer) clearTimeout(this._followTimer);
+      this._followTimer = setTimeout(async () => {
+        this._followTimer = null;
+        if (!this.enabled || !this.autoJoinP2 || !this.autoFollowPick) return;
+        if (this._menuState !== "FOLLOW_PENDING") return;
+        if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
+        // Respect if Live Agent already picked manually during our grace window!
+        if (this._agentOverridePickAt > lockedAt) {
+          this._menuState = "PICKED";
+          return;
+        }
+        // Ensure P2 is joined if auto-join hasn't fired recently
+        if (!this._p2AutoJoinedAt || performance.now() - this._p2AutoJoinedAt > 25000) {
+          await this.pressStartP2();
+          this._p2AutoJoinedAt = performance.now();
+          await new Promise((r) => setTimeout(r, 380));
+          if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
+        }
+        await this.randomPickFighterP2({ quiet: this.cortexProvider === "agent" });
+        this._menuState = "PICKED";
+        this.onArenaEvent?.("auto_p2_picked", { mode: "follow_p1" });
+      }, 1550);
+    }
   }
 
   setEnabled(flag) {
@@ -680,7 +1026,57 @@ export class PartnerBrain {
     await this.runSequence([{ hold: ["START"], ms: 160 }]);
   }
 
-  async randomPickFighterP2() {
+  async performSpecial(moveId, facesLeft = true) {
+    const spec = SPECIAL_MOVES[moveId];
+    if (!spec) return false;
+    const { fwd, back } = this._dirs(facesLeft);
+    const resolvedSteps = spec.steps.map((s) => ({
+      ...s,
+      hold: (s.hold || []).map((t) => (t === "FWD" ? fwd : t === "BACK" ? back : t))
+    }));
+    this.lastMove = `special:${moveId}`;
+    await this.runSequence(resolvedSteps);
+    return true;
+  }
+
+  // Show-and-Teach ("Sensei Mode"): steps back cleanly, announces the exact move in Player 1's own keybinds,
+  // demonstrates it live on screen, and gives a brief sporting window for Player 1 to try repeating it!
+  async showAndTeachMove({ id, say = "", repeat = 1, pauseAfterMs = 2400 } = {}) {
+    const spec = SPECIAL_MOVES[id];
+    if (!spec) return false;
+    const facesLeft = this.lastVision?.p2FacesLeft ?? true;
+    const p1Labels = this.getP1KeyLabels?.() || null;
+    const moveName = this.lang === "ru" ? spec.ru : spec.en;
+    const formattedKeys = formatMoveInputForP1(spec.input, p1Labels);
+
+    const announcement = say
+      ? `${say} [${formattedKeys}]`
+      : this.lang === "ru"
+      ? `🎓 Смотри, ${this.playerName}: ${moveName} — на твоей клаве это [${formattedKeys}]! Показываю...`
+      : `🎓 Watch this, ${this.playerName}: ${moveName} — press [${formattedKeys}]! Showing now...`;
+
+    this._say(announcement, true);
+    this.teachingPauseUntil = performance.now() + 1400 + Math.max(800, Number(pauseAfterMs) || 2400);
+
+    // Step back slightly if right in P1's face so the special animation is clearly visible
+    if (this.lastVision?.distance === "close") {
+      await this.performMacro("retreat", facesLeft);
+    }
+    await new Promise((r) => setTimeout(r, 850));
+
+    const reps = Math.min(2, Math.max(1, Number(repeat) || 1));
+    for (let i = 0; i < reps; i++) {
+      await this.performSpecial(id, this.lastVision?.p2FacesLeft ?? facesLeft);
+      if (i + 1 < reps) await new Promise((r) => setTimeout(r, 420));
+    }
+
+    this.teachingPauseUntil = performance.now() + Math.max(800, Number(pauseAfterMs) || 2400);
+    this._pushEvent(`show_move(${id})`);
+    this.onArenaEvent?.("show_move_done", { id, moveName, keys: formattedKeys });
+    return true;
+  }
+
+  async randomPickFighterP2({ quiet = false } = {}) {
     const steps = [];
     const hops = 3 + Math.floor(Math.random() * 6);
     const dirs = ["LEFT", "RIGHT", "UP", "DOWN"];
@@ -691,11 +1087,13 @@ export class PartnerBrain {
     steps.push({ hold: ["LP"], ms: 140, gap: 60 });
     steps.push({ hold: ["START"], ms: 160 });
     await this.runSequence(steps);
-    const msg =
-      this.lang === "ru"
-        ? `${this.partnerName} выбрал бойца — погнали на арену, ${this.playerName}!`
-        : `${this.partnerName} locked in a fighter — let's brawl, ${this.playerName}!`;
-    this._say(msg, true);
+    if (!quiet) {
+      const msg =
+        this.lang === "ru"
+          ? `${this.partnerName} выбрал бойца — погнали на арену, ${this.playerName}!`
+          : `${this.partnerName} locked in a fighter — let's brawl, ${this.playerName}!`;
+      this._say(msg, true);
+    }
   }
 
   _sayBanter(bucket, force = false) {
@@ -733,11 +1131,32 @@ export class PartnerBrain {
         this.wasInMatch = false;
         this.activeGambit = null;
         this.releaseAll();
+
+        // Post-match Auto-Continue & Follow-Pick: wait 3.1s for victory/Continue screen,
+        // press 2P Start once ONLY if still OUT_OF_MATCH (never pauses active gameplay!),
+        // then wait for Player 1 to pick her next fighter and follow-pick right behind her!
+        if (this.enabled && this.autoJoinP2) {
+          this._clearMenuTimers();
+          this._menuState = "POST_MATCH_CONTINUE";
+          this._continueTimer = setTimeout(async () => {
+            this._continueTimer = null;
+            if (!this.enabled || !this.autoJoinP2) return;
+            if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
+            await this.pressStartP2();
+            this._p2AutoJoinedAt = performance.now();
+            this._menuState = "WAIT_P1_PICK";
+            this._p1MenuDirs = 0;
+            this._p1MenuConfirms = 0;
+            this.onArenaEvent?.("auto_p2_continue", { phase: "OUT_OF_MATCH" });
+          }, 3100);
+        }
       }
       return;
     }
 
     if (!this.wasInMatch || vision.roundReset) {
+      this._clearMenuTimers();
+      this._menuState = "IDLE";
       this.wasInMatch = true;
       this.recentJumps = 0;
       this.consecutiveHitsTaken = 0;
@@ -774,12 +1193,52 @@ export class PartnerBrain {
     }
 
     if (!this.enabled || this.macroBusy || now < this.nextThinkAt) return;
+    if (now < this.teachingPauseUntil) return;
     if (vision.p1Hp <= 0 || vision.p2Hp <= 0) return;
 
-    const prof = DIFFICULTY_PROFILES[this.difficulty] || DIFFICULTY_PROFILES.kitten;
-    // Slight adrenaline boost when tilted/hyped on fierce (still strictly humane!)
+    const baseProf = DIFFICULTY_PROFILES[this.difficulty] || DIFFICULTY_PROFILES.kitten;
+    let prof = baseProf;
+    let flowSpeedMul = 1.0;
+
+    // Dynamic Sporting Flow: naturally alternates between predator claws-out and sporting comebacks!
+    if (this.flowMode === "predator") {
+      prof = DIFFICULTY_PROFILES.fierce;
+      flowSpeedMul = 0.92;
+    } else if (this.flowMode === "mentor") {
+      prof = {
+        ...baseProf,
+        blockChance: Math.min(0.45, baseProf.blockChance),
+        comboChance: baseProf.comboChance * 0.55,
+        idleChance: Math.max(0.22, baseProf.idleChance)
+      };
+      flowSpeedMul = 1.42;
+    } else if (this.flowMode === "sport") {
+      if (this.p1WinStreak >= 2) {
+        // Player 1 is on a hot streak -> Tiger puts claws out to challenge her!
+        prof = {
+          ...baseProf,
+          blockChance: Math.min(0.62, baseProf.blockChance + 0.16),
+          antiAirChance: Math.min(0.65, baseProf.antiAirChance + 0.16),
+          comboChance: Math.min(0.62, baseProf.comboChance + 0.2),
+          autoGambitChance: Math.min(0.55, baseProf.autoGambitChance + 0.18),
+          idleChance: Math.max(0.02, baseProf.idleChance * 0.4)
+        };
+        flowSpeedMul = 0.80;
+      } else if (this.p2WinStreak >= 2 || (vision.p1Hp <= 26 && vision.p2Hp >= 64)) {
+        // Sporting breathing room: stay active & lively, never freeze, just leave fair windows!
+        prof = {
+          ...baseProf,
+          blockChance: Math.max(0.14, baseProf.blockChance * 0.65),
+          comboChance: baseProf.comboChance * 0.65,
+          idleChance: Math.min(0.24, baseProf.idleChance + 0.11)
+        };
+        flowSpeedMul = 1.32;
+      }
+    }
+
+    // Slight adrenaline boost when tilted/hyped (still strictly humane!)
     const moodSpeedup = this.mood === "tilt" || this.mood === "hype" ? 0.88 : 1.0;
-    const delay = (prof.minDelayMs + Math.random() * (prof.maxDelayMs - prof.minDelayMs)) * moodSpeedup;
+    const delay = (prof.minDelayMs + Math.random() * (prof.maxDelayMs - prof.minDelayMs)) * moodSpeedup * flowSpeedMul;
     this.nextThinkAt = now + delay;
 
     // 1. Check armed Gambit Engine first!
@@ -1019,13 +1478,63 @@ export class PartnerBrain {
         break;
       case "p2_start":
         await this.pressStartP2();
+        this._p2AutoJoinedAt = performance.now();
         break;
       case "p2_pick":
-        await this.randomPickFighterP2();
+        this._agentOverridePickAt = performance.now();
+        if (this._followTimer) {
+          clearTimeout(this._followTimer);
+          this._followTimer = null;
+        }
+        await this.randomPickFighterP2({ quiet: Boolean(cmd.quiet) || this.cortexProvider === "agent" });
+        this._menuState = "PICKED";
         break;
       case "p2_steps":
         if (Array.isArray(cmd.steps) && cmd.steps.length > 0) {
+          this._agentOverridePickAt = performance.now();
+          if (this._followTimer) {
+            clearTimeout(this._followTimer);
+            this._followTimer = null;
+          }
           await this.runSequence(cmd.steps);
+          if (this.lastVision?.phase === "OUT_OF_MATCH") this._menuState = "PICKED";
+        }
+        break;
+      case "claim_p2":
+        this.setEnabled(true);
+        if (cmd.autoJoinP2 !== undefined) this.autoJoinP2 = Boolean(cmd.autoJoinP2);
+        else this.autoJoinP2 = true;
+        if (cmd.autoFollow !== undefined) this.autoFollowPick = Boolean(cmd.autoFollow);
+        else this.autoFollowPick = true;
+        if (cmd.flow) this.setFlowMode(cmd.flow);
+        if (cmd.pressStart !== false && (!this.lastVision || this.lastVision.phase === "OUT_OF_MATCH")) {
+          await this.pressStartP2();
+          this._p2AutoJoinedAt = performance.now();
+          this._menuState = "WAIT_P1_PICK";
+          this._p1MenuDirs = 0;
+          this._p1MenuConfirms = 0;
+        }
+        if (cmd.say) this._say(String(cmd.say), true);
+        this.onArenaEvent?.("p2_claimed", { autoJoinP2: this.autoJoinP2, autoFollowPick: this.autoFollowPick });
+        break;
+      case "set_flow":
+        if (cmd.mode) this.setFlowMode(cmd.mode);
+        if (cmd.say) this._say(String(cmd.say), true);
+        break;
+      case "special":
+        if (cmd.id) {
+          await this.performSpecial(cmd.id, this.lastVision?.p2FacesLeft ?? true);
+          if (cmd.say) this._say(String(cmd.say), true);
+        }
+        break;
+      case "show_move":
+        if (cmd.id) {
+          await this.showAndTeachMove({
+            id: cmd.id,
+            say: cmd.say || "",
+            repeat: cmd.repeat || 1,
+            pauseAfterMs: cmd.pauseAfterMs || 2400
+          });
         }
         break;
     }

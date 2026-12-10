@@ -90,7 +90,10 @@ const prefs = {
   apiKey: localStorage.getItem("arena_api_key") || "",
   customEndpoint: localStorage.getItem("arena_custom_endpoint") || "",
   customModel: localStorage.getItem("arena_custom_model") || "",
-  streamFrames: localStorage.getItem("arena_stream_frames") !== "false"
+  streamFrames: localStorage.getItem("arena_stream_frames") !== "false",
+  autoJoinP2: localStorage.getItem("arena_auto_join_p2") !== "false",
+  autoFollowPick: localStorage.getItem("arena_auto_follow_pick") !== "false",
+  flowMode: localStorage.getItem("arena_flow_mode") || "sport"
 };
 
 let nostalgist = null;
@@ -245,7 +248,13 @@ const partner = new PartnerBrain({
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ kind: "gambit_event", payload: ev }));
     }
-  }
+  },
+  onArenaEvent: (eventType, payload = {}) => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ kind: "arena_event", eventType, payload }));
+    }
+  },
+  getP1KeyLabels: () => getActiveP1Labels(prefs.preset, prefs.customKeys)
 });
 
 function syncPartnerConfig() {
@@ -260,7 +269,10 @@ function syncPartnerConfig() {
     cortexProvider: prefs.cortexProvider,
     apiKey: prefs.apiKey,
     customEndpoint: prefs.customEndpoint,
-    customModel: prefs.customModel
+    customModel: prefs.customModel,
+    autoJoinP2: prefs.autoJoinP2,
+    autoFollowPick: prefs.autoFollowPick,
+    flowMode: prefs.flowMode
   });
   hudP1Name.textContent = `${prefs.playerName.toUpperCase()} (1P)`;
   hudP2Name.textContent = `${prefs.partnerName.toUpperCase()} (2P)`;
@@ -305,6 +317,7 @@ const touchPad = new TouchPadController({
   quickButtons: Array.from(document.querySelectorAll("[data-macro]")),
   onPress: (rpBtn, action) => {
     telemetry.onP1ActionDown(action);
+    if (vision.state.phase === "OUT_OF_MATCH") partner.onP1MenuAction(action);
     sendVirtualPad("keydown", rpBtn, 1);
   },
   onRelease: (rpBtn, action) => {
@@ -410,6 +423,16 @@ function applyLanguage() {
   $("lbl-bridge").textContent = tr.lblBridge;
   $("bridge-note").textContent = tr.bridgeNote;
   $("chk-stream-label").textContent = tr.chkStreamFrames;
+  $("lbl-flow-mode").textContent = tr.lblFlowMode;
+  const flowSel = $("sel-flow-mode");
+  if (flowSel && flowSel.options.length >= 4) {
+    flowSel.options[0].textContent = tr.flowSport;
+    flowSel.options[1].textContent = tr.flowPredator;
+    flowSel.options[2].textContent = tr.flowMentor;
+    flowSel.options[3].textContent = tr.flowFixed;
+  }
+  $("chk-auto-join-label").textContent = tr.chkAutoJoin;
+  $("chk-auto-follow-label").textContent = tr.chkAutoFollow;
 
   if (!nostalgist) {
     statusPill.textContent = tr.waitingRom;
@@ -648,6 +671,7 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
     isPaused = false;
     $("btn-pause").textContent = "⏸";
     setRunningUi(true, romName, sysId);
+    partner.onRomLoaded(sysId, romName);
 
     const tLabels = TACTIC_LABELS[prefs.lang] || TACTIC_LABELS.en;
     tacticBadgeEl.textContent = tLabels[partner.activeTactic] || "READY";
@@ -685,6 +709,9 @@ function onVisionTick() {
   lastTelemetryPacket = telPacket;
 
   const now = performance.now();
+  if (v.roundEnded && v.roundWinner) {
+    partner.onRoundResult(v.roundWinner);
+  }
   if (ws && ws.readyState === WebSocket.OPEN) {
     if (v.roundEnded && v.roundWinner) {
       ws.send(
@@ -727,6 +754,9 @@ function onVisionTick() {
             difficulty: partner.difficulty,
             tactic: partner.activeTactic,
             mood: partner.mood,
+            flowMode: partner.flowMode,
+            autoJoinP2: partner.autoJoinP2,
+            menuState: partner._menuState,
             p1FighterHint: partner.p1Fighter,
             lastTaunt: partnerQuipEl.textContent,
             recentEvents: partner.recentEvents
@@ -890,6 +920,15 @@ function connectBridge() {
             if (msg.mode) $("sel-tactic").value = msg.mode;
           } else if (msg.type === "ai_toggle") {
             updatePartnerToggleUi();
+          } else if (msg.type === "claim_p2") {
+            prefs.autoJoinP2 = partner.autoJoinP2;
+            prefs.autoFollowPick = partner.autoFollowPick;
+            if (msg.flow) prefs.flowMode = partner.flowMode;
+            syncSettingsInputs();
+            updatePartnerToggleUi();
+          } else if (msg.type === "set_flow" && msg.mode) {
+            prefs.flowMode = partner.flowMode;
+            $("sel-flow-mode").value = prefs.flowMode;
           }
         } else if (msg.kind === "dossier" && msg.payload) {
           updateScoreBadge(msg.payload);
@@ -927,6 +966,9 @@ function syncSettingsInputs() {
   $("inp-custom-endpoint").value = prefs.customEndpoint;
   $("inp-custom-model").value = prefs.customModel;
   $("chk-stream-frames").checked = prefs.streamFrames;
+  $("sel-flow-mode").value = prefs.flowMode;
+  $("chk-auto-join-p2").checked = prefs.autoJoinP2;
+  $("chk-auto-follow-pick").checked = prefs.autoFollowPick;
   syncCloudFieldsUi();
 }
 
@@ -1264,6 +1306,24 @@ function bindUiEvents() {
     localStorage.setItem("arena_stream_frames", String(prefs.streamFrames));
   });
 
+  $("sel-flow-mode").addEventListener("change", (e) => {
+    prefs.flowMode = e.target.value;
+    localStorage.setItem("arena_flow_mode", prefs.flowMode);
+    syncPartnerConfig();
+  });
+
+  $("chk-auto-join-p2").addEventListener("change", (e) => {
+    prefs.autoJoinP2 = e.target.checked;
+    localStorage.setItem("arena_auto_join_p2", String(prefs.autoJoinP2));
+    syncPartnerConfig();
+  });
+
+  $("chk-auto-follow-pick").addEventListener("change", (e) => {
+    prefs.autoFollowPick = e.target.checked;
+    localStorage.setItem("arena_auto_follow_pick", String(prefs.autoFollowPick));
+    syncPartnerConfig();
+  });
+
   window.addEventListener("keydown", (e) => {
     // Interactive key remapping capture inside Settings modal
     if (remappingAction && !settingsModal.classList.contains("hidden")) {
@@ -1297,10 +1357,13 @@ function bindUiEvents() {
 
     if (e.target && ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
 
-    // Feed real physical P1 inputs into CombatTelemetry (ignore synthetic P2 events!)
+    // Feed real physical P1 inputs into CombatTelemetry & Auto-2P Menu Copilot (ignore synthetic P2 events!)
     if (e.isTrusted && !e.repeat && nostalgist && !isPaused) {
       const p1Act = codeToP1Action.get(e.code);
-      if (p1Act) telemetry.onP1ActionDown(p1Act);
+      if (p1Act) {
+        telemetry.onP1ActionDown(p1Act);
+        if (vision.state.phase === "OUT_OF_MATCH") partner.onP1MenuAction(p1Act);
+      }
     }
 
     if (

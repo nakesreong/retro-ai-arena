@@ -229,12 +229,14 @@ export function getActiveP1Labels(presetId, customKeys = null) {
   return out;
 }
 
-// Dynamically allocate 12 collision-free single-letter/punctuation keys for Player 2
-// so Player 1 can bind ANY key on the keyboard without ever breaking AI Partner input!
+// Dynamically allocate 12 collision-free keys for Player 2 far away from WASD / Arrows
+// (nav cluster + right-side punctuation first, so Player 1's left hand NEVER brushes 2P Start/buttons!)
 const P2_CANDIDATE_POOL = [
-  "t", "g", "f", "h", "r", "y", "p", "v", "b", "n", "c", "x", "z",
-  "u", "i", "o", "j", "k", "l", "q", "e",
-  "comma", "period", "slash", "semicolon", "quote", "leftbracket", "rightbracket", "minus", "equals"
+  "pageup", "pagedown", "home", "end",
+  "leftbracket", "rightbracket", "semicolon", "quote",
+  "minus", "equals", "insert", "slash",
+  "comma", "period", "backquote",
+  "p", "o", "i", "u", "l", "k", "j", "n", "y", "h", "b"
 ];
 
 export function allocateP2KeyMap(p1KeyMap) {
