@@ -709,9 +709,11 @@ export class PartnerBrain {
       if (this._menuState === "PICKED" && now - this._p2AutoJoinedAt > 6000) {
         this._menuState = "WAIT_P1_PICK";
       }
-      // First directional browse in a menu/select cycle -> pop P2 cursor onto Character Select right beside P1!
+      // Only auto-join P2 on directional browse AFTER P1 has entered Character Select (at least 1 confirm on title/menu,
+      // or already returning from a finished match in WAIT_P1_PICK) — prevents P2 hijacking the Main Menu as solo 2P!
+      const p1EnteredSelect = this._p1MenuConfirms >= 1 || this._menuState === "WAIT_P1_PICK";
       const needJoin = !this._p2AutoJoinedAt || now - this._p2AutoJoinedAt > 20000;
-      if (needJoin && !this._joinTimer && (this._menuState === "WAIT_P1_BROWSE" || this._menuState === "IDLE" || this._menuState === "WAIT_P1_PICK")) {
+      if (p1EnteredSelect && needJoin && !this._joinTimer && (this._menuState === "WAIT_P1_BROWSE" || this._menuState === "IDLE" || this._menuState === "WAIT_P1_PICK")) {
         this._menuState = "WAIT_P1_PICK";
         this._joinTimer = setTimeout(async () => {
           this._joinTimer = null;

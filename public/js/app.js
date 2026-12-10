@@ -636,7 +636,7 @@ function renderMoveList() {
   const isP1 = activeMovesSide === "p1";
   const tip = isRu ? fighter.tipRu : fighter.tipEn;
   const renderRows = (items) =>
-    (items || [])
+    `<div class="moves-grid">${(items || [])
       .map(
         (m) => `
       <div class="move-row">
@@ -644,7 +644,7 @@ function renderMoveList() {
         <span class="move-input">${formatMoveForPlayer(m.input, labels, { isP1, gameMode })}</span>
       </div>`
       )
-      .join("");
+      .join("")}</div>`;
 
   const liveBadge = liveFightersSynced
     ? `<span class="fighter-live-pill${isP1 ? "" : " p2"}">${tr.movesLiveSync} ${isP1 ? "1P" : "2P"}</span>`

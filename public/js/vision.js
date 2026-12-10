@@ -85,10 +85,13 @@ export class ArenaVision {
   _scanHealthBar(data, w, xStart, xEnd, yStart, yEnd) {
     let bestRowTotal = 0;
     let bestRowFill = 0;
+    let bestRowGreen = 0;
+    let bestY = yStart;
     const span = Math.max(1, xEnd - xStart);
 
     for (let y = yStart; y <= yEnd; y++) {
       let fill = 0;
+      let green = 0;
       let empty = 0;
       const rowOffset = y * w * 4;
       for (let x = xStart; x < xEnd; x++) {
@@ -96,20 +99,57 @@ export class ArenaVision {
         const r = data[idx];
         const g = data[idx + 1];
         const b = data[idx + 2];
-        if (this._isHealthFill(r, g, b)) fill++;
-        else if (this._isDamageEmpty(r, g, b)) empty++;
+        if (this._isHealthFill(r, g, b)) {
+          fill++;
+          if (g >= 108 && g >= r * 0.92 && g > b * 1.3) green++;
+        } else if (this._isDamageEmpty(r, g, b)) empty++;
       }
       const total = fill + empty;
       if (total > bestRowTotal) {
         bestRowTotal = total;
         bestRowFill = fill;
+        bestRowGreen = green;
+        bestY = y;
       }
     }
 
     const coverage = bestRowTotal / span;
     const detected = coverage >= 0.38;
     const hp = detected ? Math.round((bestRowFill / Math.max(1, bestRowTotal)) * 100) : null;
-    return { detected, hp, coverage };
+    return { detected, hp, coverage, bestY, greenFill: bestRowGreen };
+  }
+
+  // Reject RetroArch RGUI green menu borders (continuous horizontal green line across the middle timer gap)
+  _isRetroArchRguiFrame(data, w, h, p1Bar, p2Bar) {
+    if (!p1Bar.detected || !p2Bar.detected) return false;
+    // Check if the center gap between P1 and P2 bars (46%..54%) is flooded with green on the detected row
+    if (p1Bar.greenFill > 10 && p2Bar.greenFill > 10 && Math.abs(p1Bar.bestY - p2Bar.bestY) <= 2) {
+      const y = p1Bar.bestY;
+      const x0 = Math.floor(w * 0.46);
+      const x1 = Math.floor(w * 0.54);
+      let centerGreen = 0;
+      const rowOffset = y * w * 4;
+      for (let x = x0; x < x1; x++) {
+        const idx = rowOffset + x * 4;
+        const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+        if (g >= 108 && g >= r * 0.92 && g > b * 1.3) centerGreen++;
+      }
+      if (centerGreen / Math.max(1, x1 - x0) >= 0.55) return true;
+    }
+    // Also check solid bright green bottom border (RGUI frame encloses bottom edge at y = 94%..99%)
+    let bottomGreenRowMax = 0;
+    for (let y = Math.floor(h * 0.93); y < h; y++) {
+      let gCount = 0;
+      const rowOffset = y * w * 4;
+      for (let x = Math.floor(w * 0.1); x < Math.floor(w * 0.9); x += 2) {
+        const idx = rowOffset + x * 4;
+        if (data[idx + 1] >= 115 && data[idx + 1] > data[idx] * 1.35 && data[idx + 1] > data[idx + 2] * 1.35) {
+          gCount++;
+        }
+      }
+      if (gCount > bottomGreenRowMax) bottomGreenRowMax = gCount;
+    }
+    return bottomGreenRowMax >= Math.floor(w * 0.30);
   }
 
   sample() {
@@ -135,7 +175,8 @@ export class ArenaVision {
     const p1Bar = this._scanHealthBar(data, w, Math.floor(w * 0.04), Math.floor(w * 0.45), yTop, yBot);
     const p2Bar = this._scanHealthBar(data, w, Math.floor(w * 0.55), Math.floor(w * 0.96), yTop, yBot);
 
-    const barsPresent = p1Bar.detected && p2Bar.detected;
+    const barsPresent =
+      p1Bar.detected && p2Bar.detected && !this._isRetroArchRguiFrame(data, w, h, p1Bar, p2Bar);
     let roundEnded = false;
     let roundWinner = null;
     let roundReset = false;

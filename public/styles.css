@@ -314,7 +314,8 @@ html, body {
 
 .partner-quip {
   margin: 0;
-  font-size: 13px;
+  font-size: 15px;
+  font-weight: 600;
   color: #fef3c7;
   white-space: nowrap;
   overflow: hidden;
@@ -322,21 +323,23 @@ html, body {
   max-width: 100%;
 }
 
-/* Main Stage */
+/* Main Stage (Ultrawide-first: CRT centered, side rails expand edge-to-edge!) */
 .arena-main {
   flex: 1;
   display: flex;
+  justify-content: center;
   min-height: 0;
   position: relative;
+  overflow: hidden;
 }
 
 .stage-wrap {
-  flex: 1;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 10px;
+  padding: 8px 14px;
   min-width: 0;
   min-height: 0;
   gap: 8px;
@@ -344,9 +347,9 @@ html, body {
 
 .crt-bezel {
   position: relative;
-  width: min(100%, calc((100dvh - 155px) * 1.3333));
+  width: min(94vw, calc((100dvh - 155px) * 1.3333));
   aspect-ratio: 4 / 3;
-  max-height: 100%;
+  max-height: calc(100% - 32px);
   background: #000;
   border-radius: 14px;
   overflow: hidden;
@@ -355,6 +358,16 @@ html, body {
     0 20px 60px rgba(0, 0, 0, 0.8),
     0 0 36px rgba(185, 28, 28, 0.16),
     inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+@media (min-width: 1281px) {
+  .arena-main:has(.moves-rail:not(.hidden)) .crt-bezel,
+  .arena-main:has(.commentary-rail:not(.hidden)) .crt-bezel {
+    width: min(74vw, calc((100dvh - 155px) * 1.3333));
+  }
+  .arena-main:has(.moves-rail:not(.hidden)):has(.commentary-rail:not(.hidden)) .crt-bezel {
+    width: min(56vw, calc((100dvh - 155px) * 1.3333));
+  }
 }
 
 #emu-canvas {
@@ -445,11 +458,11 @@ body.shader-soft .crt-vignette {
 }
 
 .sub-text {
-  font-size: 15px;
+  font-size: 19px;
   font-weight: 700;
   color: #fef3c7;
   text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
-  line-height: 1.25;
+  line-height: 1.3;
 }
 
 @keyframes subPop {
@@ -457,28 +470,29 @@ body.shader-soft .crt-vignette {
   to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
 }
 
-/* Side Commentary Rail (Right of Arena on Wide Screens) */
+/* Side Commentary Rail (Right of CRT — expands all the way to the right screen edge!) */
 .commentary-rail {
-  width: 310px;
-  max-width: 34vw;
+  flex: 1 1 300px;
+  min-width: 280px;
   background: rgba(14, 13, 22, 0.92);
   border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   z-index: 18;
+  min-height: 0;
 }
 
 .rail-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 14px;
+  padding: 11px 16px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .rail-header h2 {
   margin: 0;
-  font-size: 14px;
+  font-size: 17px;
   color: #fde68a;
   letter-spacing: 0.4px;
 }
@@ -486,27 +500,27 @@ body.shader-soft .crt-vignette {
 .feed-list {
   flex: 1;
   overflow-y: auto;
-  padding: 12px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 11px;
   user-select: text;
 }
 
 .feed-empty {
-  font-size: 12px;
+  font-size: 15px;
   color: var(--muted);
-  line-height: 1.45;
-  padding: 10px;
-  border-radius: 10px;
-  border: 1px dashed rgba(255, 255, 255, 0.12);
+  line-height: 1.5;
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px dashed rgba(255, 255, 255, 0.14);
 }
 
 .feed-item {
-  background: linear-gradient(135deg, rgba(245, 158, 11, 0.11), rgba(24, 22, 38, 0.92));
-  border: 1px solid rgba(251, 191, 36, 0.28);
-  border-radius: 12px;
-  padding: 9px 11px;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(24, 22, 38, 0.94));
+  border: 1px solid rgba(251, 191, 36, 0.32);
+  border-radius: 13px;
+  padding: 12px 14px;
   animation: feedIn 0.2s ease-out;
 }
 
@@ -514,26 +528,26 @@ body.shader-soft .crt-vignette {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  margin-bottom: 4px;
+  gap: 8px;
+  margin-bottom: 6px;
 }
 
 .feed-name {
-  font-size: 11px;
+  font-size: 13.5px;
   font-weight: 800;
   color: #fbbf24;
   letter-spacing: 0.5px;
 }
 
 .feed-meta {
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
 }
 
 .feed-msg {
   margin: 0;
-  font-size: 14px;
-  line-height: 1.38;
+  font-size: 17.5px;
+  line-height: 1.45;
   color: #fef3c7;
 }
 
@@ -692,10 +706,10 @@ body.shader-soft .crt-vignette {
   opacity: 0.9;
 }
 
-/* Symmetrical Left Move Guide Rail (Mirrors Right Commentary Rail on Wide Screens) */
+/* Symmetrical Left Move Guide Rail (Expands from CRT edge all the way to the left screen edge!) */
 .moves-rail {
-  width: 300px;
-  max-width: 28vw;
+  flex: 1 1 300px;
+  min-width: 280px;
   background: rgba(14, 13, 22, 0.92);
   border-right: 1px solid var(--border);
   display: flex;
@@ -707,24 +721,24 @@ body.shader-soft .crt-vignette {
 .moves-controls {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 9px 12px 8px;
+  gap: 8px;
+  padding: 10px 14px 9px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 .moves-side-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  gap: 8px;
 }
 
 .side-tab {
   background: #1a1829;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   color: var(--muted);
-  border-radius: 8px;
-  padding: 5px 8px;
-  font-size: 11.5px;
+  border-radius: 9px;
+  padding: 7px 10px;
+  font-size: 14px;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
@@ -734,21 +748,21 @@ body.shader-soft .crt-vignette {
 }
 
 .side-tab.active {
-  background: linear-gradient(135deg, rgba(245, 158, 11, 0.25), rgba(185, 28, 28, 0.28));
-  border-color: rgba(251, 191, 36, 0.65);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(185, 28, 28, 0.30));
+  border-color: rgba(251, 191, 36, 0.7);
   color: #fef3c7;
 }
 
 .side-tab.side-p2.active {
-  background: linear-gradient(135deg, rgba(99, 102, 241, 0.26), rgba(14, 165, 233, 0.22));
-  border-color: rgba(129, 140, 248, 0.7);
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.28), rgba(14, 165, 233, 0.24));
+  border-color: rgba(129, 140, 248, 0.72);
   color: #e0e7ff;
 }
 
 .rail-fighter-select {
   width: 100%;
-  padding: 6px 9px;
-  font-size: 12px;
+  padding: 8px 10px;
+  font-size: 14.5px;
   font-weight: 700;
 }
 
@@ -756,56 +770,56 @@ body.shader-soft .crt-vignette {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  margin-bottom: 8px;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
 .fighter-head-row h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: 19px;
   color: #fde68a;
 }
 
 .fighter-live-pill {
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 800;
-  letter-spacing: 0.5px;
-  padding: 2px 7px;
+  letter-spacing: 0.6px;
+  padding: 3px 9px;
   border-radius: 99px;
-  background: rgba(16, 185, 129, 0.16);
-  border: 1px solid rgba(52, 211, 153, 0.55);
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.6);
   color: #6ee7b7;
   text-transform: uppercase;
   flex-shrink: 0;
 }
 
 .fighter-live-pill.p2 {
-  background: rgba(99, 102, 241, 0.18);
-  border-color: rgba(129, 140, 248, 0.6);
+  background: rgba(99, 102, 241, 0.2);
+  border-color: rgba(129, 140, 248, 0.65);
   color: #c7d2fe;
 }
 
 .fighter-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
-  padding: 8px 12px;
+  gap: 6px;
+  padding: 9px 14px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 .fighter-tab {
   background: #1d1b2d;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   color: var(--text);
-  border-radius: 8px;
-  padding: 5px 8px;
-  font-size: 11px;
-  font-weight: 600;
+  border-radius: 9px;
+  padding: 6px 10px;
+  font-size: 13.5px;
+  font-weight: 700;
   cursor: pointer;
 }
 
 .fighter-tab.pinned {
-  border-color: rgba(251, 191, 36, 0.5);
+  border-color: rgba(251, 191, 36, 0.55);
   color: #fde68a;
 }
 
@@ -818,50 +832,60 @@ body.shader-soft .crt-vignette {
 .movelist-body {
   flex: 1;
   overflow-y: auto;
-  padding: 12px 14px 20px;
+  padding: 14px 16px 24px;
   user-select: text;
 }
 
 .fighter-tip {
-  background: rgba(245, 158, 11, 0.1);
+  background: rgba(245, 158, 11, 0.12);
   border-left: 3px solid #f59e0b;
-  padding: 8px 10px;
-  border-radius: 6px;
-  font-size: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 14.5px;
+  line-height: 1.45;
   color: #fef3c7;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
 .move-group-title {
-  font-size: 11px;
+  font-size: 13px;
   text-transform: uppercase;
-  letter-spacing: 1px;
+  letter-spacing: 1.2px;
   color: #f87171;
-  margin: 12px 0 6px;
+  margin: 14px 0 8px;
   font-weight: 800;
+}
+
+.moves-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
+  gap: 8px;
 }
 
 .move-row {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px;
-  margin-bottom: 5px;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  gap: 4px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .move-name {
-  font-size: 12px;
+  font-size: 15px;
   font-weight: 700;
-  color: #f3efe6;
+  color: #f8fafc;
+  line-height: 1.25;
 }
 
 .move-input {
   font-family: Consolas, "Cascadia Mono", monospace;
-  font-size: 12px;
-  color: #fcd34d;
+  font-size: 16.5px;
+  font-weight: 800;
+  color: #fde047;
+  letter-spacing: 0.3px;
+  line-height: 1.3;
 }
 
 /* Mobile Touch Controls */
