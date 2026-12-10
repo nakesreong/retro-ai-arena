@@ -58,7 +58,7 @@
           <button id="btn-touch-toggle" class="btn btn-ghost" title="Toggle Touch Controller">📱</button>
           <button id="btn-voice-toggle" class="btn btn-partner" title="Toggle Browser TTS (Off by default)">🔇 Muted</button>
           <button id="btn-feed-toggle" class="btn btn-ghost active" title="Show/Hide Live Commentary Feed">💬</button>
-          <button id="btn-movelist" class="btn btn-crimson">📜 Moves</button>
+          <button id="btn-movelist" class="btn btn-crimson active">📜 Moves</button>
           <button id="btn-lang" class="btn btn-ghost" title="Switch EN / RU">EN</button>
           <button id="btn-settings" class="btn btn-ghost" title="Settings & AI Partner Persona">⚙️</button>
           <button id="btn-fullscreen" class="btn btn-ghost" title="Fullscreen">⛶</button>
@@ -94,8 +94,25 @@
       </div>
     </section>
 
-    <!-- Main Stage + Slide-out Move Guide -->
+    <!-- Main Stage + Symmetrical Side Rails (Left: Dynamic Moves | Right: Live Commentary) -->
     <main class="arena-main">
+      <!-- Symmetrical Left Move Guide Rail (Dynamically translated into Player 1's actual keys + honest 2P sheet) -->
+      <aside class="moves-rail" id="left-moves-rail">
+        <div class="rail-header">
+          <h2 id="movelist-title">📜 Move Guide</h2>
+          <button id="btn-close-movelist" class="btn btn-ghost" title="Hide Move Guide (M)">✕</button>
+        </div>
+        <div class="moves-controls">
+          <div class="moves-side-tabs">
+            <button type="button" id="tab-moves-p1" class="side-tab active" data-side="p1">1P</button>
+            <button type="button" id="tab-moves-p2" class="side-tab" data-side="p2">2P</button>
+          </div>
+          <select id="sel-rail-fighter" class="select-compact rail-fighter-select" aria-label="Select fighter"></select>
+        </div>
+        <div class="fighter-tabs" id="fighter-tabs"></div>
+        <div class="movelist-body" id="movelist-body"></div>
+      </aside>
+
       <div class="stage-wrap" id="stage-wrap">
         <div class="crt-bezel" id="crt-bezel">
           <canvas id="emu-canvas" width="640" height="480" tabindex="0"></canvas>
@@ -159,16 +176,6 @@
         <div class="feed-list" id="feed-list">
           <div class="feed-empty" id="feed-empty">Start a match — your AI partner's commentary appears live right here!</div>
         </div>
-      </aside>
-
-      <!-- Move List Drawer -->
-      <aside class="drawer hidden" id="movelist-drawer">
-        <div class="drawer-header">
-          <h2 id="movelist-title">📜 6-Button Move Guide</h2>
-          <button id="btn-close-movelist" class="btn btn-ghost">✕</button>
-        </div>
-        <div class="fighter-tabs" id="fighter-tabs"></div>
-        <div class="movelist-body" id="movelist-body"></div>
       </aside>
     </main>
 

@@ -14,7 +14,13 @@ import {
   eventCodeToRetroarchKey,
   detectConsoleFromFile
 } from "./consoles.js";
-import { FIGHTERS, formatMoveWithKeys } from "./movelists.js";
+import {
+  FIGHTERS,
+  getRosterForRom,
+  findFighterByQuery,
+  isTekkenRom,
+  formatMoveForPlayer
+} from "./movelists.js";
 import {
   saveRomToCache,
   listCachedRoms,
@@ -51,7 +57,10 @@ const gambitBadgeEl = $("gambit-badge");
 const cortexBadgeEl = $("cortex-badge");
 const bridgeDotEl = $("bridge-dot");
 
-const movelistDrawer = $("movelist-drawer");
+const leftMovesRail = $("left-moves-rail");
+const tabMovesP1 = $("tab-moves-p1");
+const tabMovesP2 = $("tab-moves-p2");
+const selRailFighter = $("sel-rail-fighter");
 const fighterTabsEl = $("fighter-tabs");
 const movelistBodyEl = $("movelist-body");
 const commentaryRail = $("commentary-rail");
@@ -109,7 +118,10 @@ let lastTelemetrySentAt = 0;
 let lastTelemetryPacket = null;
 let lastFrameSentAt = 0;
 let subtitleHideTimer = null;
-let activeFighterId = "kung_lao";
+let activeMovesSide = "p1"; // "p1" | "p2"
+let p1FighterId = "kung_lao";
+let p2FighterId = null;
+let liveFightersSynced = false;
 let remappingAction = null;
 let keysDirtyForRunningRom = false;
 let codeToP1Action = buildCodeToP1ActionMap(prefs.preset, prefs.customKeys);
@@ -254,8 +266,32 @@ const partner = new PartnerBrain({
       ws.send(JSON.stringify({ kind: "arena_event", eventType, payload }));
     }
   },
+  onFightersChange: ({ p1Id, p1Name, p2Id, p2Name, source }) => {
+    if (p1Id) p1FighterId = p1Id;
+    if (p1Name) {
+      prefs.p1Fighter = p1Name;
+      localStorage.setItem("arena_p1_fighter", p1Name);
+    }
+    if (p2Id !== undefined) p2FighterId = p2Id;
+    liveFightersSynced = source === "agent";
+    updateHudFighterLabels();
+    renderMoveList();
+  },
   getP1KeyLabels: () => getActiveP1Labels(prefs.preset, prefs.customKeys)
 });
+
+function updateHudFighterLabels() {
+  const f1 = findFighterByQuery(p1FighterId || prefs.p1Fighter, currentRomName);
+  const f2 = p2FighterId ? findFighterByQuery(p2FighterId, currentRomName) : null;
+  const f1Tag = f1 ? (prefs.lang === "ru" ? f1.ru : f1.name).toUpperCase() : "";
+  const f2Tag = f2 ? (prefs.lang === "ru" ? f2.ru : f2.name).toUpperCase() : "";
+  hudP1Name.textContent = f1Tag
+    ? `${prefs.playerName.toUpperCase()} (1P) • ${f1Tag}`
+    : `${prefs.playerName.toUpperCase()} (1P)`;
+  hudP2Name.textContent = f2Tag
+    ? `${f2Tag} • ${prefs.partnerName.toUpperCase()} (2P)`
+    : `${prefs.partnerName.toUpperCase()} (2P)`;
+}
 
 function syncPartnerConfig() {
   partner.configure({
@@ -274,8 +310,7 @@ function syncPartnerConfig() {
     autoFollowPick: prefs.autoFollowPick,
     flowMode: prefs.flowMode
   });
-  hudP1Name.textContent = `${prefs.playerName.toUpperCase()} (1P)`;
-  hudP2Name.textContent = `${prefs.partnerName.toUpperCase()} (2P)`;
+  updateHudFighterLabels();
   updatePartnerToggleUi();
 }
 
@@ -529,43 +564,101 @@ function renderMoveList() {
   const labels = getActiveP1Labels(prefs.preset, prefs.customKeys);
   const isRu = prefs.lang === "ru";
   const tr = t();
+  const roster = getRosterForRom(currentRomName);
+  const gameMode = isTekkenRom(currentRomName) ? "tekken" : "mk";
 
-  fighterTabsEl.innerHTML = FIGHTERS.map((f) => {
-    const cls = ["fighter-tab", f.pinned ? "pinned" : "", f.id === activeFighterId ? "active" : ""]
-      .filter(Boolean)
-      .join(" ");
-    return `<button class="${cls}" data-fid="${f.id}">${f.pinned ? "★ " : ""}${isRu ? f.ru : f.name}</button>`;
-  }).join("");
+  const f1Obj = findFighterByQuery(p1FighterId, currentRomName) || roster[0];
+  const f2Obj = p2FighterId ? findFighterByQuery(p2FighterId, currentRomName) : null;
+  if (f1Obj) p1FighterId = f1Obj.id;
+
+  // Update 1P / 2P rail tabs
+  if (tabMovesP1 && tabMovesP2) {
+    const f1Short = f1Obj ? (isRu ? f1Obj.ru : f1Obj.name) : "";
+    const f2Short = f2Obj ? (isRu ? f2Obj.ru : f2Obj.name) : "—";
+    tabMovesP1.textContent = `1P: ${f1Short}`;
+    tabMovesP2.textContent = `2P: ${f2Short}`;
+    tabMovesP1.classList.toggle("active", activeMovesSide === "p1");
+    tabMovesP2.classList.toggle("active", activeMovesSide === "p2");
+    tabMovesP2.classList.add("side-p2");
+  }
+
+  const currentId = activeMovesSide === "p1" ? p1FighterId : p2FighterId;
+  const fighter = roster.find((f) => f.id === currentId) || (activeMovesSide === "p1" ? roster[0] : null);
+
+  // Full roster dropdown (all 28 MK Trilogy or 10 Tekken 3 fighters)
+  if (selRailFighter) {
+    selRailFighter.innerHTML =
+      (activeMovesSide === "p2" && !fighter ? `<option value="">— ${prefs.partnerName} (2P) —</option>` : "") +
+      roster
+        .map((f) => {
+          const selected = fighter && f.id === fighter.id ? " selected" : "";
+          const label = isRu ? `${f.ru} (${f.name})` : f.name;
+          return `<option value="${f.id}"${selected}>${label}</option>`;
+        })
+        .join("");
+  }
+
+  // Compact pinned quick-access chips (keep rail super clean!)
+  const quickList = roster.filter((f) => f.pinned);
+  if (fighter && !quickList.some((x) => x.id === fighter.id)) {
+    quickList.unshift(fighter);
+  }
+  const topChips = quickList.slice(0, 6);
+  fighterTabsEl.innerHTML = topChips
+    .map((f) => {
+      const cls = ["fighter-tab", f.pinned ? "pinned" : "", fighter && f.id === fighter.id ? "active" : ""]
+        .filter(Boolean)
+        .join(" ");
+      return `<button type="button" class="${cls}" data-fid="${f.id}">${f.pinned ? "★ " : ""}${isRu ? f.ru : f.name}</button>`;
+    })
+    .join("");
 
   fighterTabsEl.querySelectorAll(".fighter-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
-      activeFighterId = btn.dataset.fid;
-      renderMoveList();
+      const fid = btn.dataset.fid;
+      if (activeMovesSide === "p1") {
+        p1FighterId = fid;
+        partner.setFighters({ p1: fid, source: "manual" });
+      } else {
+        p2FighterId = fid;
+        partner.setFighters({ p2: fid, source: "manual" });
+      }
+      btn.blur();
+      if (nostalgist) emuCanvas.focus();
     });
   });
 
-  const fighter = FIGHTERS.find((f) => f.id === activeFighterId) || FIGHTERS[0];
+  if (!fighter) {
+    movelistBodyEl.innerHTML = `<div class="feed-empty">${tr.movesWaitingP2}</div>`;
+    return;
+  }
+
+  const isP1 = activeMovesSide === "p1";
   const tip = isRu ? fighter.tipRu : fighter.tipEn;
   const renderRows = (items) =>
-    items
+    (items || [])
       .map(
         (m) => `
       <div class="move-row">
         <span class="move-name">${isRu ? m.nameRu : m.nameEn}</span>
-        <span class="move-input">${formatMoveWithKeys(m.input, labels)}</span>
+        <span class="move-input">${formatMoveForPlayer(m.input, labels, { isP1, gameMode })}</span>
       </div>`
       )
       .join("");
 
+  const liveBadge = liveFightersSynced
+    ? `<span class="fighter-live-pill${isP1 ? "" : " p2"}">${tr.movesLiveSync} ${isP1 ? "1P" : "2P"}</span>`
+    : `<span class="fighter-live-pill${isP1 ? "" : " p2"}">${isP1 ? "1P" : "2P"}</span>`;
+
   movelistBodyEl.innerHTML = `
-    <h3 style="margin:0 0 8px;color:#fde68a;">${isRu ? `${fighter.ru} (${fighter.name})` : fighter.name}</h3>
+    <div class="fighter-head-row">
+      <h3>${isRu ? `${fighter.ru} (${fighter.name})` : fighter.name}</h3>
+      ${liveBadge}
+    </div>
     ${tip ? `<div class="fighter-tip">${tip}</div>` : ""}
-    <div class="move-group-title">${tr.specials}</div>
-    ${renderRows(fighter.specials)}
-    <div class="move-group-title">${tr.combos}</div>
-    ${renderRows(fighter.combos)}
-    <div class="move-group-title">${tr.finishers}</div>
-    ${renderRows(fighter.finishers)}
+    ${fighter.specials?.length ? `<div class="move-group-title">${tr.specials}</div>${renderRows(fighter.specials)}` : ""}
+    ${fighter.combos?.length ? `<div class="move-group-title">${tr.combos}</div>${renderRows(fighter.combos)}` : ""}
+    ${fighter.finishers?.length ? `<div class="move-group-title">${tr.finishers}</div>${renderRows(fighter.finishers)}` : ""}
   `;
 }
 
@@ -758,6 +851,8 @@ function onVisionTick() {
             autoJoinP2: partner.autoJoinP2,
             menuState: partner._menuState,
             p1FighterHint: partner.p1Fighter,
+            p1Fighter: partner.p1FighterId,
+            p2Fighter: partner.p2FighterId,
             lastTaunt: partnerQuipEl.textContent,
             recentEvents: partner.recentEvents
           }
@@ -1144,8 +1239,55 @@ function bindUiEvents() {
     $("btn-feed-toggle").classList.remove("active");
     emuCanvas.focus();
   });
-  $("btn-movelist").addEventListener("click", () => movelistDrawer.classList.toggle("hidden"));
-  $("btn-close-movelist").addEventListener("click", () => movelistDrawer.classList.add("hidden"));
+  const toggleMovesRail = () => {
+    if (!leftMovesRail) return;
+    const isNarrow = window.innerWidth <= 1280;
+    if (isNarrow) {
+      leftMovesRail.classList.remove("hidden");
+      leftMovesRail.classList.toggle("force-open");
+      $("btn-movelist").classList.toggle("active", leftMovesRail.classList.contains("force-open"));
+    } else {
+      leftMovesRail.classList.remove("force-open");
+      leftMovesRail.classList.toggle("hidden");
+      $("btn-movelist").classList.toggle("active", !leftMovesRail.classList.contains("hidden"));
+    }
+    if (nostalgist) emuCanvas.focus();
+  };
+  $("btn-movelist").addEventListener("click", toggleMovesRail);
+  $("btn-close-movelist").addEventListener("click", () => {
+    if (!leftMovesRail) return;
+    leftMovesRail.classList.remove("force-open");
+    leftMovesRail.classList.add("hidden");
+    $("btn-movelist").classList.remove("active");
+    if (nostalgist) emuCanvas.focus();
+  });
+
+  tabMovesP1?.addEventListener("click", () => {
+    activeMovesSide = "p1";
+    renderMoveList();
+    tabMovesP1.blur();
+    if (nostalgist) emuCanvas.focus();
+  });
+  tabMovesP2?.addEventListener("click", () => {
+    activeMovesSide = "p2";
+    renderMoveList();
+    tabMovesP2.blur();
+    if (nostalgist) emuCanvas.focus();
+  });
+  selRailFighter?.addEventListener("change", (e) => {
+    const fid = e.target.value;
+    if (fid) {
+      if (activeMovesSide === "p1") {
+        p1FighterId = fid;
+        partner.setFighters({ p1: fid, source: "manual" });
+      } else {
+        p2FighterId = fid;
+        partner.setFighters({ p2: fid, source: "manual" });
+      }
+    }
+    e.target.blur();
+    if (nostalgist) emuCanvas.focus();
+  });
 
   $("btn-lang").addEventListener("click", () => {
     prefs.lang = prefs.lang === "en" ? "ru" : "en";
@@ -1259,10 +1401,10 @@ function bindUiEvents() {
     prefs.p1Fighter = e.target.value;
     localStorage.setItem("arena_p1_fighter", prefs.p1Fighter);
     syncPartnerConfig();
-    const found = FIGHTERS.find((f) => f.name.toLowerCase().includes(prefs.p1Fighter.toLowerCase()));
+    const found = findFighterByQuery(prefs.p1Fighter, currentRomName);
     if (found) {
-      activeFighterId = found.id;
-      renderMoveList();
+      p1FighterId = found.id;
+      partner.setFighters({ p1: found.id, source: "manual" });
     }
   });
 
@@ -1380,7 +1522,7 @@ function bindUiEvents() {
       e.preventDefault();
       $("btn-load-state").click();
     } else if (e.code === "KeyM") {
-      movelistDrawer.classList.toggle("hidden");
+      $("btn-movelist").click();
     }
   }, true);
 

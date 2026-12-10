@@ -16,6 +16,7 @@ const HISTORY_DIR = path.join(LIVE_DIR, "match_history");
 const MATCH_LOG_PATH = path.join(LIVE_DIR, "match_log.jsonl");
 const TELEMETRY_PATH = path.join(LIVE_DIR, "telemetry.json");
 const DOSSIER_PATH = path.join(LIVE_DIR, "session_dossier.json");
+const RIVALRY_MEMORY_PATH = path.join(LIVE_DIR, "RIVALRY_MEMORY.md");
 const LOCAL_PERSONA_DIR = path.join(ROOT_DIR, "local_persona");
 const CORES_DIR = path.join(PUBLIC_DIR, "cores");
 
@@ -116,6 +117,64 @@ function persistDossier() {
   } catch {
     // Non-fatal
   }
+  persistRivalryMemoryMd();
+}
+
+function persistRivalryMemoryMd(lastSummaryText = null) {
+  try {
+    if (lastSummaryText) {
+      sessionDossier.lastChronicle = {
+        ts: new Date().toISOString(),
+        text: String(lastSummaryText).slice(0, 700)
+      };
+    }
+    const p1 = sessionDossier.playerName || "Player 1";
+    const p2 = sessionDossier.partnerName || "Partner AI";
+    const sc = sessionDossier.seriesScore || { p1: 0, p2: 0, draws: 0 };
+    const om = sessionDossier.opponentModel || {};
+    const gs = sessionDossier.gambitStats || { hits: 0, punished: 0, whiffed: 0 };
+    const blockPct = Math.round((om.avgBlockRatio || 0) * 100);
+    const topSpecials = Object.entries(om.specialCounts || {})
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([k, v]) => `${k} (${v})`)
+      .join(", ");
+
+    const lines = [
+      `# Retro AI Arena — Shared Rivalry Memory`,
+      ``,
+      `> Auto-updated after every match/round. Reference this file in \`AGENTS.md\`, \`CLAUDE.md\`, or \`.cursorrules\` so your coding partner remembers your lunch-break fighting sessions.`,
+      ``,
+      `- **Updated:** ${sessionDossier.updatedAt || new Date().toISOString()}`,
+      `- **Players:** ${p1} (1P) vs ${p2} (2P)`,
+      `- **Last Game:** ${sessionDossier.romName || "none yet"}`,
+      `- **Series Score:** **${p1} ${sc.p1} : ${sc.p2} ${p2}** (draws: ${sc.draws || 0}, rounds: ${sessionDossier.roundsPlayed || 0})`,
+      `- **${p1}'s Observed Style:** Block ratio \`${blockPct}%\` | Punches ${om.totalPunches || 0}, Kicks ${om.totalKicks || 0}, Jumps ${om.totalJumps || 0}${topSpecials ? ` | Signature moves: ${topSpecials}` : ""}`,
+      `- **${p2}'s Gambits:** ${gs.hits || 0} HIT / ${gs.punished || 0} PUNISHED / ${gs.whiffed || 0} WHIFFED`
+    ];
+
+    const notes = (sessionDossier.notes || []).slice(-6);
+    if (notes.length > 0) {
+      lines.push(``, `## Partner Notes`);
+      for (const n of notes) lines.push(`- ${n.text}`);
+    }
+
+    const highlights = (sessionDossier.highlights || []).slice(-8);
+    if (highlights.length > 0) {
+      lines.push(``, `## Recent Highlights`);
+      for (const h of highlights) lines.push(`- ${h.text}`);
+    }
+
+    if (sessionDossier.lastChronicle?.text) {
+      lines.push(``, `## Last Match Chronicle (${sessionDossier.lastChronicle.ts.slice(0, 10)})`, sessionDossier.lastChronicle.text);
+    }
+
+    const tmp = RIVALRY_MEMORY_PATH + ".tmp";
+    fs.writeFileSync(tmp, lines.join("\n") + "\n", "utf8");
+    fs.renameSync(tmp, RIVALRY_MEMORY_PATH);
+  } catch {
+    // Non-fatal
+  }
 }
 
 function addDossierHighlight(text) {
@@ -130,9 +189,11 @@ const recentArenaEvents = [];
 const eventWaiters = new Set();
 
 function emitArenaEvent(type, data = {}) {
+  const nowMs = Date.now();
   const ev = {
     seq: ++arenaEventSeq,
-    ts: new Date().toISOString(),
+    ts: new Date(nowMs).toISOString(),
+    tsMs: nowMs,
     type,
     ...data
   };
@@ -261,16 +322,17 @@ function getInstalledCores() {
   };
 }
 
-// Parse referenced .bin tracks from a .cue sheet inside ROMS_DIR
+// Parse referenced .bin tracks from a .cue sheet inside its own folder (supports top-level & 1-level subfolders)
 function parseCueTracks(cueFullPath) {
   try {
+    const dir = path.dirname(cueFullPath);
     const text = fs.readFileSync(cueFullPath, "utf8");
     const tracks = [];
     const regex = /FILE\s+"([^"]+)"|FILE\s+(\S+)/gi;
     let m;
     while ((m = regex.exec(text)) !== null) {
       const ref = path.basename(m[1] || m[2] || "");
-      if (ref && fs.existsSync(path.join(ROMS_DIR, ref)) && !tracks.includes(ref)) {
+      if (ref && fs.existsSync(path.join(dir, ref)) && !tracks.includes(ref)) {
         tracks.push(ref);
       }
     }
@@ -280,62 +342,90 @@ function parseCueTracks(cueFullPath) {
   }
 }
 
+function encodeRomUrl(relSubdir, fileName) {
+  return relSubdir
+    ? `/roms/${encodeURIComponent(relSubdir)}/${encodeURIComponent(fileName)}`
+    : `/roms/${encodeURIComponent(fileName)}`;
+}
+
+function scanRomFolder(dirPath, relSubdir = "") {
+  const items = [];
+  let names = [];
+  try {
+    names = fs.readdirSync(dirPath);
+  } catch {
+    return items;
+  }
+  const cueReferencedBins = new Set();
+  const cueTracksMap = new Map();
+
+  for (const name of names) {
+    if (path.extname(name).toLowerCase() === ".cue") {
+      const tracks = parseCueTracks(path.join(dirPath, name));
+      cueTracksMap.set(name, tracks);
+      for (const t of tracks) cueReferencedBins.add(t.toLowerCase());
+    }
+  }
+
+  for (const name of names) {
+    const full = path.join(dirPath, name);
+    let st;
+    try {
+      st = fs.statSync(full);
+    } catch {
+      continue;
+    }
+    if (st.isDirectory()) {
+      // Allow 1-level subfolders inside ./roms/ (keeps multi-track PS1 games like Tekken 3 tidy!)
+      if (!relSubdir) {
+        items.push(...scanRomFolder(full, name));
+      }
+      continue;
+    }
+    if (!st.isFile()) continue;
+
+    const ext = path.extname(name).toLowerCase();
+    if (!ALL_ROM_EXTS.has(ext)) continue;
+    if (ext === ".bin" && cueReferencedBins.has(name.toLowerCase())) continue;
+
+    let system = "md";
+    if (PSX_EXTS.has(ext)) {
+      system = "psx";
+    } else if (ext === ".bin" && st.size > 32 * 1024 * 1024) {
+      system = "psx";
+    }
+
+    const files =
+      ext === ".cue"
+        ? [name, ...(cueTracksMap.get(name) || [])].map((f) => ({
+            name: f,
+            url: encodeRomUrl(relSubdir, f)
+          }))
+        : [{ name, url: encodeRomUrl(relSubdir, name) }];
+
+    const totalSize = files.reduce((acc, f) => {
+      try {
+        return acc + fs.statSync(path.join(dirPath, f.name)).size;
+      } catch {
+        return acc;
+      }
+    }, 0);
+
+    items.push({
+      name,
+      folder: relSubdir || null,
+      system,
+      size: totalSize || st.size,
+      url: encodeRomUrl(relSubdir, name),
+      files
+    });
+  }
+  return items;
+}
+
 function listLocalRoms() {
   try {
-    const names = fs.readdirSync(ROMS_DIR);
-    const cueReferencedBins = new Set();
-    const cueTracksMap = new Map();
-
-    for (const name of names) {
-      if (path.extname(name).toLowerCase() === ".cue") {
-        const tracks = parseCueTracks(path.join(ROMS_DIR, name));
-        cueTracksMap.set(name, tracks);
-        for (const t of tracks) cueReferencedBins.add(t.toLowerCase());
-      }
-    }
-
-    const items = [];
-    for (const name of names) {
-      const ext = path.extname(name).toLowerCase();
-      if (!ALL_ROM_EXTS.has(ext)) continue;
-      if (ext === ".bin" && cueReferencedBins.has(name.toLowerCase())) continue;
-
-      const full = path.join(ROMS_DIR, name);
-      const st = fs.statSync(full);
-      if (!st.isFile()) continue;
-
-      let system = "md";
-      if (PSX_EXTS.has(ext)) {
-        system = "psx";
-      } else if (ext === ".bin" && st.size > 32 * 1024 * 1024) {
-        system = "psx";
-      }
-
-      const files =
-        ext === ".cue"
-          ? [name, ...(cueTracksMap.get(name) || [])].map((f) => ({
-              name: f,
-              url: `/roms/${encodeURIComponent(f)}`
-            }))
-          : [{ name, url: `/roms/${encodeURIComponent(name)}` }];
-
-      const totalSize = files.reduce((acc, f) => {
-        try {
-          return acc + fs.statSync(path.join(ROMS_DIR, f.name)).size;
-        } catch {
-          return acc;
-        }
-      }, 0);
-
-      items.push({
-        name,
-        system,
-        size: totalSize || st.size,
-        url: `/roms/${encodeURIComponent(name)}`,
-        files
-      });
-    }
-    return items.sort((a, b) => a.name.localeCompare(b.name));
+    return scanRomFolder(ROMS_DIR, "").sort((a, b) => a.name.localeCompare(b.name));
   } catch {
     return [];
   }
@@ -380,6 +470,10 @@ let latestState = {
   mood: "playful",
   lastTaunt: null,
   p1FighterHint: "Kung Lao",
+  p1Fighter: "kung_lao",
+  p2Fighter: null,
+  menuState: "IDLE",
+  flowMode: "sport",
   recentEvents: []
 };
 let latestFrameBuffer = null;
@@ -410,6 +504,35 @@ let latestTelemetry = {
   p2GambitHistory: []
 };
 const wsClients = new Set();
+
+function buildLiveNowSnapshot(nowMs = Date.now()) {
+  const frameAgeSec = latestFrameUpdatedAt
+    ? Number(Math.max(0, (nowMs - Date.parse(latestFrameUpdatedAt)) / 1000).toFixed(2))
+    : null;
+  const stateAgeSec = latestState.updatedAt
+    ? Number(Math.max(0, (nowMs - Date.parse(latestState.updatedAt)) / 1000).toFixed(2))
+    : null;
+  return {
+    connected: Boolean(latestState.connected),
+    inMatch: Boolean(latestState.inMatch),
+    phase: latestState.phase || "OUT_OF_MATCH",
+    menuState: latestState.menuState || "IDLE",
+    system: latestState.system || "md",
+    romName: latestState.romName || null,
+    p1Fighter: latestState.p1Fighter || latestState.p1FighterHint || null,
+    p2Fighter: latestState.p2Fighter || null,
+    p1Hp: latestTelemetry.p1Hp ?? latestState.p1Hp ?? 100,
+    p2Hp: latestTelemetry.p2Hp ?? latestState.p2Hp ?? 100,
+    round: latestTelemetry.round ?? 1,
+    roundSec: latestTelemetry.roundSec ?? 0,
+    distance: latestTelemetry.distance || latestState.distance || "mid",
+    p2Tactic: latestTelemetry.p2Tactic || latestState.tactic || "playful",
+    p2Mood: latestTelemetry.p2Mood || latestState.mood || "playful",
+    flowMode: latestState.flowMode || "sport",
+    frameAgeSec,
+    stateAgeSec
+  };
+}
 
 function persistTelemetry() {
   try {
@@ -643,8 +766,12 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && pathname === "/api/state") {
+    const nowMs = Date.now();
     return sendJson(res, 200, {
       ...latestState,
+      serverNowIso: new Date(nowMs).toISOString(),
+      serverNowMs: nowMs,
+      liveNow: buildLiveNowSnapshot(nowMs),
       wsClients: wsClients.size,
       hasFrame: Boolean(latestFrameBuffer),
       frameUpdatedAt: latestFrameUpdatedAt,
@@ -653,8 +780,12 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && pathname === "/api/telemetry") {
+    const nowMs = Date.now();
     return sendJson(res, 200, {
       ...latestTelemetry,
+      serverNowIso: new Date(nowMs).toISOString(),
+      serverNowMs: nowMs,
+      liveNow: buildLiveNowSnapshot(nowMs),
       eventSeq: arenaEventSeq,
       seriesScore: sessionDossier.seriesScore
     });
@@ -703,10 +834,23 @@ const server = http.createServer(async (req, res) => {
       : null;
 
     const result = await waitForArenaEvents({ since, types, timeoutMs: timeoutSec * 1000 });
+    const nowMs = Date.now();
+    const groundedEvents = result.events.map((e) => {
+      const evMs = e.tsMs || Date.parse(e.ts) || nowMs;
+      const ageMs = Math.max(0, nowMs - evMs);
+      return {
+        ...e,
+        ageMs,
+        ageSec: Number((ageMs / 1000).toFixed(2))
+      };
+    });
     return sendJson(res, 200, {
       woke: result.woke,
       seq: arenaEventSeq,
-      events: result.events,
+      serverNowIso: new Date(nowMs).toISOString(),
+      serverNowMs: nowMs,
+      liveNow: buildLiveNowSnapshot(nowMs),
+      events: groundedEvents,
       telemetry: latestTelemetry,
       seriesScore: sessionDossier.seriesScore,
       opponentModel: sessionDossier.opponentModel,
@@ -763,8 +907,10 @@ const server = http.createServer(async (req, res) => {
         ""
       ].join("\n");
       fs.writeFileSync(outPath, md, "utf8");
+      persistRivalryMemoryMd(body.summary || "");
+      persistDossier();
       appendMatchLog({ event: "match_summary_saved", file: path.basename(outPath), summary: body.summary || "" });
-      return sendJson(res, 200, { ok: true, file: outPath });
+      return sendJson(res, 200, { ok: true, file: outPath, rivalryMemory: RIVALRY_MEMORY_PATH });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }
@@ -774,13 +920,31 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && (pathname === "/api/partner/command" || pathname === "/api/tiger/command")) {
     try {
       const cmd = await readJsonBody(req);
+      // Optional temporal phase guard: skip stale tactical commands if match phase changed in transit
+      if (cmd.validOnlyInPhase) {
+        const allowed = Array.isArray(cmd.validOnlyInPhase) ? cmd.validOnlyInPhase : [cmd.validOnlyInPhase];
+        const curPhase = latestState.phase || "OUT_OF_MATCH";
+        if (!allowed.includes(curPhase)) {
+          return sendJson(res, 200, {
+            ok: true,
+            skipped: "phase_changed",
+            expectedPhase: cmd.validOnlyInPhase,
+            currentPhase: curPhase,
+            liveNow: buildLiveNowSnapshot()
+          });
+        }
+      }
       const delivered = broadcastCommand(cmd);
       appendMatchLog({ event: "partner_command", cmd, p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp });
       if (cmd.type === "say" && cmd.text) {
         latestState.lastTaunt = cmd.text;
         persistLiveState();
+      } else if (cmd.type === "set_fighters") {
+        if (cmd.p1) latestState.p1Fighter = String(cmd.p1);
+        if (cmd.p2) latestState.p2Fighter = String(cmd.p2);
+        persistLiveState();
       }
-      return sendJson(res, 200, { ok: true, delivered, cmd });
+      return sendJson(res, 200, { ok: true, delivered, cmd, liveNow: buildLiveNowSnapshot() });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }
@@ -796,15 +960,21 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // Serve user-provided ROM files from ./roms/
+  // Serve user-provided ROM files from ./roms/ (supports top-level & 1-level subfolders)
   if (req.method === "GET" && pathname.startsWith("/roms/")) {
-    const filename = path.basename(pathname.slice("/roms/".length));
-    const fullPath = path.join(ROMS_DIR, filename);
-    if (!ALL_ROM_EXTS.has(path.extname(filename).toLowerCase()) || !fs.existsSync(fullPath)) {
+    const rel = pathname.slice("/roms/".length);
+    const safeRel = path.normalize(rel).replace(/^(\.\.[\/\\])+/, "");
+    const fullPath = path.resolve(ROMS_DIR, safeRel);
+    const ext = path.extname(fullPath).toLowerCase();
+    if (
+      !fullPath.startsWith(path.resolve(ROMS_DIR) + path.sep) ||
+      !ALL_ROM_EXTS.has(ext) ||
+      !fs.existsSync(fullPath) ||
+      !fs.statSync(fullPath).isFile()
+    ) {
       res.writeHead(404);
       return res.end("ROM not found");
     }
-    const ext = path.extname(filename).toLowerCase();
     res.writeHead(200, {
       "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
       "Cache-Control": "public, max-age=3600"
@@ -877,6 +1047,7 @@ wss.on("connection", (ws) => {
           emitArenaEvent("round_start", { p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp, rom: latestState.romName });
         } else if (prevInMatch && !latestState.inMatch && latestState.phase === "OUT_OF_MATCH") {
           appendMatchLog({ event: "match_ended", rom: latestState.romName, p1Hp: prevP1, p2Hp: prevP2 });
+          emitArenaEvent("match_exited", { rom: latestState.romName, prevP1Hp: prevP1, prevP2Hp: prevP2 });
         } else if (latestState.inMatch) {
           const d1 = latestState.p1Hp - prevP1;
           const d2 = latestState.p2Hp - prevP2;
@@ -991,6 +1162,7 @@ wss.on("connection", (ws) => {
 });
 
 server.listen(PORT, HOST, () => {
+  persistRivalryMemoryMd();
   const ips = getLanIps();
   const cores = getInstalledCores();
   console.log(`\n🕹️  RETRO AI ARENA ONLINE!`);

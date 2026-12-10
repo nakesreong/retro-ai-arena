@@ -44,6 +44,7 @@ export class ArenaVision {
     this.p2Samples = [];
     this.inMatchFrames = 0;
     this.fullRefillFrames = 0;
+    this.staleZeroFrames = 0;
     this.phase = "OUT_OF_MATCH"; // OUT_OF_MATCH | IN_ROUND | ROUND_TRANSITION
     this.lastBarsSeenAt = 0;
     this.barsLostAt = 0;
@@ -68,16 +69,17 @@ export class ArenaVision {
   }
 
   // Matches classic arcade fighting health bars:
-  // Green (MK3/UMK3), Royal Blue (MK Trilogy / UMKT), Yellow (SF2/KOF) vs depleted Red
+  // Green (MK3/UMK3/Tekken 3), Royal Blue (MK Trilogy / UMKT), Yellow (Tekken/SF2/KOF) vs depleted Red
   _isHealthFill(r, g, b) {
-    const brightGreen = g >= 105 && g > r * 1.1 && g > b * 1.25;
-    const brightBlue = b >= 115 && b > r * 1.35 && b >= g * 1.05;
-    const brightYellow = r >= 175 && g >= 165 && b < 85;
+    const brightGreen = g >= 108 && g >= r * 0.92 && g > b * 1.3;
+    // Tightened royal-blue match so Waterfront/Portal blue arena backgrounds never freeze HP bars
+    const brightBlue = b >= 135 && b > r * 1.6 && b > g * 1.35;
+    const brightYellow = r >= 170 && g >= 155 && b < 85;
     return brightGreen || brightBlue || brightYellow;
   }
 
   _isDamageEmpty(r, g, b) {
-    return r >= 110 && r > g * 1.65 && r > b * 1.65;
+    return r >= 95 && r > g * 1.65 && r > b * 1.65;
   }
 
   _scanHealthBar(data, w, xStart, xEnd, yStart, yEnd) {
@@ -207,11 +209,15 @@ export class ArenaVision {
       const medP1 = median3(this.p1Samples);
       const medP2 = median3(this.p2Samples);
 
-      // Detect clean in-place new round refill (both bars back to >= 92% after significant damage)
-      const hadSignificantDamage = this.minP1InRound <= 55 || this.minP2InRound <= 55;
-      if (hadSignificantDamage && medP1 >= 92 && medP2 >= 92) {
+      // Detect clean in-place new round refill (both bars back to >= 92% after damage)
+      const hadSignificantDamage = this.minP1InRound <= 80 || this.minP2InRound <= 80;
+      const staleZeroJump =
+        (this.p1HpSmooth < 15 && medP1 >= 92) || (this.p2HpSmooth < 15 && medP2 >= 92);
+
+      if ((hadSignificantDamage && medP1 >= 92 && medP2 >= 92) || staleZeroJump) {
         this.fullRefillFrames++;
-        if (this.fullRefillFrames >= 3) {
+        if (staleZeroJump) this.staleZeroFrames++;
+        if (this.fullRefillFrames >= 3 || this.staleZeroFrames >= 3) {
           const durMs = this.roundStartedAt ? now - this.roundStartedAt : 0;
           if (!this.koReportedForRound && durMs >= 4000) {
             roundEnded = true;
@@ -227,9 +233,11 @@ export class ArenaVision {
           this.minP2InRound = medP2;
           this.koReportedForRound = false;
           this.fullRefillFrames = 0;
+          this.staleZeroFrames = 0;
         }
       } else {
         this.fullRefillFrames = 0;
+        this.staleZeroFrames = 0;
         const prevP1 = this.p1HpSmooth;
         const prevP2 = this.p2HpSmooth;
 

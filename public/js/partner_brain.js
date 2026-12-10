@@ -3,6 +3,13 @@
 // Contour 2: Cortex (Adaptive Strategy + Live Agent Bridge + Optional Official Gemini 3.8 / Local Ollama)
 
 import { CONSOLES } from "./consoles.js";
+import {
+  findFighterByQuery,
+  findMoveByIdOrKey,
+  getRosterForRom,
+  formatMoveForPlayer,
+  isTekkenRom
+} from "./movelists.js";
 
 const DIFFICULTY_PROFILES = {
   kitten: {
@@ -483,6 +490,7 @@ export class PartnerBrain {
     onMoodChange,
     onGambitUpdate,
     onArenaEvent,
+    onFightersChange,
     getP1KeyLabels
   }) {
     this.onPressP2 = onPressP2;
@@ -493,10 +501,12 @@ export class PartnerBrain {
     this.onMoodChange = onMoodChange;
     this.onGambitUpdate = onGambitUpdate;
     this.onArenaEvent = onArenaEvent;
+    this.onFightersChange = onFightersChange;
     this.getP1KeyLabels = getP1KeyLabels;
 
     this.enabled = true;
     this.system = "md";
+    this.romName = "";
     this.lang = "en";
     this.playerName = "Player 1";
     this.partnerName = "Partner AI";
@@ -506,6 +516,9 @@ export class PartnerBrain {
     this.selectedTactic = "adaptive";
     this.activeTactic = "playful";
     this.p1Fighter = "Kung Lao";
+    this.p1FighterId = "kung_lao";
+    this.p2Fighter = null;
+    this.p2FighterId = null;
 
     // Sporting Flow & Auto-2P Copilot
     this.flowMode = "sport"; // sport | predator | mentor | fixed
@@ -525,6 +538,7 @@ export class PartnerBrain {
     this._followTimer = null;
     this._joinTimer = null;
     this._continueTimer = null;
+    this._continueTimer2 = null;
     this._agentOverridePickAt = 0;
 
     this.cortexProvider = "agent"; // agent (Antigravity live, zero canned quips) | local | gemini | openai_compat
@@ -603,10 +617,45 @@ export class PartnerBrain {
       clearTimeout(this._continueTimer);
       this._continueTimer = null;
     }
+    if (this._continueTimer2) {
+      clearTimeout(this._continueTimer2);
+      this._continueTimer2 = null;
+    }
+  }
+
+  setFighters({ p1 = null, p2 = null, source = "agent" } = {}) {
+    let f1 = null;
+    let f2 = null;
+    if (p1) {
+      f1 = findFighterByQuery(p1, this.romName);
+      if (f1) {
+        this.p1FighterId = f1.id;
+        this.p1Fighter = f1.name;
+      } else {
+        this.p1Fighter = String(p1);
+      }
+    }
+    if (p2) {
+      f2 = findFighterByQuery(p2, this.romName);
+      if (f2) {
+        this.p2FighterId = f2.id;
+        this.p2Fighter = f2.name;
+      } else {
+        this.p2Fighter = String(p2);
+      }
+    }
+    this.onFightersChange?.({
+      p1Id: this.p1FighterId,
+      p1Name: this.p1Fighter,
+      p2Id: this.p2FighterId,
+      p2Name: this.p2Fighter,
+      source
+    });
   }
 
   onRomLoaded(system, romName) {
     this._clearMenuTimers();
+    this.romName = romName || "";
     this._bootAt = performance.now();
     this._menuState = "WAIT_P1_BROWSE";
     this._p1MenuDirs = 0;
@@ -615,6 +664,20 @@ export class PartnerBrain {
     this._p2AutoJoinedAt = 0;
     this.p1WinStreak = 0;
     this.p2WinStreak = 0;
+    const roster = getRosterForRom(this.romName);
+    if (roster.length > 0 && !roster.some((f) => f.id === this.p1FighterId)) {
+      this.p1FighterId = roster[0].id;
+      this.p1Fighter = roster[0].name;
+    }
+    this.p2FighterId = null;
+    this.p2Fighter = null;
+    this.onFightersChange?.({
+      p1Id: this.p1FighterId,
+      p1Name: this.p1Fighter,
+      p2Id: null,
+      p2Name: null,
+      source: "rom_loaded"
+    });
     this.onArenaEvent?.("rom_loaded", { system, romName });
   }
 
@@ -704,7 +767,7 @@ export class PartnerBrain {
       this._menuState = "PICKED";
       this._p2AutoJoinedAt = performance.now();
       this.onArenaEvent?.("auto_p2_picked", { mode: "follow_p1" });
-    }, 1350);
+    }, 4200);
   }
 
   setEnabled(flag) {
@@ -1033,28 +1096,63 @@ export class PartnerBrain {
     await this.runSequence([{ hold: ["START"], ms: 160 }]);
   }
 
-  async performSpecial(moveId, facesLeft = true) {
-    const spec = SPECIAL_MOVES[moveId];
-    if (!spec) return false;
+  async _runRelativeSteps(steps, facesLeft = true) {
+    if (!Array.isArray(steps) || !steps.length) return false;
     const { fwd, back } = this._dirs(facesLeft);
-    const resolvedSteps = spec.steps.map((s) => ({
+    const resolvedSteps = steps.map((s) => ({
       ...s,
       hold: (s.hold || []).map((t) => (t === "FWD" ? fwd : t === "BACK" ? back : t))
     }));
-    this.lastMove = `special:${moveId}`;
     await this.runSequence(resolvedSteps);
     return true;
+  }
+
+  _resolveSpecialSpec(moveId) {
+    if (!moveId) return null;
+    if (SPECIAL_MOVES[moveId]) {
+      const s = SPECIAL_MOVES[moveId];
+      return { id: moveId, en: s.en, ru: s.ru, input: s.input, steps: s.steps };
+    }
+    const found = findMoveByIdOrKey(moveId, this.p2FighterId || this.p1FighterId, this.romName);
+    if (found?.move?.steps) {
+      return {
+        id: found.move.key,
+        en: `${found.fighter.name} ${found.move.nameEn}`,
+        ru: `${found.move.nameRu} (${found.fighter.ru})`,
+        input: found.move.input,
+        steps: found.move.steps
+      };
+    }
+    return null;
+  }
+
+  // Honest 2P fighter move lookup: draws Player 2's autonomous combat specials directly from p2Fighter's movelist!
+  _pickHonestP2SpecialKey() {
+    if (!this.p2FighterId) return null;
+    const fighter = findFighterByQuery(this.p2FighterId, this.romName);
+    if (!fighter) return null;
+    const runnable = (fighter.specials || []).filter((m) => Array.isArray(m.steps) && m.steps.length > 0);
+    if (!runnable.length) return null;
+    return pick(runnable).key;
+  }
+
+  async performSpecial(moveId, facesLeft = true) {
+    const spec = this._resolveSpecialSpec(moveId);
+    if (!spec || !spec.steps) return false;
+    this.lastMove = `special:${spec.id}`;
+    return this._runRelativeSteps(spec.steps, facesLeft);
   }
 
   // Show-and-Teach ("Sensei Mode"): steps back cleanly, announces the exact move in Player 1's own keybinds,
   // demonstrates it live on screen, and gives a brief sporting window for Player 1 to try repeating it!
   async showAndTeachMove({ id, say = "", repeat = 1, pauseAfterMs = 2400 } = {}) {
-    const spec = SPECIAL_MOVES[id];
+    const spec = this._resolveSpecialSpec(id);
     if (!spec) return false;
     const facesLeft = this.lastVision?.p2FacesLeft ?? true;
     const p1Labels = this.getP1KeyLabels?.() || null;
+    const gameMode = isTekkenRom(this.romName) ? "tekken" : "mk";
     const moveName = this.lang === "ru" ? spec.ru : spec.en;
-    const formattedKeys = formatMoveInputForP1(spec.input, p1Labels);
+    const formattedKeys = formatMoveForPlayer(spec.input, p1Labels, { isP1: true, gameMode });
 
     const announcement = say
       ? `${say} [${formattedKeys}]`
@@ -1073,13 +1171,13 @@ export class PartnerBrain {
 
     const reps = Math.min(2, Math.max(1, Number(repeat) || 1));
     for (let i = 0; i < reps; i++) {
-      await this.performSpecial(id, this.lastVision?.p2FacesLeft ?? facesLeft);
+      await this.performSpecial(spec.id, this.lastVision?.p2FacesLeft ?? facesLeft);
       if (i + 1 < reps) await new Promise((r) => setTimeout(r, 420));
     }
 
     this.teachingPauseUntil = performance.now() + Math.max(800, Number(pauseAfterMs) || 2400);
-    this._pushEvent(`show_move(${id})`);
-    this.onArenaEvent?.("show_move_done", { id, moveName, keys: formattedKeys });
+    this._pushEvent(`show_move(${spec.id})`);
+    this.onArenaEvent?.("show_move_done", { id: spec.id, moveName, keys: formattedKeys });
     return true;
   }
 
@@ -1139,12 +1237,14 @@ export class PartnerBrain {
         this.activeGambit = null;
         this.releaseAll();
 
-        // Post-match Auto-Continue & Follow-Pick: wait 3.1s for victory/Continue screen,
-        // press 2P Start once ONLY if still OUT_OF_MATCH (never pauses active gameplay!),
-        // then wait for Player 1 to pick her next fighter and follow-pick right behind her!
+        // Post-match Auto-Continue & Follow-Pick: safe double-pulse at 3.2s + 5.8s
+        // (covers both quick victories and longer Fatality/victory poses before PRESS START TO KONTINUE).
+        // Pulse #2 skips cleanly if P1 already started browsing Character Select or a match started!
         if (this.enabled && this.autoJoinP2) {
           this._clearMenuTimers();
           this._menuState = "POST_MATCH_CONTINUE";
+          this._p1MenuDirs = 0;
+          this._p1MenuConfirms = 0;
           this._continueTimer = setTimeout(async () => {
             this._continueTimer = null;
             if (!this.enabled || !this.autoJoinP2) return;
@@ -1152,10 +1252,18 @@ export class PartnerBrain {
             await this.pressStartP2();
             this._p2AutoJoinedAt = performance.now();
             this._menuState = "WAIT_P1_PICK";
-            this._p1MenuDirs = 0;
-            this._p1MenuConfirms = 0;
-            this.onArenaEvent?.("auto_p2_continue", { phase: "OUT_OF_MATCH" });
-          }, 3100);
+            this.onArenaEvent?.("auto_p2_continue", { pulse: 1, phase: "OUT_OF_MATCH" });
+          }, 3200);
+          this._continueTimer2 = setTimeout(async () => {
+            this._continueTimer2 = null;
+            if (!this.enabled || !this.autoJoinP2) return;
+            if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
+            if (this._p1MenuDirs > 0 || this._menuState === "FOLLOW_PENDING" || this._menuState === "PICKED") return;
+            await this.pressStartP2();
+            this._p2AutoJoinedAt = performance.now();
+            this._menuState = "WAIT_P1_PICK";
+            this.onArenaEvent?.("auto_p2_continue", { pulse: 2, phase: "OUT_OF_MATCH" });
+          }, 5800);
         }
       }
       return;
@@ -1261,7 +1369,11 @@ export class PartnerBrain {
     if (Math.random() < prof.idleChance) return;
 
     const move = this._chooseReflexMove(vision, prof, this.lastTelemetry);
-    if (move) this.performMacro(move, vision.p2FacesLeft);
+    if (move && move.startsWith("special:")) {
+      this.performSpecial(move.slice("special:".length), vision.p2FacesLeft);
+    } else if (move) {
+      this.performMacro(move, vision.p2FacesLeft);
+    }
   }
 
   _chooseReflexMove(v, prof, tel) {
@@ -1326,7 +1438,11 @@ export class PartnerBrain {
         if (r < 0.68) return "retreat";
         return "sweep";
       }
-      if (r < prof.specialChance * 0.75) return pick(["projectile_bf", "projectile_df", "teleport"]);
+      if (r < prof.specialChance * 0.75) {
+        const honestKey = this._pickHonestP2SpecialKey();
+        if (honestKey) return `special:${honestKey}`;
+        return pick(["projectile_bf", "projectile_df", "teleport"]);
+      }
       if (r < 0.48) return "sweep_rush";
       if (r < 0.72) return "jumpkick_sweep";
       if (r < 0.90) return "run_in_combo";
@@ -1336,9 +1452,13 @@ export class PartnerBrain {
     // Far range: close the gap or zone purposefully
     const r = Math.random();
     if (tactic === "zoner") {
+      const honestKey = this._pickHonestP2SpecialKey();
+      if (honestKey && Math.random() < 0.65) return `special:${honestKey}`;
       return pick(["projectile_bf", "projectile_df", "fake_fireball_block"]);
     }
     if (r < prof.specialChance * 0.65) {
+      const honestKey = this._pickHonestP2SpecialKey();
+      if (honestKey) return `special:${honestKey}`;
       return pick(["projectile_bf", "projectile_df", "teleport"]);
     }
     if (r < 0.72) return this.difficulty === "fierce" || tactic === "aggro" ? "run_in" : "advance";
@@ -1540,6 +1660,10 @@ export class PartnerBrain {
           await this.performSpecial(cmd.id, this.lastVision?.p2FacesLeft ?? true);
           if (cmd.say) this._say(String(cmd.say), true);
         }
+        break;
+      case "set_fighters":
+        this.setFighters({ p1: cmd.p1 || null, p2: cmd.p2 || null, source: "agent" });
+        if (cmd.say) this._say(String(cmd.say), true);
         break;
       case "show_move":
         if (cmd.id) {
