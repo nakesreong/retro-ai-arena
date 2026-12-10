@@ -176,6 +176,20 @@
         <div class="feed-list" id="feed-list">
           <div class="feed-empty" id="feed-empty">Start a match — your AI partner's commentary appears live right here!</div>
         </div>
+        <div class="chat-quick-bar">
+          <button type="button" id="btn-quick-stand" class="chat-chip" title="Ask AI partner to stand still so you can test a move">🗿 Hold still (test)</button>
+          <button type="button" id="btn-quick-go" class="chat-chip chat-chip-go" title="Resume sparring right away">🔥 Fight!</button>
+        </div>
+        <form class="chat-composer" id="arena-chat-form" autocomplete="off">
+          <input
+            id="arena-chat-input"
+            class="chat-input"
+            type="text"
+            maxlength="280"
+            placeholder="Write to partner... (T — chat, Esc — back to game)"
+          />
+          <button type="submit" id="btn-chat-send" class="btn btn-accent chat-send-btn" title="Send (Enter)">➤</button>
+        </form>
       </aside>
     </main>
 

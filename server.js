@@ -18,6 +18,7 @@ const TELEMETRY_PATH = path.join(LIVE_DIR, "telemetry.json");
 const DOSSIER_PATH = path.join(LIVE_DIR, "session_dossier.json");
 const RIVALRY_MEMORY_PATH = path.join(LIVE_DIR, "RIVALRY_MEMORY.md");
 const LOCAL_PERSONA_DIR = path.join(ROOT_DIR, "local_persona");
+const REFLEX_TUNING_PATH = path.join(LOCAL_PERSONA_DIR, "reflex_tuning.json");
 const CORES_DIR = path.join(PUBLIC_DIR, "cores");
 
 fs.mkdirSync(ROMS_DIR, { recursive: true });
@@ -63,7 +64,86 @@ function loadLocalPersona() {
   }
 }
 
-// Session Dossier ("Rivalry Book" — persists series score, opponent habits & gambit outcomes across rounds)
+const DEFAULT_REFLEX_TUNING = {
+  crouchPunishBias: 0.68,
+  jumpKickOverSweepBias: 0.32,
+  antiAirAggression: 1.0,
+  specialFrequency: 1.0,
+  blockRespectFactor: 1.0,
+  cornerEscapeUrgency: 0.35,
+  rushNoBlockBias: 1.0,
+  notes: "",
+  updatedAt: null
+};
+
+function loadReflexTuning() {
+  try {
+    if (fs.existsSync(REFLEX_TUNING_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(REFLEX_TUNING_PATH, "utf8"));
+      if (parsed && typeof parsed === "object") {
+        return { ...DEFAULT_REFLEX_TUNING, ...parsed };
+      }
+    }
+  } catch {
+    // Fallback to defaults
+  }
+  return { ...DEFAULT_REFLEX_TUNING };
+}
+
+let reflexTuning = loadReflexTuning();
+
+function saveReflexTuning(patch = {}) {
+  const clamp = (v, lo, hi, fallback) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Number(Math.min(hi, Math.max(lo, n)).toFixed(3)) : fallback;
+  };
+  reflexTuning = {
+    crouchPunishBias: clamp(patch.crouchPunishBias, 0.1, 0.95, reflexTuning.crouchPunishBias),
+    jumpKickOverSweepBias: clamp(patch.jumpKickOverSweepBias, 0.05, 0.9, reflexTuning.jumpKickOverSweepBias),
+    antiAirAggression: clamp(patch.antiAirAggression, 0.4, 1.8, reflexTuning.antiAirAggression),
+    specialFrequency: clamp(patch.specialFrequency, 0.3, 1.9, reflexTuning.specialFrequency),
+    blockRespectFactor: clamp(patch.blockRespectFactor, 0.4, 1.6, reflexTuning.blockRespectFactor),
+    cornerEscapeUrgency: clamp(patch.cornerEscapeUrgency, 0.1, 0.85, reflexTuning.cornerEscapeUrgency),
+    rushNoBlockBias: clamp(patch.rushNoBlockBias, 0.4, 1.8, reflexTuning.rushNoBlockBias),
+    notes: typeof patch.notes === "string" ? patch.notes.slice(0, 320) : reflexTuning.notes,
+    updatedAt: new Date().toISOString()
+  };
+  try {
+    const tmp = REFLEX_TUNING_PATH + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(reflexTuning, null, 2), "utf8");
+    fs.renameSync(tmp, REFLEX_TUNING_PATH);
+  } catch {
+    // Non-fatal
+  }
+  return reflexTuning;
+}
+
+// Session Dossier ("Rivalry Book" — persists series score, opponent habits, gambits & consolidation load)
+function createEmptyConsolidation() {
+  return {
+    lastConsolidatedAt: new Date().toISOString(),
+    roundsSince: 0,
+    gambitsSince: 0,
+    swingsSince: 0,
+    p1SpecialsSince: 0,
+    gambitBreakdown: {},
+    notifiedForCycle: false
+  };
+}
+
+function getConsolidationStatus() {
+  const c = sessionDossier.consolidation || (sessionDossier.consolidation = createEmptyConsolidation());
+  const loadPct = Math.min(
+    100,
+    Math.round((c.roundsSince || 0) * 9 + (c.gambitsSince || 0) * 4 + (c.swingsSince || 0) * 1.5)
+  );
+  return {
+    ...c,
+    telemetryLoadPct: loadPct,
+    ready: loadPct >= 100
+  };
+}
+
 function createEmptyDossier() {
   return {
     startedAt: new Date().toISOString(),
@@ -89,6 +169,7 @@ function createEmptyDossier() {
       whiffed: 0,
       recent: []
     },
+    consolidation: createEmptyConsolidation(),
     highlights: [],
     notes: []
   };
@@ -98,7 +179,10 @@ function loadSessionDossier() {
   try {
     if (fs.existsSync(DOSSIER_PATH)) {
       const parsed = JSON.parse(fs.readFileSync(DOSSIER_PATH, "utf8"));
-      if (parsed && parsed.seriesScore) return parsed;
+      if (parsed && parsed.seriesScore) {
+        if (!parsed.consolidation) parsed.consolidation = createEmptyConsolidation();
+        return parsed;
+      }
     }
   } catch {
     // Fallback to fresh dossier
@@ -504,6 +588,42 @@ let latestTelemetry = {
   p2GambitHistory: []
 };
 const wsClients = new Set();
+let activeTabId = null;
+let activeTabUpdatedAt = 0;
+
+function isAcceptedTabMessage(msg) {
+  const tabId = msg?.payload?.tabId || msg?.tabId || null;
+  const hidden = Boolean(msg?.payload?.documentHidden);
+  const now = Date.now();
+  if (!tabId) return true;
+  if (hidden && activeTabId && activeTabId !== tabId && now - activeTabUpdatedAt < 15000) {
+    return false;
+  }
+  const hasRealInput = Boolean(msg?.payload?.p1ActiveInSession);
+  if (!activeTabId || activeTabId === tabId || hasRealInput || now - activeTabUpdatedAt > 8000) {
+    activeTabId = tabId;
+    activeTabUpdatedAt = now;
+    return true;
+  }
+  return false;
+}
+
+function maybeEmitConsolidationReady() {
+  const status = getConsolidationStatus();
+  if (status.ready && !sessionDossier.consolidation.notifiedForCycle) {
+    sessionDossier.consolidation.notifiedForCycle = true;
+    persistDossier();
+    emitArenaEvent("consolidation_ready", {
+      telemetryLoadPct: status.telemetryLoadPct,
+      roundsSince: status.roundsSince,
+      gambitsSince: status.gambitsSince,
+      swingsSince: status.swingsSince,
+      gambitBreakdown: status.gambitBreakdown,
+      seriesScore: sessionDossier.seriesScore,
+      opponentModel: sessionDossier.opponentModel
+    });
+  }
+}
 
 function buildLiveNowSnapshot(nowMs = Date.now()) {
   const frameAgeSec = latestFrameUpdatedAt
@@ -529,6 +649,9 @@ function buildLiveNowSnapshot(nowMs = Date.now()) {
     p2Tactic: latestTelemetry.p2Tactic || latestState.tactic || "playful",
     p2Mood: latestTelemetry.p2Mood || latestState.mood || "playful",
     flowMode: latestState.flowMode || "sport",
+    holdStillActive: Boolean(latestState.holdStillActive),
+    p1ActiveInSession: Boolean(latestState.p1ActiveInSession),
+    telemetryLoadPct: getConsolidationStatus().telemetryLoadPct,
     frameAgeSec,
     stateAgeSec
   };
@@ -792,7 +915,56 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && pathname === "/api/dossier") {
-    return sendJson(res, 200, sessionDossier);
+    return sendJson(res, 200, {
+      ...sessionDossier,
+      consolidation: getConsolidationStatus(),
+      reflexTuning
+    });
+  }
+
+  if (req.method === "GET" && pathname === "/api/reflex/tuning") {
+    return sendJson(res, 200, { ok: true, tuning: reflexTuning });
+  }
+
+  if (req.method === "POST" && pathname === "/api/reflex/tuning") {
+    try {
+      const body = await readJsonBody(req);
+      const updated = saveReflexTuning(body.tuning || body);
+      const delivered = broadcastCommand({ type: "tune_reflex", tuning: updated });
+      appendMatchLog({ event: "reflex_tuned", tuning: updated });
+      return sendJson(res, 200, { ok: true, delivered, tuning: updated });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (req.method === "POST" && pathname === "/api/consolidation/done") {
+    sessionDossier.consolidation = createEmptyConsolidation();
+    persistDossier();
+    appendMatchLog({ event: "consolidation_done" });
+    return sendJson(res, 200, { ok: true, consolidation: getConsolidationStatus() });
+  }
+
+  // Live Player 1 -> AI Partner Arena Chat endpoint (wakes System 2 immediately!)
+  if (req.method === "POST" && pathname === "/api/chat") {
+    try {
+      const body = await readJsonBody(req);
+      const text = String(body.text || "").trim().slice(0, 320);
+      if (!text) return sendJson(res, 400, { ok: false, error: "Empty chat message" });
+      const sender = String(body.sender || latestState.playerName || "Player 1").slice(0, 32);
+      const ev = emitArenaEvent("player_chat", {
+        sender,
+        text,
+        p1Hp: latestTelemetry.p1Hp,
+        p2Hp: latestTelemetry.p2Hp,
+        phase: latestState.phase
+      });
+      appendMatchLog({ event: "player_chat", sender, text, phase: latestState.phase });
+      broadcastMessage({ kind: "player_chat", sender, text, ts: ev.ts, sourceTabId: body.tabId || null });
+      return sendJson(res, 200, { ok: true, event: ev, liveNow: buildLiveNowSnapshot() });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
   }
 
   if (req.method === "POST" && pathname === "/api/dossier/reset") {
@@ -854,7 +1026,9 @@ const server = http.createServer(async (req, res) => {
       telemetry: latestTelemetry,
       seriesScore: sessionDossier.seriesScore,
       opponentModel: sessionDossier.opponentModel,
-      gambitStats: sessionDossier.gambitStats
+      gambitStats: sessionDossier.gambitStats,
+      consolidation: getConsolidationStatus(),
+      reflexTuning
     });
   }
 
@@ -907,10 +1081,13 @@ const server = http.createServer(async (req, res) => {
         ""
       ].join("\n");
       fs.writeFileSync(outPath, md, "utf8");
+      if (body.consolidate) {
+        sessionDossier.consolidation = createEmptyConsolidation();
+      }
       persistRivalryMemoryMd(body.summary || "");
       persistDossier();
-      appendMatchLog({ event: "match_summary_saved", file: path.basename(outPath), summary: body.summary || "" });
-      return sendJson(res, 200, { ok: true, file: outPath, rivalryMemory: RIVALRY_MEMORY_PATH });
+      appendMatchLog({ event: "match_summary_saved", file: path.basename(outPath), consolidated: Boolean(body.consolidate), summary: body.summary || "" });
+      return sendJson(res, 200, { ok: true, file: outPath, rivalryMemory: RIVALRY_MEMORY_PATH, consolidation: getConsolidationStatus() });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }
@@ -943,6 +1120,8 @@ const server = http.createServer(async (req, res) => {
         if (cmd.p1) latestState.p1Fighter = String(cmd.p1);
         if (cmd.p2) latestState.p2Fighter = String(cmd.p2);
         persistLiveState();
+      } else if (cmd.type === "tune_reflex" && cmd.tuning) {
+        saveReflexTuning(cmd.tuning);
       }
       return sendJson(res, 200, { ok: true, delivered, cmd, liveNow: buildLiveNowSnapshot() });
     } catch (err) {
@@ -1024,11 +1203,13 @@ wss.on("connection", (ws) => {
 
   ws.send(JSON.stringify({ kind: "hello", message: "Local Agent Bridge Connected" }));
   ws.send(JSON.stringify({ kind: "dossier", payload: sessionDossier }));
+  ws.send(JSON.stringify({ kind: "command", type: "tune_reflex", tuning: reflexTuning }));
 
   ws.on("message", (raw) => {
     try {
       const msg = JSON.parse(raw.toString("utf8"));
       if (msg.kind === "state" && msg.payload) {
+        if (!isAcceptedTabMessage(msg)) return;
         const prevInMatch = latestState.inMatch;
         const prevP1 = latestState.p1Hp;
         const prevP2 = latestState.p2Hp;
@@ -1042,31 +1223,45 @@ wss.on("connection", (ws) => {
         if (latestState.playerName) sessionDossier.playerName = latestState.playerName;
         if (latestState.partnerName) sessionDossier.partnerName = latestState.partnerName;
 
-        if (!prevInMatch && latestState.inMatch) {
-          appendMatchLog({ event: "match_started", rom: latestState.romName, p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp });
-          emitArenaEvent("round_start", { p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp, rom: latestState.romName });
-        } else if (prevInMatch && !latestState.inMatch && latestState.phase === "OUT_OF_MATCH") {
-          appendMatchLog({ event: "match_ended", rom: latestState.romName, p1Hp: prevP1, p2Hp: prevP2 });
-          emitArenaEvent("match_exited", { rom: latestState.romName, prevP1Hp: prevP1, prevP2Hp: prevP2 });
-        } else if (latestState.inMatch) {
-          const d1 = latestState.p1Hp - prevP1;
-          const d2 = latestState.p2Hp - prevP2;
-          if (Math.abs(d1) >= 8 || Math.abs(d2) >= 8) {
-            appendMatchLog({ event: "hp_swing", p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp, distance: latestState.distance });
-          }
-          if (Math.abs(d1) >= 14 || Math.abs(d2) >= 14) {
-            emitArenaEvent("big_swing", {
-              p1Hp: latestState.p1Hp,
-              p2Hp: latestState.p2Hp,
-              d1,
-              d2,
-              distance: latestState.distance
-            });
+        // Ignore pure Attract-Mode Demo fights (zero live P1 input since ROM boot)
+        if (latestState.p1ActiveInSession !== false) {
+          if (!prevInMatch && latestState.inMatch) {
+            appendMatchLog({ event: "match_started", rom: latestState.romName, p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp });
+            emitArenaEvent("round_start", { p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp, rom: latestState.romName });
+          } else if (prevInMatch && !latestState.inMatch && latestState.phase === "OUT_OF_MATCH") {
+            appendMatchLog({ event: "match_ended", rom: latestState.romName, p1Hp: prevP1, p2Hp: prevP2 });
+            emitArenaEvent("match_exited", { rom: latestState.romName, prevP1Hp: prevP1, prevP2Hp: prevP2 });
+          } else if (latestState.inMatch) {
+            const d1 = latestState.p1Hp - prevP1;
+            const d2 = latestState.p2Hp - prevP2;
+            if (Math.abs(d1) >= 8 || Math.abs(d2) >= 8) {
+              appendMatchLog({ event: "hp_swing", p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp, distance: latestState.distance });
+            }
+            if (Math.abs(d1) >= 14 || Math.abs(d2) >= 14) {
+              if (sessionDossier.consolidation) sessionDossier.consolidation.swingsSince = (sessionDossier.consolidation.swingsSince || 0) + 1;
+              emitArenaEvent("big_swing", {
+                p1Hp: latestState.p1Hp,
+                p2Hp: latestState.p2Hp,
+                d1,
+                d2,
+                distance: latestState.distance
+              });
+            }
           }
         }
         persistLiveState();
       } else if (msg.kind === "round_end" && msg.payload) {
-        const { winner, p1Hp, p2Hp, p1Stats } = msg.payload;
+        if (!isAcceptedTabMessage(msg)) return;
+        const { winner, p1Hp, p2Hp, p1Stats, p1ActiveInSession } = msg.payload;
+        const totalP1Inputs =
+          (p1Stats?.punches || 0) +
+          (p1Stats?.kicks || 0) +
+          (p1Stats?.blocks || 0) +
+          (p1Stats?.jumps || 0) +
+          (p1Stats?.runs || 0);
+        // Guard against Attract-Mode CPU-vs-CPU demo fights polluting rivalry score!
+        if (p1ActiveInSession === false && totalP1Inputs === 0) return;
+
         sessionDossier.roundsPlayed++;
         if (winner === "p1") sessionDossier.seriesScore.p1++;
         else if (winner === "p2") sessionDossier.seriesScore.p2++;
@@ -1083,6 +1278,9 @@ wss.on("connection", (ws) => {
           om.avgBlockRatio = denom > 0 ? Number((om.totalBlocks / denom).toFixed(2)) : 0;
         }
 
+        if (!sessionDossier.consolidation) sessionDossier.consolidation = createEmptyConsolidation();
+        sessionDossier.consolidation.roundsSince = (sessionDossier.consolidation.roundsSince || 0) + 1;
+
         const winLabel =
           winner === "p1"
             ? `${sessionDossier.playerName} won round #${sessionDossier.roundsPlayed} (${p1Hp}% vs ${p2Hp}%)`
@@ -1092,9 +1290,17 @@ wss.on("connection", (ws) => {
         addDossierHighlight(winLabel);
         persistDossier();
         appendMatchLog({ event: "round_end", winner, p1Hp, p2Hp, seriesScore: sessionDossier.seriesScore });
-        emitArenaEvent("round_end", { winner, p1Hp, p2Hp, seriesScore: sessionDossier.seriesScore });
+        emitArenaEvent("round_end", {
+          winner,
+          p1Hp,
+          p2Hp,
+          seriesScore: sessionDossier.seriesScore,
+          consolidation: getConsolidationStatus()
+        });
+        maybeEmitConsolidationReady();
         broadcastMessage({ kind: "dossier", payload: sessionDossier });
       } else if (msg.kind === "gambit_event" && msg.payload) {
+        if (latestState.p1ActiveInSession === false) return;
         const ev = msg.payload;
         if (ev.type === "armed") {
           sessionDossier.gambitStats.armed++;
@@ -1106,12 +1312,23 @@ wss.on("connection", (ws) => {
           else sessionDossier.gambitStats.whiffed++;
           sessionDossier.gambitStats.recent.push(r);
           if (sessionDossier.gambitStats.recent.length > 10) sessionDossier.gambitStats.recent.shift();
+
+          if (!sessionDossier.consolidation) sessionDossier.consolidation = createEmptyConsolidation();
+          sessionDossier.consolidation.gambitsSince = (sessionDossier.consolidation.gambitsSince || 0) + 1;
+          const gb = sessionDossier.consolidation.gambitBreakdown;
+          if (!gb[r.id]) gb[r.id] = { hit: 0, punished: 0, whiffed: 0 };
+          if (r.outcome === "HIT") gb[r.id].hit++;
+          else if (r.outcome === "PUNISHED") gb[r.id].punished++;
+          else gb[r.id].whiffed++;
+
           addDossierHighlight(`Gambit ${r.id} -> ${r.outcome} (+${r.dmgDealt}/-${r.dmgTaken} HP)`);
           persistDossier();
           appendMatchLog({ event: "gambit_resolved", result: r });
           emitArenaEvent("gambit_resolved", { result: r, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
+          maybeEmitConsolidationReady();
         }
       } else if (msg.kind === "telemetry" && msg.payload) {
+        if (!isAcceptedTabMessage(msg)) return;
         const prevLastSpec = (latestTelemetry.p1SpecialsSeen || []).at(-1);
         latestTelemetry = {
           ...latestTelemetry,
@@ -1127,6 +1344,7 @@ wss.on("connection", (ws) => {
         if (curLastSpec && (!prevLastSpec || curLastSpec.name !== prevLastSpec.name || curLastSpec.at !== prevLastSpec.at)) {
           const om = sessionDossier.opponentModel;
           om.specialCounts[curLastSpec.name] = (om.specialCounts[curLastSpec.name] || 0) + 1;
+          if (sessionDossier.consolidation) sessionDossier.consolidation.p1SpecialsSince = (sessionDossier.consolidation.p1SpecialsSince || 0) + 1;
           persistDossier();
           appendMatchLog({ event: "p1_special", special: curLastSpec, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
           emitArenaEvent("p1_special", { special: curLastSpec, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
@@ -1138,6 +1356,7 @@ wss.on("connection", (ws) => {
         appendMatchLog({ event: evType, ...evPayload });
         emitArenaEvent(evType, evPayload);
       } else if (msg.kind === "frame" && typeof msg.dataUrl === "string") {
+        if (!isAcceptedTabMessage(msg)) return;
         const comma = msg.dataUrl.indexOf(",");
         if (comma !== -1) {
           latestFrameBuffer = Buffer.from(msg.dataUrl.slice(comma + 1), "base64");

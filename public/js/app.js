@@ -65,6 +65,10 @@ const fighterTabsEl = $("fighter-tabs");
 const movelistBodyEl = $("movelist-body");
 const commentaryRail = $("commentary-rail");
 const feedListEl = $("feed-list");
+const arenaChatForm = $("arena-chat-form");
+const arenaChatInput = $("arena-chat-input");
+const btnQuickStand = $("btn-quick-stand");
+const btnQuickGo = $("btn-quick-go");
 const arenaSubtitleEl = $("arena-subtitle");
 const subSpeakerEl = $("sub-speaker");
 const subTextEl = $("sub-text");
@@ -125,6 +129,8 @@ let liveFightersSynced = false;
 let remappingAction = null;
 let keysDirtyForRunningRom = false;
 let codeToP1Action = buildCodeToP1ActionMap(prefs.preset, prefs.customKeys);
+const tabId = Math.random().toString(36).slice(2, 10);
+let p1ActiveInSession = false;
 
 const t = () => I18N[prefs.lang] || I18N.en;
 
@@ -187,6 +193,53 @@ function showPartnerLine(text, { speak = true, forceSpeak = false, pushFeed = tr
 
   if (speak) {
     voice.speak(text, { force: forceSpeak });
+  }
+}
+
+function appendPlayerChatBubble(senderName, text) {
+  if (!text || !feedListEl) return;
+  const empty = feedListEl.querySelector(".feed-empty");
+  if (empty) empty.remove();
+  const hhmmss = new Date().toTimeString().slice(0, 8);
+
+  const card = document.createElement("div");
+  card.className = "feed-item from-player";
+  const head = document.createElement("div");
+  head.className = "feed-item-head";
+  const nameEl = document.createElement("span");
+  nameEl.className = "feed-name";
+  nameEl.textContent = senderName || prefs.playerName;
+  const metaEl = document.createElement("span");
+  metaEl.className = "feed-meta";
+  metaEl.textContent = `1P • ${hhmmss}`;
+  head.append(nameEl, metaEl);
+
+  const msgEl = document.createElement("p");
+  msgEl.className = "feed-msg";
+  msgEl.textContent = text;
+
+  card.append(head, msgEl);
+  feedListEl.appendChild(card);
+
+  while (feedListEl.children.length > 50) {
+    feedListEl.firstElementChild.remove();
+  }
+  feedListEl.scrollTop = feedListEl.scrollHeight;
+}
+
+async function sendPlayerChat(rawText) {
+  const text = String(rawText || "").trim();
+  if (!text) return;
+  p1ActiveInSession = true;
+  appendPlayerChatBubble(prefs.playerName, text);
+  try {
+    await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, sender: prefs.playerName, tabId })
+    });
+  } catch {
+    // Offline fallback
   }
 }
 
@@ -351,6 +404,7 @@ const touchPad = new TouchPadController({
   actionButtons: Array.from(document.querySelectorAll("[data-action]")),
   quickButtons: Array.from(document.querySelectorAll("[data-macro]")),
   onPress: (rpBtn, action) => {
+    p1ActiveInSession = true;
     telemetry.onP1ActionDown(action);
     if (vision.state.phase === "OUT_OF_MATCH") partner.onP1MenuAction(action);
     sendVirtualPad("keydown", rpBtn, 1);
@@ -389,6 +443,9 @@ function applyLanguage() {
   $("feed-title").textContent = tr.feedTitle;
   const feedEmptyEl = $("feed-empty");
   if (feedEmptyEl) feedEmptyEl.textContent = tr.feedEmpty;
+  if (arenaChatInput) arenaChatInput.placeholder = tr.chatPlaceholder;
+  if (btnQuickStand) btnQuickStand.textContent = tr.chatQuickStand;
+  if (btnQuickGo) btnQuickGo.textContent = tr.chatQuickGo;
   updateVoiceToggleUi();
   updateMoodBadge(partner.mood);
 
@@ -762,6 +819,7 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
     currentRomName = romName;
     currentRomFiles = filesArr;
     isPaused = false;
+    p1ActiveInSession = false;
     $("btn-pause").textContent = "⏸";
     setRunningUi(true, romName, sysId);
     partner.onRomLoaded(sysId, romName);
@@ -797,20 +855,23 @@ function onVisionTick() {
   hudP1Val.textContent = v.inMatch ? `${v.p1Hp}%` : "--";
   hudP2Val.textContent = v.inMatch ? `${v.p2Hp}%` : "--";
 
-  partner.tick(v, lastTelemetryPacket);
+  partner.tick(v, lastTelemetryPacket, p1ActiveInSession);
   const telPacket = telemetry.update(v, partner);
   lastTelemetryPacket = telPacket;
 
   const now = performance.now();
-  if (v.roundEnded && v.roundWinner) {
+  if (v.roundEnded && v.roundWinner && p1ActiveInSession) {
     partner.onRoundResult(v.roundWinner);
   }
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    if (v.roundEnded && v.roundWinner) {
+  // Background tabs never fight over server live state or stream stale frames
+  if (ws && ws.readyState === WebSocket.OPEN && !document.hidden) {
+    if (v.roundEnded && v.roundWinner && p1ActiveInSession) {
       ws.send(
         JSON.stringify({
           kind: "round_end",
           payload: {
+            tabId,
+            p1ActiveInSession,
             winner: v.roundWinner,
             p1Hp: v.p1Hp,
             p2Hp: v.p2Hp,
@@ -822,7 +883,7 @@ function onVisionTick() {
 
     if (now - lastTelemetrySentAt >= 250) {
       lastTelemetrySentAt = now;
-      ws.send(JSON.stringify({ kind: "telemetry", payload: telPacket }));
+      ws.send(JSON.stringify({ kind: "telemetry", payload: { ...telPacket, tabId, documentHidden: document.hidden, p1ActiveInSession } }));
     }
 
     if (now - lastStateSentAt >= 450) {
@@ -831,6 +892,10 @@ function onVisionTick() {
         JSON.stringify({
           kind: "state",
           payload: {
+            tabId,
+            documentHidden: document.hidden,
+            p1ActiveInSession,
+            holdStillActive: partner.isHoldingStill(),
             system: activeSystem,
             romName: currentRomName,
             running: true,
@@ -865,7 +930,7 @@ function onVisionTick() {
     if (prefs.streamFrames && now - lastFrameSentAt >= frameInterval) {
       lastFrameSentAt = now;
       const dataUrl = vision.captureFrameDataUrl(480);
-      if (dataUrl) ws.send(JSON.stringify({ kind: "frame", dataUrl }));
+      if (dataUrl) ws.send(JSON.stringify({ kind: "frame", tabId, dataUrl }));
     }
   }
 }
@@ -1027,6 +1092,8 @@ function connectBridge() {
           }
         } else if (msg.kind === "dossier" && msg.payload) {
           updateScoreBadge(msg.payload);
+        } else if (msg.kind === "player_chat" && msg.text && msg.sourceTabId !== tabId) {
+          appendPlayerChatBubble(msg.sender || prefs.playerName, msg.text);
         }
       } catch {
         // Ignore
@@ -1238,6 +1305,35 @@ function bindUiEvents() {
     commentaryRail.classList.add("hidden");
     $("btn-feed-toggle").classList.remove("active");
     emuCanvas.focus();
+  });
+
+  arenaChatForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const txt = arenaChatInput?.value || "";
+    if (!txt.trim()) {
+      arenaChatInput?.blur();
+      if (nostalgist) emuCanvas.focus();
+      return;
+    }
+    if (arenaChatInput) arenaChatInput.value = "";
+    arenaChatInput?.blur();
+    if (nostalgist) emuCanvas.focus();
+    await sendPlayerChat(txt);
+  });
+
+  btnQuickStand?.addEventListener("click", async () => {
+    btnQuickStand.blur();
+    if (nostalgist) emuCanvas.focus();
+    // Immediately hold still locally (zero lag!) AND notify System 2 via live chat
+    partner.setHoldStill({ durationSec: 14, guard: false });
+    await sendPlayerChat(t().chatQuickStandMsg);
+  });
+
+  btnQuickGo?.addEventListener("click", async () => {
+    btnQuickGo.blur();
+    if (nostalgist) emuCanvas.focus();
+    partner.setHoldStill({ durationSec: 0 });
+    await sendPlayerChat(t().chatQuickGoMsg);
   });
   const toggleMovesRail = () => {
     if (!leftMovesRail) return;
@@ -1497,12 +1593,25 @@ function bindUiEvents() {
       return;
     }
 
-    if (e.target && ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+    // Zero-leak typing guard: while typing in arena chat or settings inputs,
+    // stop WASD / Enter / Arrows / M from leaking into Emscripten RetroArch!
+    if (e.target && ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) {
+      if (e.code === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        e.target.blur();
+        if (nostalgist) emuCanvas.focus();
+      } else {
+        e.stopImmediatePropagation();
+      }
+      return;
+    }
 
     // Feed real physical P1 inputs into CombatTelemetry & Auto-2P Menu Copilot (ignore synthetic P2 events!)
     if (e.isTrusted && !e.repeat && nostalgist && !isPaused) {
       const p1Act = codeToP1Action.get(e.code);
       if (p1Act) {
+        p1ActiveInSession = true;
         telemetry.onP1ActionDown(p1Act);
         if (vision.state.phase === "OUT_OF_MATCH") partner.onP1MenuAction(p1Act);
       }
@@ -1523,10 +1632,21 @@ function bindUiEvents() {
       $("btn-load-state").click();
     } else if (e.code === "KeyM") {
       $("btn-movelist").click();
+    } else if (e.code === "KeyT" && settingsModal.classList.contains("hidden") && arenaChatInput) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      commentaryRail.classList.remove("hidden");
+      $("btn-feed-toggle").classList.add("active");
+      releaseAllStuckInputs();
+      arenaChatInput.focus();
     }
   }, true);
 
   window.addEventListener("keyup", (e) => {
+    if (e.target && ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) {
+      e.stopImmediatePropagation();
+      return;
+    }
     if (e.isTrusted) {
       const p1Act = codeToP1Action.get(e.code);
       if (p1Act) telemetry.onP1ActionUp(p1Act);

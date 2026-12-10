@@ -13,7 +13,7 @@ Retro AI Arena splits real-time fighting cleanly so you never waste tokens polli
 
 - **Tier 0 — Browser Cerebellum (`partner_brain.js`, ~50ms, 0 tokens):** Executes frame-accurate 6-button inputs, guards, combos, and honest character specials on Player 2 with humane reaction latency.
 - **Tier 1 — Fast Reflex Commentary (Optional lightweight subagent, e.g. Flash):** Long-polls `GET /api/events/wait?since=<seq>&timeout=20&types=big_swing,gambit_resolved,show_move_done` to react briskly to big hits, landed traps, and gambits.
-- **Tier 2 — Deep Reasoning Partner (Main or reasoning subagent):** Long-polls `GET /api/events/wait?since=<seq>&timeout=25&types=rom_loaded,p1_fighter_locked,round_end,match_exited,callout` for thoughtful fighter counter-picking, syncing both fighters' live move guides (`set_fighters`), pacing (`set_flow`), teaching moves (`show_move`), and writing match chronicles (`/api/match/summary`).
+- **Tier 2 — Deep Reasoning Partner (Main or reasoning subagent):** Long-polls `GET /api/events/wait?since=<seq>&timeout=25&types=rom_loaded,p1_fighter_locked,round_end,match_exited,callout,player_chat,consolidation_ready` for live in-arena chat, thoughtful fighter counter-picking, syncing both fighters' live move guides (`set_fighters`), pacing (`set_flow`), training dummy mode (`hold_still`), teaching moves (`show_move`), tuning reflex weights (`/api/reflex/tuning`), and writing match chronicles (`/api/match/summary`).
 
 *(You can also run a single agent listening to all events via `GET /api/events/wait?since=<seq>&timeout=20`.)*
 
@@ -58,10 +58,20 @@ Send UTF-8 JSON commands to control Player 2 cleanly:
   ```json
   {"type":"show_move","validOnlyInPhase":"IN_ROUND","id":"subzero_freeze","repeat":1,"pauseAfterMs":2600}
   ```
+- **Hold Still / Practice Dummy Mode (when player asks in live chat to test a move):**
+  ```json
+  {"type":"hold_still","durationSec":14,"guard":false,"say":"Standing still — try the combo timing!"}
+  ```
+  Send `durationSec: 0` to resume sparring immediately.
 - **Adjust Sparring Flow (`sport` | `predator` | `mentor` | `fixed`) or Tactic:**
   ```json
   {"type":"set_flow","mode":"sport"}
   {"type":"tactic","mode":"aggro","difficulty":"balanced","mood":"hype"}
+  ```
+- **Consolidation Break & Live Reflex Self-Tuning (`consolidation_ready` event):**
+  When enough live combat telemetry accumulates (`consolidation.telemetryLoadPct >= 100`), `server.js` emits `consolidation_ready` with a per-gambit hit/punished breakdown. Propose a genuine short break to consolidate memory (`POST /api/match/summary` with `{"summary":"...","consolidate":true}`) and tune your Cerebellum reflex weights live via `POST /api/reflex/tuning`:
+  ```json
+  {"crouchPunishBias":0.78,"antiAirAggression":1.15,"specialFrequency":1.1,"notes":"Player punishes jump-kicks over sweeps; favor crouch-block uppercut."}
   ```
 
 ## 4. Saving Shared Rivalry Memory Across Coding Sessions

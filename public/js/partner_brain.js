@@ -527,6 +527,21 @@ export class PartnerBrain {
     this.p1WinStreak = 0;
     this.p2WinStreak = 0;
     this.teachingPauseUntil = 0;
+    this.holdStillUntil = 0;
+    this.holdStillGuard = false;
+    this.p1ActiveInSession = false;
+
+    // Live self-tunable Cerebellum reflex weights (updated during consolidation breaks via /api/reflex/tuning)
+    this.reflexTuning = {
+      crouchPunishBias: 0.68,
+      jumpKickOverSweepBias: 0.32,
+      antiAirAggression: 1.0,
+      specialFrequency: 1.0,
+      blockRespectFactor: 1.0,
+      cornerEscapeUrgency: 0.35,
+      rushNoBlockBias: 1.0,
+      notes: ""
+    };
 
     // Auto-2P Menu State Machine (STRICTLY only runs when vision.phase === "OUT_OF_MATCH")
     this._bootAt = 0;
@@ -592,6 +607,47 @@ export class PartnerBrain {
       this.flowMode = mode;
       this._pushEvent(`flow(${mode})`);
     }
+  }
+
+  setHoldStill({ durationSec = 12, guard = false, say = "" } = {}) {
+    const sec = Number(durationSec);
+    if (!Number.isFinite(sec) || sec <= 0) {
+      this.holdStillUntil = 0;
+      this.holdStillGuard = false;
+      this.releaseAll();
+      this._pushEvent("hold_still(off)");
+      if (say) this._say(String(say), true);
+      return;
+    }
+    const clamped = Math.min(60, Math.max(2, sec));
+    this.releaseAll();
+    this.holdStillUntil = performance.now() + clamped * 1000;
+    this.holdStillGuard = Boolean(guard);
+    this._pushEvent(`hold_still(${clamped}s${guard ? ",guard" : ""})`);
+    if (say) this._say(String(say), true);
+  }
+
+  isHoldingStill() {
+    return performance.now() < this.holdStillUntil;
+  }
+
+  applyReflexTuning(tuning = {}) {
+    if (!tuning || typeof tuning !== "object") return;
+    const clamp = (v, lo, hi, fb) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fb;
+    };
+    this.reflexTuning = {
+      crouchPunishBias: clamp(tuning.crouchPunishBias, 0.1, 0.95, this.reflexTuning.crouchPunishBias),
+      jumpKickOverSweepBias: clamp(tuning.jumpKickOverSweepBias, 0.05, 0.9, this.reflexTuning.jumpKickOverSweepBias),
+      antiAirAggression: clamp(tuning.antiAirAggression, 0.4, 1.8, this.reflexTuning.antiAirAggression),
+      specialFrequency: clamp(tuning.specialFrequency, 0.3, 1.9, this.reflexTuning.specialFrequency),
+      blockRespectFactor: clamp(tuning.blockRespectFactor, 0.4, 1.6, this.reflexTuning.blockRespectFactor),
+      cornerEscapeUrgency: clamp(tuning.cornerEscapeUrgency, 0.1, 0.85, this.reflexTuning.cornerEscapeUrgency),
+      rushNoBlockBias: clamp(tuning.rushNoBlockBias, 0.4, 1.8, this.reflexTuning.rushNoBlockBias),
+      notes: typeof tuning.notes === "string" ? tuning.notes : this.reflexTuning.notes
+    };
+    this._pushEvent("reflex_tuned");
   }
 
   onRoundResult(winner) {
@@ -664,6 +720,9 @@ export class PartnerBrain {
     this._p2AutoJoinedAt = 0;
     this.p1WinStreak = 0;
     this.p2WinStreak = 0;
+    this.p1ActiveInSession = false;
+    this.holdStillUntil = 0;
+    this.holdStillGuard = false;
     const roster = getRosterForRom(this.romName);
     if (roster.length > 0 && !roster.some((f) => f.id === this.p1FighterId)) {
       this.p1FighterId = roster[0].id;
@@ -909,13 +968,15 @@ export class PartnerBrain {
     const p2Cornered = v.p2X > 0.80 || v.p2X < 0.20;
 
     if (p2Cornered) {
-      this.armGambit("corner_escape_mix", { durationSec: 8, source: "auto" });
+      if (Math.random() < Math.min(0.95, (this.reflexTuning.cornerEscapeUrgency || 0.35) * 1.6)) {
+        this.armGambit("corner_escape_mix", { durationSec: 8, source: "auto" });
+      }
     } else if (sweeps10s >= 2) {
-      const pickId = Math.random() < 0.6 ? "anti_sweep_punish" : "anti_sweep_jumpkick";
+      const pickId = Math.random() < (this.reflexTuning.crouchPunishBias ?? 0.68) ? "anti_sweep_punish" : "anti_sweep_jumpkick";
       this.armGambit(pickId, { durationSec: 10, source: "auto" });
     } else if (jumps10s >= 2) {
       this.armGambit("bait_uppercut", { durationSec: 10, source: "auto" });
-    } else if (totalAttacks >= 10 && blockRatio < 0.14) {
+    } else if (totalAttacks >= 10 && blockRatio < 0.14 * (this.reflexTuning.rushNoBlockBias || 1.0)) {
       this.armGambit("punish_no_block", { durationSec: 10, source: "auto" });
     } else if (v.distance === "far") {
       this.armGambit("fake_fireball_punish", { durationSec: 9, source: "auto" });
@@ -1228,10 +1289,21 @@ export class PartnerBrain {
     if (this.recentEvents.length > 10) this.recentEvents.shift();
   }
 
-  tick(vision, prevTelemetry = null) {
+  tick(vision, prevTelemetry = null, p1ActiveInSession = true) {
     this.lastVision = vision;
+    this.p1ActiveInSession = Boolean(p1ActiveInSession);
     if (prevTelemetry) this.lastTelemetry = prevTelemetry;
     const now = performance.now();
+
+    // Never interfere with Attract-Mode CPU-vs-CPU demos before Player 1 has touched a single control!
+    if (!this.p1ActiveInSession) {
+      if (this.wasInMatch) {
+        this.wasInMatch = false;
+        this.activeGambit = null;
+        this.releaseAll();
+      }
+      return;
+    }
 
     if (!vision.inMatch) {
       if (this.wasInMatch && vision.phase === "OUT_OF_MATCH") {
@@ -1311,6 +1383,14 @@ export class PartnerBrain {
 
     if (!this.enabled || this.macroBusy || now < this.nextThinkAt) return;
     if (now < this.teachingPauseUntil) return;
+    if (now < this.holdStillUntil) {
+      if (this.holdStillGuard) this._press("BLK");
+      else this._release("BLK");
+      return;
+    } else if (this.holdStillGuard) {
+      this.holdStillGuard = false;
+      this._release("BLK");
+    }
     if (vision.p1Hp <= 0 || vision.p2Hp <= 0) return;
 
     const baseProf = DIFFICULTY_PROFILES[this.difficulty] || DIFFICULTY_PROFILES.kitten;
@@ -1384,17 +1464,22 @@ export class PartnerBrain {
     const blockRatio = tel?.p1Stats?.blockRatio ?? 0.25;
     const p1LowBlockHabit = ((tel?.p1Stats?.punches || 0) + (tel?.p1Stats?.kicks || 0)) >= 8 && blockRatio < 0.14;
 
+    const rt = this.reflexTuning;
+    const effAntiAir = Math.min(0.92, prof.antiAirChance * (rt.antiAirAggression || 1.0));
+    const effBlock = Math.min(0.82, prof.blockChance * (rt.blockRespectFactor || 1.0));
+    const effSpecial = Math.min(0.88, prof.specialChance * (rt.specialFrequency || 1.0));
+
     // Anti-air reaction
     if (v.p1Airborne && v.distance !== "far") {
-      if (Math.random() < (tactic === "anti_air" ? Math.min(0.85, prof.antiAirChance + 0.25) : prof.antiAirChance)) {
+      if (Math.random() < (tactic === "anti_air" ? Math.min(0.92, effAntiAir + 0.22) : effAntiAir)) {
         return Math.random() < 0.72 ? "uppercut" : "roundhouse";
       }
-      if (Math.random() < prof.blockChance) return "block";
+      if (Math.random() < effBlock) return "block";
     }
 
     // Corner escape priority if P2 is backed into the edge
     const p2Cornered = v.p2X > 0.82 || v.p2X < 0.18;
-    if (p2Cornered && v.distance === "close" && Math.random() < 0.35) {
+    if (p2Cornered && v.distance === "close" && Math.random() < (rt.cornerEscapeUrgency || 0.35)) {
       return Math.random() < 0.65 ? "corner_escape" : "uppercut";
     }
 
@@ -1403,15 +1488,15 @@ export class PartnerBrain {
         return sweeps10s >= 2 ? "crouch_punish" : "crouch_block";
       }
       // Honest adaptation: if opponent has been sweeping in the last 10s, crouch-block & uppercut!
-      if (sweeps10s >= 2 && Math.random() < prof.blockChance) {
-        return Math.random() < 0.68 ? "crouch_punish" : "jumpkick_sweep";
+      if (sweeps10s >= 2 && Math.random() < effBlock) {
+        return Math.random() < (rt.crouchPunishBias ?? 0.68) ? "crouch_punish" : "jumpkick_sweep";
       }
-      if (v.p1Motion > 0.35 && Math.random() < prof.blockChance) {
+      if (v.p1Motion > 0.35 && Math.random() < effBlock) {
         return Math.random() < 0.55 ? "crouch_block" : "block";
       }
       const r = Math.random();
       if (tactic === "playful" && r < 0.16) return "retreat";
-      if ((p1LowBlockHabit || tactic === "aggro") && r < prof.comboChance) {
+      if ((p1LowBlockHabit || tactic === "aggro") && r < Math.min(0.9, prof.comboChance * (rt.rushNoBlockBias || 1.0))) {
         return Math.random() < 0.65 ? "combo" : "uppercut";
       }
       if (r < 0.24) return "sweep";
@@ -1440,7 +1525,7 @@ export class PartnerBrain {
         if (r < 0.68) return "retreat";
         return "sweep";
       }
-      if (r < prof.specialChance * 0.75) {
+      if (r < effSpecial * 0.75) {
         const honestKey = this._pickHonestP2SpecialKey();
         if (honestKey) return `special:${honestKey}`;
         return pick(["projectile_bf", "projectile_df", "teleport"]);
@@ -1458,7 +1543,7 @@ export class PartnerBrain {
       if (honestKey && Math.random() < 0.65) return `special:${honestKey}`;
       return pick(["projectile_bf", "projectile_df", "fake_fireball_block"]);
     }
-    if (r < prof.specialChance * 0.65) {
+    if (r < effSpecial * 0.65) {
       const honestKey = this._pickHonestP2SpecialKey();
       if (honestKey) return `special:${honestKey}`;
       return pick(["projectile_bf", "projectile_df", "teleport"]);
@@ -1665,6 +1750,17 @@ export class PartnerBrain {
         break;
       case "set_fighters":
         this.setFighters({ p1: cmd.p1 || null, p2: cmd.p2 || null, source: "agent" });
+        if (cmd.say) this._say(String(cmd.say), true);
+        break;
+      case "hold_still":
+        this.setHoldStill({
+          durationSec: cmd.durationSec !== undefined ? cmd.durationSec : 12,
+          guard: Boolean(cmd.guard),
+          say: cmd.say || ""
+        });
+        break;
+      case "tune_reflex":
+        if (cmd.tuning) this.applyReflexTuning(cmd.tuning);
         if (cmd.say) this._say(String(cmd.say), true);
         break;
       case "show_move":
