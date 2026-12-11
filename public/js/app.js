@@ -489,6 +489,8 @@ function applyLanguage() {
   $("btn-p2-pick").textContent = tr.btnP2Pick;
   $("btn-movelist").textContent = tr.btnMoves;
   $("feed-title").textContent = tr.feedTitle;
+  const calloutBtn = $("btn-callout");
+  if (calloutBtn && tr.btnCallout) calloutBtn.textContent = tr.btnCallout;
   const feedEmptyEl = $("feed-empty");
   if (feedEmptyEl) feedEmptyEl.textContent = tr.feedEmpty;
   if (arenaChatInput) {
@@ -1531,9 +1533,10 @@ function bindUiEvents() {
       });
       const note =
         prefs.lang === "ru"
-          ? `Сигнал отправлен ${prefs.partnerName} — жди ответку! 📣`
-          : `Pinged ${prefs.partnerName} — incoming response! 📣`;
+          ? `Вызов отправлен ${prefs.partnerName} — сейчас подхвачу 2P.`
+          : `Wake signal sent to ${prefs.partnerName} — joining Player 2.`;
       partnerQuipEl.textContent = note;
+      appendPlayerChatBubble(prefs.playerName, prefs.lang === "ru" ? "📣 Позвала за второй геймпад" : "📣 Woke AI partner");
     } catch {
       // Offline
     }
