@@ -704,6 +704,11 @@ function buildLiveNowSnapshot(nowMs = Date.now()) {
     p2Tactic: latestTelemetry.p2Tactic || latestState.tactic || "playful",
     p2Mood: latestTelemetry.p2Mood || latestState.mood || "playful",
     flowMode: latestState.flowMode || "sport",
+    ramActive: Boolean(latestState.ramActive),
+    ramScreen: latestState.ramScreen || null,
+    matchMode: latestState.matchMode || null,
+    p1Human: latestState.p1Human ?? null,
+    p2Human: latestState.p2Human ?? null,
     holdStillActive: Boolean(latestState.holdStillActive),
     p1ActiveInSession: Boolean(latestState.p1ActiveInSession),
     telemetryLoadPct: getConsolidationStatus().telemetryLoadPct,
@@ -1006,7 +1011,7 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { ok: true, consolidation: getConsolidationStatus() });
   }
 
-  // Live Player 1 -> AI Partner Arena Chat endpoint (wakes System 2 immediately!)
+  // Live Player 1 -> AI Partner Arena Chat endpoint (wakes Fast Pilot immediately; escalates to Prefrontal on demand!)
   if (req.method === "POST" && pathname === "/api/chat") {
     try {
       const body = await readJsonBody(req);
@@ -1018,11 +1023,41 @@ const server = http.createServer(async (req, res) => {
         text,
         p1Hp: latestTelemetry.p1Hp,
         p2Hp: latestTelemetry.p2Hp,
-        phase: latestState.phase
+        phase: latestState.phase,
+        ramScreen: latestState.ramScreen || null,
+        matchMode: latestState.matchMode || null
       });
-      appendMatchLog({ event: "player_chat", sender, text, phase: latestState.phase });
+      appendMatchLog({ event: "player_chat", seq: ev.seq, sender, text, phase: latestState.phase });
       broadcastMessage({ kind: "player_chat", sender, text, ts: ev.ts, sourceTabId: body.tabId || null });
       return sendJson(res, 200, { ok: true, event: ev, liveNow: buildLiveNowSnapshot() });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Dual-Brain Chat Triage: Fast Pilot marks quick banter as handled OR escalates deep messages to Prefrontal!
+  if (req.method === "POST" && pathname === "/api/chat/triage") {
+    try {
+      noteAgentActivity();
+      const body = await readJsonBody(req);
+      const action = String(body.action || "escalate").toLowerCase();
+      const origSeq = Number(body.seq || 0);
+      const origEv = recentArenaEvents.find((e) => e.seq === origSeq && e.type === "player_chat") || null;
+      if (action === "escalate") {
+        const ev = emitArenaEvent("escalate_chat", {
+          origSeq,
+          sender: body.sender || origEv?.sender || latestState.playerName || "Player 1",
+          text: String(body.text || origEv?.text || "").slice(0, 320),
+          reason: String(body.reason || "needs_deep_reasoning").slice(0, 140),
+          phase: latestState.phase,
+          ramScreen: latestState.ramScreen || null,
+          matchMode: latestState.matchMode || null
+        });
+        appendMatchLog({ event: "escalate_chat", origSeq, text: ev.text, reason: ev.reason });
+        return sendJson(res, 200, { ok: true, action: "escalate", event: ev });
+      }
+      appendMatchLog({ event: "chat_handled_fast", origSeq, handledBy: body.handledBy || "fast_pilot" });
+      return sendJson(res, 200, { ok: true, action: "handled", origSeq });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }
@@ -1317,7 +1352,7 @@ wss.on("connection", (ws) => {
         persistLiveState();
       } else if (msg.kind === "round_end" && msg.payload) {
         if (!isAcceptedTabMessage(msg)) return;
-        const { winner, p1Hp, p2Hp, p1Stats, p1ActiveInSession } = msg.payload;
+        const { winner, p1Hp, p2Hp, p1Stats, p1ActiveInSession, cpuOpponent, matchMode } = msg.payload;
         const totalP1Inputs =
           (p1Stats?.punches || 0) +
           (p1Stats?.kicks || 0) +
@@ -1327,38 +1362,48 @@ wss.on("connection", (ws) => {
         // Guard against Attract-Mode CPU-vs-CPU demo fights polluting rivalry score!
         if (p1ActiveInSession === false && totalP1Inputs === 0) return;
 
-        sessionDossier.roundsPlayed++;
-        if (winner === "p1") sessionDossier.seriesScore.p1++;
-        else if (winner === "p2") sessionDossier.seriesScore.p2++;
-        else sessionDossier.seriesScore.draws++;
+        // Arcade Tower CPU rounds (e.g. AI 2P vs CPU Sektor) are logged & broadcast,
+        // but NEVER pollute the personal Player 1 vs Partner AI rivalry series score!
+        const isTowerCpu = Boolean(cpuOpponent || matchMode === "TOWER_P2_VS_CPU");
+        if (!isTowerCpu) {
+          sessionDossier.roundsPlayed++;
+          if (winner === "p1") sessionDossier.seriesScore.p1++;
+          else if (winner === "p2") sessionDossier.seriesScore.p2++;
+          else sessionDossier.seriesScore.draws++;
 
-        if (p1Stats) {
-          const om = sessionDossier.opponentModel;
-          om.totalPunches += p1Stats.punches || 0;
-          om.totalKicks += p1Stats.kicks || 0;
-          om.totalBlocks += p1Stats.blocks || 0;
-          om.totalJumps += p1Stats.jumps || 0;
-          om.totalRuns += p1Stats.runs || 0;
-          const denom = om.totalPunches + om.totalKicks + om.totalBlocks + om.totalJumps;
-          om.avgBlockRatio = denom > 0 ? Number((om.totalBlocks / denom).toFixed(2)) : 0;
+          if (p1Stats) {
+            const om = sessionDossier.opponentModel;
+            om.totalPunches += p1Stats.punches || 0;
+            om.totalKicks += p1Stats.kicks || 0;
+            om.totalBlocks += p1Stats.blocks || 0;
+            om.totalJumps += p1Stats.jumps || 0;
+            om.totalRuns += p1Stats.runs || 0;
+            const denom = om.totalPunches + om.totalKicks + om.totalBlocks + om.totalJumps;
+            om.avgBlockRatio = denom > 0 ? Number((om.totalBlocks / denom).toFixed(2)) : 0;
+          }
         }
 
         if (!sessionDossier.consolidation) sessionDossier.consolidation = createEmptyConsolidation();
         sessionDossier.consolidation.roundsSince = (sessionDossier.consolidation.roundsSince || 0) + 1;
 
-        const winLabel =
-          winner === "p1"
-            ? `${sessionDossier.playerName} won round #${sessionDossier.roundsPlayed} (${p1Hp}% vs ${p2Hp}%)`
-            : winner === "p2"
-            ? `${sessionDossier.partnerName} won round #${sessionDossier.roundsPlayed} (${p2Hp}% vs ${p1Hp}%)`
-            : `Draw on round #${sessionDossier.roundsPlayed}`;
+        const winLabel = isTowerCpu
+          ? winner === "p2"
+            ? `${sessionDossier.partnerName} beat Arcade CPU (${p2Hp}% vs ${p1Hp}%)`
+            : `Arcade CPU beat ${sessionDossier.partnerName} (${p1Hp}% vs ${p2Hp}%)`
+          : winner === "p1"
+          ? `${sessionDossier.playerName} won round #${sessionDossier.roundsPlayed} (${p1Hp}% vs ${p2Hp}%)`
+          : winner === "p2"
+          ? `${sessionDossier.partnerName} won round #${sessionDossier.roundsPlayed} (${p2Hp}% vs ${p1Hp}%)`
+          : `Draw on round #${sessionDossier.roundsPlayed}`;
         addDossierHighlight(winLabel);
         persistDossier();
-        appendMatchLog({ event: "round_end", winner, p1Hp, p2Hp, seriesScore: sessionDossier.seriesScore });
+        appendMatchLog({ event: "round_end", winner, p1Hp, p2Hp, cpuOpponent: isTowerCpu, matchMode: matchMode || null, seriesScore: sessionDossier.seriesScore });
         emitArenaEvent("round_end", {
           winner,
           p1Hp,
           p2Hp,
+          cpuOpponent: isTowerCpu,
+          matchMode: matchMode || null,
           seriesScore: sessionDossier.seriesScore,
           consolidation: getConsolidationStatus()
         });

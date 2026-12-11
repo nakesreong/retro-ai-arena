@@ -33,6 +33,12 @@ export class CombatTelemetry {
     this.p1FighterObj = null;
     this.compiledSpecials = [];
     this.p1FacesRight = true;
+    this.ramVerifiedMode = false;
+    this.inLiveFight = false;
+    this.screenStatic = false;
+    this.lastP1DamagedAt = -Infinity;
+    this.pendingSpecialCandidate = null;
+    this.lastRamP1Action = 0;
     this.resetRound();
   }
 
@@ -73,10 +79,32 @@ export class CombatTelemetry {
       runs: 0,
       specialAttempts: 0
     };
-    this.recentSpecials = []; // { name, key, fighter, at, t }
+    this.recentSpecials = []; // { name, nameRu, key, fighter, verified, ramAction, at, t }
     this.inputRing = []; // { t, action }
     this.hpHistory = []; // { t, p1Hp, p2Hp }
+    this.pendingSpecialCandidate = null;
+    this.lastRamP1Action = 0;
     this.roundStartedAt = performance.now();
+  }
+
+  _recordConfirmedSpecial(spec, now, verified = "input", ramAction = null) {
+    const dedupeKey = spec.key || spec.name;
+    const prevAt = this.lastSpecialAt[dedupeKey] ?? -Infinity;
+    if (now - prevAt < SPECIAL_DEBOUNCE_MS) return false;
+    this.lastSpecialAt[dedupeKey] = now;
+    this.stats.specialAttempts++;
+    this.recentSpecials.push({
+      name: spec.name,
+      nameRu: spec.nameRu || null,
+      key: spec.key || null,
+      fighter: spec.fighter || this.p1FighterObj?.name || null,
+      verified,
+      ramAction: ramAction ? `0x${ramAction.toString(16)}` : null,
+      at: Math.round((now - (this.roundStartedAt || now)) / 1000),
+      t: now
+    });
+    if (this.recentSpecials.length > 10) this.recentSpecials.shift();
+    return true;
   }
 
   onP1ActionDown(action) {
@@ -93,22 +121,20 @@ export class CombatTelemetry {
     else if (action === "RUN") this.stats.runs++;
 
     const detected = this._detectSpecialAttempt(now);
-    if (detected) {
-      const dedupeKey = detected.key || detected.name;
-      const prevAt = this.lastSpecialAt[dedupeKey] ?? -Infinity;
-      if (now - prevAt >= SPECIAL_DEBOUNCE_MS) {
-        this.lastSpecialAt[dedupeKey] = now;
-        this.stats.specialAttempts++;
-        this.recentSpecials.push({
-          name: detected.name,
-          nameRu: detected.nameRu || null,
-          key: detected.key || null,
-          fighter: detected.fighter || null,
-          at: Math.round((now - (this.roundStartedAt || now)) / 1000),
-          t: now
-        });
-        if (this.recentSpecials.length > 10) this.recentSpecials.shift();
+    if (!detected) return;
+
+    // When live emulator RAM is available, NEVER claim a special executed just from button mashing!
+    // Buffer the input candidate and emit ONLY when emulator RAM confirms p1_proc->p_action actually executed it!
+    if (this.ramVerifiedMode) {
+      if (this.inLiveFight && !this.screenStatic) {
+        this.pendingSpecialCandidate = { ...detected, atMs: now };
       }
+      return;
+    }
+
+    // Fallback (non-RAM ROMs): gate out menu/pause/hitstun mashing so phantom moves stay minimal
+    if (this.inLiveFight && !this.screenStatic && now - this.lastP1DamagedAt > 280) {
+      this._recordConfirmedSpecial(detected, now, "input", null);
     }
   }
 
@@ -187,9 +213,13 @@ export class CombatTelemetry {
     return null;
   }
 
-  update(vision, partner) {
+  update(vision, partner, ram = null) {
     const now = performance.now();
     this.p1FacesRight = vision.p2FacesLeft !== false;
+    this.ramVerifiedMode = Boolean(ram?.supported);
+    this.inLiveFight = Boolean(ram?.supported ? ram.inFight : vision.inMatch);
+    this.screenStatic = Boolean(vision.screenStatic);
+    if (vision.p1DeltaHp <= -2) this.lastP1DamagedAt = now;
 
     if (vision.roundReset) {
       this.roundNumber++;
@@ -201,6 +231,44 @@ export class CombatTelemetry {
       this.wasInMatch = false;
       const dur = now - (this.roundStartedAt || now);
       if (dur >= 4000) this.roundNumber++;
+    }
+
+    // Direct Emulator RAM Verification: confirm P1 specials ONLY when p1_proc->p_action actually executes!
+    if (ram?.supported && ram.inFight && !vision.screenStatic && ram.p1Human) {
+      const act = ram.p1Action || 0;
+      const actInfo = ram.p1ActionInfo;
+      if (this.pendingSpecialCandidate && now - this.pendingSpecialCandidate.atMs > 540) {
+        this.pendingSpecialCandidate = null;
+      }
+      if (act !== this.lastRamP1Action) {
+        this.lastRamP1Action = act;
+        if (actInfo?.isSpecial || actInfo?.isFinisher) {
+          const cand = this.pendingSpecialCandidate;
+          if (cand && cand.key !== "sweep" && cand.key !== "uppercut") {
+            this._recordConfirmedSpecial(cand, now, "ram", act);
+            this.pendingSpecialCandidate = null;
+          } else {
+            const fName = this.p1FighterObj?.name || ram.p1FighterId || "P1";
+            const fRu = this.p1FighterObj?.ru || fName;
+            const labelEn = actInfo.isFinisher ? `Finisher (${fName})` : `${fName} Special`;
+            const labelRu = actInfo.isFinisher ? `Добивание (${fRu})` : `Спецприём (${fRu})`;
+            this._recordConfirmedSpecial(
+              { name: labelEn, nameRu: labelRu, key: `ram_act_${act.toString(16)}`, fighter: fName },
+              now,
+              "ram",
+              act
+            );
+          }
+        } else if (actInfo?.isUppercut) {
+          this._recordConfirmedSpecial({ name: "Uppercut", nameRu: "Апперкот", key: "uppercut" }, now, "ram", act);
+          if (this.pendingSpecialCandidate?.key === "uppercut") this.pendingSpecialCandidate = null;
+        } else if (actInfo?.isSweep) {
+          this._recordConfirmedSpecial({ name: "Sweep", nameRu: "Подсечка", key: "sweep" }, now, "ram", act);
+          if (this.pendingSpecialCandidate?.key === "sweep") this.pendingSpecialCandidate = null;
+        }
+      }
+    } else if (!ram?.inFight) {
+      this.lastRamP1Action = 0;
     }
 
     if (vision.inMatch && !vision.screenStatic) {
@@ -233,6 +301,11 @@ export class CombatTelemetry {
       inMatch: vision.inMatch,
       phase: vision.phase || (vision.inMatch ? "IN_ROUND" : "OUT_OF_MATCH"),
       screenStatic: Boolean(vision.screenStatic),
+      ramActive: Boolean(ram?.supported),
+      ramScreen: ram?.supported ? ram.screen : null,
+      matchMode: ram?.supported ? ram.matchMode : null,
+      p1Action: ram?.supported ? `0x${(ram.p1Action || 0).toString(16)}` : null,
+      p2Action: ram?.supported ? `0x${(ram.p2Action || 0).toString(16)}` : null,
       round: this.roundNumber,
       roundSec: vision.inMatch && this.roundStartedAt ? Math.round((now - this.roundStartedAt) / 1000) : 0,
       roundEnded: Boolean(vision.roundEnded),
@@ -250,7 +323,15 @@ export class CombatTelemetry {
       p1RunningNow: this.heldActions.has("RUN"),
       p1JumpedRecently: this.inputRing.some((x) => x.action === "UP" && now - x.t < 1200),
       p1RecentInputs: recentActions,
-      p1SpecialsSeen: this.recentSpecials.slice(-4).map(({ name, nameRu, key, fighter, at }) => ({ name, nameRu, key, fighter, at })),
+      p1SpecialsSeen: this.recentSpecials.slice(-4).map(({ name, nameRu, key, fighter, verified, ramAction, at }) => ({
+        name,
+        nameRu,
+        key,
+        fighter,
+        verified,
+        ramAction,
+        at
+      })),
       p1Habits10s: {
         sweeps: sweeps10s,
         uppercuts: uppercuts10s,

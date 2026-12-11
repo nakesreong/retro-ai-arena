@@ -1410,7 +1410,7 @@ export class PartnerBrain {
       if (r < 0.48) return "sweep_rush";
       if (r < 0.72) return "jumpkick_sweep";
       if (r < 0.90) return "run_in_combo";
-      return this.difficulty === "kitten" ? "taunt" : "advance";
+      return this.flowMode !== "predator" && this.difficulty === "kitten" ? "taunt" : "advance";
     }
 
     // Far range: close the gap or zone purposefully
@@ -1425,7 +1425,7 @@ export class PartnerBrain {
       if (honestKey) return `special:${honestKey}`;
       return pick(["projectile_bf", "projectile_df", "teleport"]);
     }
-    if (r < 0.72) return this.difficulty === "fierce" || tactic === "aggro" ? "run_in" : "advance";
+    if (r < 0.72) return this.flowMode === "predator" || this.difficulty === "fierce" || tactic === "aggro" ? "run_in" : "advance";
     return "jump_kick";
   }
 
@@ -1441,7 +1441,7 @@ export class PartnerBrain {
       if (jumpRate >= 4 || (tel?.p1Habits10s?.jumps || 0) >= 3) {
         nextTactic = "anti_air";
         this._sayBanter("jumpSpam");
-      } else if (this.difficulty === "kitten" && vision.p2Hp - vision.p1Hp > 28) {
+      } else if (this.flowMode !== "predator" && this.difficulty === "kitten" && vision.p2Hp - vision.p1Hp > 28) {
         nextTactic = "playful";
       } else if (vision.p2Hp < 34 || p1BlockRatio < 0.14) {
         nextTactic = "aggro";
@@ -1600,9 +1600,13 @@ export class PartnerBrain {
           this.menuCopilot.p2AutoJoinedAt = performance.now();
         }
         if (!this.lastVision || this.lastVision.phase === "OUT_OF_MATCH") {
-          this.menuCopilot.state = "WAIT_P1_BROWSE";
-          this.menuCopilot.p1MenuDirs = 0;
-          this.menuCopilot.p1MenuConfirms = 0;
+          // Preserve P1's menu progress if she already entered Character Select before waking us!
+          if (this.menuCopilot.state === "IDLE") {
+            this.menuCopilot.state = "WAIT_P1_BROWSE";
+          }
+          if (this.p1ActiveInSession && this.menuCopilot.p1MenuConfirms === 0) {
+            this.menuCopilot.p1MenuConfirms = 1;
+          }
         }
         if (cmd.say) this._say(String(cmd.say), true);
         this.onArenaEvent?.("p2_claimed", { autoJoinP2: this.autoJoinP2, autoFollowPick: this.autoFollowPick });

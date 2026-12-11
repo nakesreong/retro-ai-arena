@@ -87,7 +87,9 @@ export class ArenaVision {
     const brightRed = r >= 95 && r > g * 1.65 && r > b * 1.65;
     // PS1 MK Trilogy depleted health bar is deep maroon (RGB ~82,0,16 live / ~41,0,8 paused)
     const mktMaroon = r >= 36 && g <= 26 && b <= 28 && r > g * 2.4 && r > b * 2.2;
-    return brightRed || mktMaroon;
+    // Jade's Desert / sky-tinted translucent depleted bar (dark plum/purple: r 44..115, g <= 28, b 36..108)
+    const mktPlum = r >= 44 && r <= 120 && g <= 28 && b >= 32 && b <= 110 && r > g * 2.1 && b > g * 1.8;
+    return brightRed || mktMaroon || mktPlum;
   }
 
   _scanBarOnRow(data, w, y, xStart, xEnd) {
@@ -163,6 +165,17 @@ export class ArenaVision {
       const b1 = this._scanBarOnRow(data, w, y, p1x0, p1x1);
       const b2 = this._scanBarOnRow(data, w, y, p2x0, p2x1);
       if (!b1.detected || !b2.detected) continue;
+
+      // Reject continuous arena skies (like Jade's Desert blue sky!) that also flood the center timer gap (46%..54%)
+      const midX0 = Math.floor(w * 0.46);
+      const midX1 = Math.floor(w * 0.54);
+      let midFill = 0;
+      const rowOffset = y * w * 4;
+      for (let x = midX0; x < midX1; x++) {
+        const idx = rowOffset + x * 4;
+        if (this._isHealthFill(data[idx], data[idx + 1], data[idx + 2])) midFill++;
+      }
+      if (midFill / Math.max(1, midX1 - midX0) >= 0.72) continue;
 
       // Strongly prefer rows that actually contain live health fill (rejects pure-red sky bands!)
       const hasLiveFill = (b1.fill > 0 ? 1 : 0) + (b2.fill > 0 ? 1 : 0);

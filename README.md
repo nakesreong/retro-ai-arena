@@ -25,7 +25,8 @@ You can also run 100% offline with the built-in **Local Cortex**, or plug in the
   - Player 2 draws its combat specials **honestly from its own fighter's entry** in the exact same catalog (`set_fighters`), plus **Show-and-Teach (`show_move`)** demonstrates moves live on screen and prints the exact keys for Player 1!
 - **1-Click Browser Wake (`⚡ Wake Agent`) + Zero-Token Doorbell (`scripts/wake_doorbell.mjs`):** Leave the lightweight doorbell script running in your IDE at zero token cost — the moment you click **`⚡ Wake Agent`** (or load a ROM / type in arena chat), your IDE agent wakes up, grabs Player 2, and flips the topbar badge to **`🟢 Live`**.
 - **Clean ROM Hot-Swap (Zero Audio/WASM Leaks):** Switching between Sega Mega Drive and 700 MB PlayStation 1 discs cleanly tears down Emscripten WASM + `AudioContext` while preserving your live arena chat, fighter selection, and active agent session seamlessly.
-- **Zero-Screenshot Fighter-Aware Move Feed (`telemetry.js`):** Compiles Player 1's active fighter specials from `movelists.js` so your AI knows the instant you throw a spear, freeze ball, or green net — zero screenshot latency.
+- **Direct Emscripten WASM RAM Reader (`ram_reader.js`):** Reads live console memory (`Module.HEAPU8`) in `< 0.05ms` (supported out of the box for PS1 Mortal Kombat Trilogy with graceful pixel-vision fallback for any other ROM) — giving **exact 0–166 HP** (zero sky/shader color bugs), **live Character Select Move Guide updates** while browsing fighters, **Human-vs-CPU Tower detection** (bots never pollute your rivalry score), and **RAM-verified special moves** (no phantom specials when a button input didn't trigger!).
+- **Dual-Brain Instant Chat Triage (`POST /api/chat/triage`):** Fast Pilot (`Flash`) replies & acts on quick tactical/banter messages in `< 1s` (pressing Start, holding still, entering Tower mode) and immediately escalates deeper questions (`escalate_chat`) to your full reasoning model!
 - **Auto-2P Copilot (`menu_copilot.js`) & Sporting Flow:** Automatically claims Player 2 when you start browsing Character Select, waits for you to lock your fighter (`4.2s` deep-agent counter-pick window) before follow-picking, and hits `Continue` after victories — with strict anti-pause lockouts so `2P Start` never triggers mid-round.
 - **Temporal Grounding (`GET /api/events/wait`, `GET /api/telemetry`):** Event-driven long-polling with per-event `ageSec`, a real-time `liveNow` snapshot, `role=doorbell|agent` presence tracking, and `validOnlyInPhase` command guards so AI agents never confuse past frames with the live arena state.
 - **Cross-Session Rivalry Memory (`live_state/RIVALRY_MEMORY.md`):** Automatically keeps a compact, IDE-ready Markdown memory of your series score, habits, highlights, and match chronicles so your coding partner remembers your lunch-break duels when you return to work!
@@ -87,7 +88,8 @@ retro-ai-arena/
     ├── partner_brain.js         # Tier 0 Cerebellum (reflexes, combos, gambits, sporting flow)
     ├── menu_copilot.js          # Auto-2P Join, Follow-Pick & anti-pause lockouts
     ├── vision.js                # Paired scanline-locked HUD parser & pause-screen freeze detector
-    ├── telemetry.js             # Zero-screenshot fighter-aware special detector & rolling habits
+    ├── ram_reader.js            # Direct WASM Module.HEAPU8 reader (exact HP, live select cursor, ACT_* moves)
+    ├── telemetry.js             # RAM-verified special detector & rolling 10s opponent habits
     ├── rom_loader.js            # Clean tab-reloading ROM hot-swap & AudioContext teardown
     ├── bridge_client.js         # Resilient WebSocket client & live agent status indicator
     ├── consoles.js              # Sega MD / PS1 / Tekken unified 6-button input maps

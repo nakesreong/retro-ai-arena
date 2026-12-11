@@ -29,6 +29,7 @@ import {
   loadQuickState
 } from "./romstore.js";
 import { ArenaVision, patchCanvasPreserveDrawingBuffer } from "./vision.js";
+import { ArenaRamReader } from "./ram_reader.js";
 import { CombatTelemetry } from "./telemetry.js";
 import { PartnerVoice } from "./voice.js";
 import { PartnerBrain, TACTIC_LABELS, MOOD_LABELS, GAMBIT_CATALOG } from "./partner_brain.js";
@@ -73,7 +74,6 @@ const leftMovesRail = $("left-moves-rail");
 const tabMovesP1 = $("tab-moves-p1");
 const tabMovesP2 = $("tab-moves-p2");
 const selRailFighter = $("sel-rail-fighter");
-const fighterTabsEl = $("fighter-tabs");
 const movelistBodyEl = $("movelist-body");
 const commentaryRail = $("commentary-rail");
 const feedListEl = $("feed-list");
@@ -151,13 +151,18 @@ let keysDirtyForRunningRom = false;
 let codeToP1Action = buildCodeToP1ActionMap(prefs.preset, prefs.customKeys);
 const tabId = Math.random().toString(36).slice(2, 10);
 let p1ActiveInSession = false;
+let lastRamP1Hp = 100;
+let lastRamP2Hp = 100;
+let lastRamScreen = null;
 
 const t = () => I18N[prefs.lang] || I18N.en;
 
 patchCanvasPreserveDrawingBuffer(emuCanvas);
 const vision = new ArenaVision(emuCanvas);
+const ramReader = new ArenaRamReader();
 const telemetry = new CombatTelemetry();
 const voice = new PartnerVoice();
+window.__arenaRam = () => ramReader.lastSnapshot;
 
 function showPartnerLine(text, { speak = true, forceSpeak = false, pushFeed = true } = {}) {
   if (!text) return;
@@ -342,7 +347,7 @@ const partner = new PartnerBrain({
       localStorage.setItem("arena_p1_fighter", p1Name);
     }
     if (p2Id !== undefined) p2FighterId = p2Id;
-    liveFightersSynced = source === "agent";
+    liveFightersSynced = source === "agent" || source === "ram";
     telemetry.setFighter(p1FighterId || prefs.p1Fighter, currentRomName);
     updateHudFighterLabels();
     renderMoveList();
@@ -791,36 +796,6 @@ function renderMoveList() {
         .join("");
   }
 
-  // Compact pinned quick-access chips (keep rail super clean!)
-  const quickList = roster.filter((f) => f.pinned);
-  if (fighter && !quickList.some((x) => x.id === fighter.id)) {
-    quickList.unshift(fighter);
-  }
-  const topChips = quickList.slice(0, 6);
-  fighterTabsEl.innerHTML = topChips
-    .map((f) => {
-      const cls = ["fighter-tab", f.pinned ? "pinned" : "", fighter && f.id === fighter.id ? "active" : ""]
-        .filter(Boolean)
-        .join(" ");
-      return `<button type="button" class="${cls}" data-fid="${f.id}">${f.pinned ? "★ " : ""}${isRu ? f.ru : f.name}</button>`;
-    })
-    .join("");
-
-  fighterTabsEl.querySelectorAll(".fighter-tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const fid = btn.dataset.fid;
-      if (activeMovesSide === "p1") {
-        p1FighterId = fid;
-        partner.setFighters({ p1: fid, source: "manual" });
-      } else {
-        p2FighterId = fid;
-        partner.setFighters({ p2: fid, source: "manual" });
-      }
-      btn.blur();
-      if (nostalgist) emuCanvas.focus();
-    });
-  });
-
   if (!fighter) {
     movelistBodyEl.innerHTML = `<div class="feed-empty">${tr.movesWaitingP2}</div>`;
     return;
@@ -929,6 +904,10 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
 
     patchCanvasPreserveDrawingBuffer(emuCanvas);
     vision.reset();
+    ramReader.configure(sysId, romName);
+    lastRamP1Hp = 100;
+    lastRamP2Hp = 100;
+    lastRamScreen = null;
 
     // Pass explicit { fileName, fileContent } so Nostalgist preserves exact .cue / Track XX.bin names in Emscripten FS!
     const romEntries = filesArr.map((f) => ({
@@ -1009,29 +988,104 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
 
 function onVisionTick() {
   if (!nostalgist || isPaused) return;
-  const v = vision.sample();
+  const vPix = vision.sample();
+  const ram = ramReader.sample(nostalgist);
+
+  let v = vPix;
+  if (ram.supported) {
+    const p1DeltaHp = ram.roundReset ? 0 : ram.p1Hp - lastRamP1Hp;
+    const p2DeltaHp = ram.roundReset ? 0 : ram.p2Hp - lastRamP2Hp;
+    lastRamP1Hp = ram.p1Hp;
+    lastRamP2Hp = ram.p2Hp;
+
+    v = {
+      ...vPix,
+      inMatch: ram.inMatch,
+      phase: ram.phase,
+      p1Hp: ram.p1Hp,
+      p2Hp: ram.p2Hp,
+      p1DeltaHp,
+      p2DeltaHp,
+      p1X: ram.p1NormX,
+      p2X: ram.p2NormX,
+      distance: ram.distance,
+      p1Airborne: ram.p1Airborne,
+      p2FacesLeft: ram.p2FacesLeft,
+      roundReset: ram.roundReset,
+      roundEnded: ram.roundEnded,
+      roundWinner: ram.roundWinner,
+      ramActive: true,
+      ramScreen: ram.screen,
+      matchMode: ram.matchMode
+    };
+    vision.state.phase = v.phase;
+    vision.state.inMatch = v.inMatch;
+    vision.state.p2FacesLeft = v.p2FacesLeft;
+
+    // Live Character Select & In-Match Fighter Sync directly from console RAM!
+    if (ram.screen === "CHAR_SELECT" || ram.inMatch) {
+      const nextP1 = ram.p1FighterId && ram.p1FighterId !== p1FighterId ? ram.p1FighterId : null;
+      const nextP2 =
+        ram.p2FighterId && ram.p2FighterId !== p2FighterId && (ram.p2Human || ram.inMatch)
+          ? ram.p2FighterId
+          : null;
+      if (nextP1 || nextP2) {
+        partner.setFighters({ p1: nextP1, p2: nextP2, source: "ram" });
+      }
+    }
+
+    // Auto-claim 2P on Character Select the moment RAM enters CHAR_SELECT without P2 active
+    if (ram.screen === "CHAR_SELECT" && !ram.p2Human && partner.enabled && partner.autoJoinP2 && p1ActiveInSession) {
+      partner.menuCopilot.onRamCharSelectNeedsP2();
+    }
+
+    // Emit instant screen_changed transitions (CHAR_SELECT, CONTINUE, VERSUS_OR_LADDER, FIGHTING)
+    if (ram.screen !== lastRamScreen) {
+      const prevScreen = lastRamScreen;
+      lastRamScreen = ram.screen;
+      if (prevScreen !== null && bridge.isOpen() && !document.hidden) {
+        bridge.send({
+          kind: "arena_event",
+          eventType: "screen_changed",
+          payload: {
+            prevScreen,
+            screen: ram.screen,
+            matchMode: ram.matchMode,
+            p1Human: ram.p1Human,
+            p2Human: ram.p2Human,
+            p1Fighter: ram.p1FighterId,
+            p2Fighter: ram.p2FighterId
+          }
+        });
+      }
+    }
+  }
 
   hudP1Hp.style.width = `${v.p1Hp}%`;
   hudP2Hp.style.width = `${v.p2Hp}%`;
   hudP1Val.textContent = v.inMatch ? `${v.p1Hp}%` : "--";
   hudP2Val.textContent = v.inMatch ? `${v.p2Hp}%` : "--";
 
-  partner.tick(v, lastTelemetryPacket, p1ActiveInSession);
-  const telPacket = telemetry.update(v, partner);
+  const activeSession = ram.supported ? ram.p1Human || ram.p2Human : p1ActiveInSession;
+  partner.tick(v, lastTelemetryPacket, activeSession);
+  const telPacket = telemetry.update(v, partner, ram);
   lastTelemetryPacket = telPacket;
 
   const now = performance.now();
-  if (v.roundEnded && v.roundWinner && p1ActiveInSession) {
+  const cpuOpponent = Boolean(ram.supported && !ram.p1Human && ram.p2Human);
+  if (v.roundEnded && v.roundWinner && activeSession && !cpuOpponent) {
     partner.onRoundResult(v.roundWinner);
   }
   // Background tabs never fight over server live state or stream stale frames
   if (bridge.isOpen() && !document.hidden) {
-    if (v.roundEnded && v.roundWinner && p1ActiveInSession) {
+    if (v.roundEnded && v.roundWinner && activeSession) {
       bridge.send({
         kind: "round_end",
         payload: {
           tabId,
-          p1ActiveInSession,
+          p1ActiveInSession: activeSession,
+          cpuOpponent,
+          matchMode: ram.supported ? ram.matchMode : null,
           winner: v.roundWinner,
           p1Hp: v.p1Hp,
           p2Hp: v.p2Hp,
@@ -1042,7 +1096,7 @@ function onVisionTick() {
 
     if (now - lastTelemetrySentAt >= 250) {
       lastTelemetrySentAt = now;
-      bridge.send({ kind: "telemetry", payload: { ...telPacket, tabId, documentHidden: document.hidden, p1ActiveInSession } });
+      bridge.send({ kind: "telemetry", payload: { ...telPacket, tabId, documentHidden: document.hidden, p1ActiveInSession: activeSession } });
     }
 
     if (now - lastStateSentAt >= 450) {
@@ -1052,7 +1106,12 @@ function onVisionTick() {
         payload: {
           tabId,
           documentHidden: document.hidden,
-          p1ActiveInSession,
+          p1ActiveInSession: activeSession,
+          ramActive: Boolean(ram.supported),
+          ramScreen: ram.supported ? ram.screen : null,
+          matchMode: ram.supported ? ram.matchMode : null,
+          p1Human: ram.supported ? ram.p1Human : null,
+          p2Human: ram.supported ? ram.p2Human : null,
           holdStillActive: partner.isHoldingStill(),
           screenStatic: Boolean(v.screenStatic),
           system: activeSystem,

@@ -61,6 +61,25 @@ export class MenuCopilot {
     }
   }
 
+  // Exact emulator RAM signal: we are genuinely on Character Select and P2 hasn't joined yet!
+  onRamCharSelectNeedsP2() {
+    if (!this.hooks.getEnabled() || !this.hooks.getAutoJoin()) return;
+    if (this.hooks.getPhase() !== "OUT_OF_MATCH") return;
+    const now = performance.now();
+    if (this.lastInMatchAt && now - this.lastInMatchAt < 5000) return;
+    if (this.p2AutoJoinedAt && now - this.p2AutoJoinedAt < 4000) return;
+    if (this._joinTimer) return;
+    this.state = "WAIT_P1_PICK";
+    this._joinTimer = setTimeout(async () => {
+      this._joinTimer = null;
+      if (!this.hooks.getEnabled() || !this.hooks.getAutoJoin()) return;
+      if (this.hooks.getPhase() !== "OUT_OF_MATCH") return;
+      await this.hooks.pressStartP2();
+      this.p2AutoJoinedAt = performance.now();
+      this.hooks.onEvent?.("auto_p2_joined", { reason: "ram_char_select" });
+    }, 320);
+  }
+
   onMatchExited() {
     const now = performance.now();
     this.lastMatchEndedAt = now;
