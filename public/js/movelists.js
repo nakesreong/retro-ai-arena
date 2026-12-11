@@ -515,7 +515,7 @@ export const MK_FIGHTERS = defineRoster([
     id: "smoke",
     name: "Smoke",
     ru: "Смоук",
-    aliases: ["human smoke", "cyber smoke", "смоук"],
+    aliases: ["human smoke", "human_smoke", "cyber smoke", "cyber_smoke", "смоук"],
     tipEn: "Spear (← ← LP) + Teleport Uppercut (→ → LK) give terrifying speed and mixups!",
     tipRu: "Гарпун (← ← LP) и Телепорт-апперкот (→ → LK) делают Смоука машиной прессинга!",
     specials: [

@@ -39,7 +39,7 @@ async function main() {
 
   while (true) {
     try {
-      const url = `${BASE_URL}/api/events/wait?since=${since}&types=${WATCH_TYPES}&timeout=25`;
+      const url = `${BASE_URL}/api/events/wait?since=${since}&types=${WATCH_TYPES}&timeout=25&role=doorbell`;
       const data = await fetchJson(url);
       const events = Array.isArray(data?.events) ? data.events : [];
       if (!data?.woke || events.length === 0) continue;

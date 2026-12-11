@@ -3,6 +3,7 @@
 // Contour 2: Cortex (Adaptive Strategy + Live Agent Bridge + Optional Official Gemini 3.8 / Local Ollama)
 
 import { CONSOLES, getActionToRetroPad } from "./consoles.js";
+import { MenuCopilot } from "./menu_copilot.js";
 import {
   findFighterByQuery,
   findMoveByIdOrKey,
@@ -543,18 +544,17 @@ export class PartnerBrain {
       notes: ""
     };
 
-    // Auto-2P Menu State Machine (STRICTLY only runs when vision.phase === "OUT_OF_MATCH")
-    this._bootAt = 0;
-    this._menuState = "IDLE"; // IDLE | WAIT_INITIAL_JOIN | WAIT_P1_PICK | FOLLOW_PENDING | PICKED | POST_MATCH_CONTINUE
-    this._p1MenuDirs = 0;
-    this._p1MenuConfirms = 0;
-    this._lastP1MenuConfirmAt = 0;
-    this._p2AutoJoinedAt = 0;
-    this._followTimer = null;
-    this._joinTimer = null;
-    this._continueTimer = null;
-    this._continueTimer2 = null;
-    this._agentOverridePickAt = 0;
+    // Modular Auto-2P Menu Copilot (strictly gated with anti-pause lockouts outside live combat)
+    this.menuCopilot = new MenuCopilot({
+      getEnabled: () => this.enabled,
+      getAutoJoin: () => this.autoJoinP2,
+      getAutoFollow: () => this.autoFollowPick,
+      getPhase: () => this.lastVision?.phase || "OUT_OF_MATCH",
+      getCortexProvider: () => this.cortexProvider,
+      pressStartP2: () => this.pressStartP2(),
+      randomPickFighterP2: (opts) => this.randomPickFighterP2(opts),
+      onEvent: (type, payload) => this.onArenaEvent?.(type, payload)
+    });
 
     this.cortexProvider = "agent"; // agent (Antigravity live, zero canned quips) | local | gemini | openai_compat
     this.apiKey = "";
@@ -660,23 +660,12 @@ export class PartnerBrain {
     }
   }
 
+  get _menuState() {
+    return this.menuCopilot.state;
+  }
+
   _clearMenuTimers() {
-    if (this._followTimer) {
-      clearTimeout(this._followTimer);
-      this._followTimer = null;
-    }
-    if (this._joinTimer) {
-      clearTimeout(this._joinTimer);
-      this._joinTimer = null;
-    }
-    if (this._continueTimer) {
-      clearTimeout(this._continueTimer);
-      this._continueTimer = null;
-    }
-    if (this._continueTimer2) {
-      clearTimeout(this._continueTimer2);
-      this._continueTimer2 = null;
-    }
+    this.menuCopilot.clearTimers();
   }
 
   setFighters({ p1 = null, p2 = null, source = "agent" } = {}) {
@@ -688,6 +677,7 @@ export class PartnerBrain {
         this.p1FighterId = f1.id;
         this.p1Fighter = f1.name;
       } else {
+        this.p1FighterId = String(p1).trim().toLowerCase().replace(/\s+/g, "_");
         this.p1Fighter = String(p1);
       }
     }
@@ -697,6 +687,7 @@ export class PartnerBrain {
         this.p2FighterId = f2.id;
         this.p2Fighter = f2.name;
       } else {
+        this.p2FighterId = String(p2).trim().toLowerCase().replace(/\s+/g, "_");
         this.p2Fighter = String(p2);
       }
     }
@@ -710,14 +701,8 @@ export class PartnerBrain {
   }
 
   onRomLoaded(system, romName) {
-    this._clearMenuTimers();
     this.romName = romName || "";
-    this._bootAt = performance.now();
-    this._menuState = "WAIT_P1_BROWSE";
-    this._p1MenuDirs = 0;
-    this._p1MenuConfirms = 0;
-    this._lastP1MenuConfirmAt = 0;
-    this._p2AutoJoinedAt = 0;
+    this.menuCopilot.onRomLoaded();
     this.p1WinStreak = 0;
     this.p2WinStreak = 0;
     this.p1ActiveInSession = false;
@@ -740,96 +725,8 @@ export class PartnerBrain {
     this.onArenaEvent?.("rom_loaded", { system, romName });
   }
 
-  // Called on real physical P1 keypresses while OUT_OF_MATCH:
-  // 1) The moment P1 starts browsing Character Select (first direction press), P2 immediately taps
-  //    2P Start so P2's red cursor appears beside P1 and waits politely!
-  // 2) The moment P1 locks in her fighter (confirm after browsing), P2 waits 1.3s (Live Agent override window)
-  //    then hops to a fighter and locks in right behind her — and re-arms if still OUT_OF_MATCH (2-on-2 support!).
   onP1MenuAction(action) {
-    if (!this.enabled || !this.autoJoinP2) return;
-    if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
-    const now = performance.now();
-    // Ignore early presses during console boot/splash logos or right after a match fades out
-    if (this._bootAt && now - this._bootAt < 5000) return;
-    if (this._lastMatchEndedAt && now - this._lastMatchEndedAt < 3500) return;
-
-    const isDir = action === "UP" || action === "DOWN" || action === "LEFT" || action === "RIGHT";
-    const isConfirm =
-      action === "START" ||
-      action === "LP" ||
-      action === "HP" ||
-      action === "HK" ||
-      action === "LK" ||
-      action === "BLK" ||
-      action === "RUN";
-
-    if (isDir) {
-      this._p1MenuDirs++;
-      // Auto-rearm if we previously picked >6s ago and are still on a select screen (e.g. 2-on-2 / back to select)
-      if (this._menuState === "PICKED" && now - this._p2AutoJoinedAt > 6000) {
-        this._menuState = "WAIT_P1_PICK";
-      }
-      // Only auto-join P2 on directional browse AFTER P1 has entered Character Select (at least 1 confirm on title/menu,
-      // or already returning from a finished match in WAIT_P1_PICK) — prevents P2 hijacking the Main Menu as solo 2P!
-      const p1EnteredSelect = this._p1MenuConfirms >= 1 || this._menuState === "WAIT_P1_PICK";
-      const needJoin = !this._p2AutoJoinedAt || now - this._p2AutoJoinedAt > 20000;
-      if (p1EnteredSelect && needJoin && !this._joinTimer && (this._menuState === "WAIT_P1_BROWSE" || this._menuState === "IDLE" || this._menuState === "WAIT_P1_PICK")) {
-        this._menuState = "WAIT_P1_PICK";
-        this._joinTimer = setTimeout(async () => {
-          this._joinTimer = null;
-          if (!this.enabled || !this.autoJoinP2) return;
-          if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
-          await this.pressStartP2();
-          this._p2AutoJoinedAt = performance.now();
-          this.onArenaEvent?.("auto_p2_joined", { reason: "p1_browsing_select" });
-        }, 320);
-      }
-      return;
-    }
-
-    if (!isConfirm) return;
-    if (now - this._lastP1MenuConfirmAt < 450) return;
-    this._lastP1MenuConfirmAt = now;
-    this._p1MenuConfirms++;
-
-    // Only follow-pick after Player 1 actually browsed with a direction key (prevents false trigger on Title/Intro!),
-    // OR if already joined on select screen and confirmed cleanly.
-    if (this._p1MenuDirs < 1) return;
-    if (!this.autoFollowPick || this._menuState === "FOLLOW_PENDING") return;
-
-    this._menuState = "FOLLOW_PENDING";
-    const lockedAt = now;
-    const dirsSnapshot = this._p1MenuDirs;
-    this._p1MenuDirs = 0;
-
-    this.onArenaEvent?.("p1_fighter_locked", {
-      p1MenuDirs: dirsSnapshot,
-      p1MenuConfirms: this._p1MenuConfirms
-    });
-
-    if (this._followTimer) clearTimeout(this._followTimer);
-    this._followTimer = setTimeout(async () => {
-      this._followTimer = null;
-      if (!this.enabled || !this.autoJoinP2 || !this.autoFollowPick) return;
-      if (this._menuState !== "FOLLOW_PENDING") return;
-      if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
-      // Respect if Live Agent already picked manually during our grace window!
-      if (this._agentOverridePickAt > lockedAt) {
-        this._menuState = "PICKED";
-        return;
-      }
-      // Ensure P2 has joined Character Select if join hasn't fired recently
-      if (!this._p2AutoJoinedAt || performance.now() - this._p2AutoJoinedAt > 20000) {
-        await this.pressStartP2();
-        this._p2AutoJoinedAt = performance.now();
-        await new Promise((r) => setTimeout(r, 420));
-        if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
-      }
-      await this.randomPickFighterP2({ quiet: this.cortexProvider === "agent" });
-      this._menuState = "PICKED";
-      this._p2AutoJoinedAt = performance.now();
-      this.onArenaEvent?.("auto_p2_picked", { mode: "follow_p1" });
-    }, 4200);
+    this.menuCopilot.onP1MenuAction(action);
   }
 
   setEnabled(flag) {
@@ -1309,35 +1206,23 @@ export class PartnerBrain {
     if (!vision.inMatch) {
       if (this.wasInMatch && vision.phase === "OUT_OF_MATCH") {
         this.wasInMatch = false;
-        this._lastMatchEndedAt = performance.now();
         this.activeGambit = null;
         this.releaseAll();
-
-        // Post-match Auto-Continue & Follow-Pick: single clean pulse at 4.5s once the
-        // victory pose fades into PRESS START TO KONTINUE (skips if P1 is already browsing or a round resumed).
-        if (this.enabled && this.autoJoinP2) {
-          this._clearMenuTimers();
-          this._menuState = "POST_MATCH_CONTINUE";
-          this._p1MenuDirs = 0;
-          this._p1MenuConfirms = 0;
-          this._continueTimer = setTimeout(async () => {
-            this._continueTimer = null;
-            if (!this.enabled || !this.autoJoinP2) return;
-            if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
-            if (this._p1MenuDirs > 0 || this._menuState === "FOLLOW_PENDING" || this._menuState === "PICKED") return;
-            await this.pressStartP2();
-            this._p2AutoJoinedAt = performance.now();
-            this._menuState = "WAIT_P1_PICK";
-            this.onArenaEvent?.("auto_p2_continue", { pulse: 1, phase: "OUT_OF_MATCH" });
-          }, 4500);
-        }
+        this.menuCopilot.onMatchExited();
       }
       return;
     }
 
+    // In-game pause screen guard: when canvas is frozen for >1s during a round (e.g. PS1 PAUSED),
+    // freeze Cerebellum & Gambit timers so we NEVER spam WHIFFED gambits or blind inputs into PAUSED!
+    if (vision.screenStatic) {
+      if (this.heldP2.size > 0 || this.macroBusy) this.releaseAll();
+      return;
+    }
+
+    this.menuCopilot.onInMatchTick();
+
     if (!this.wasInMatch || vision.roundReset) {
-      this._clearMenuTimers();
-      this._menuState = "IDLE";
       this.wasInMatch = true;
       this.recentJumps = 0;
       this.consecutiveHitsTaken = 0;
@@ -1684,26 +1569,17 @@ export class PartnerBrain {
         break;
       case "p2_start":
         await this.pressStartP2();
-        this._p2AutoJoinedAt = performance.now();
+        this.menuCopilot.p2AutoJoinedAt = performance.now();
         break;
       case "p2_pick":
-        this._agentOverridePickAt = performance.now();
-        if (this._followTimer) {
-          clearTimeout(this._followTimer);
-          this._followTimer = null;
-        }
+        this.menuCopilot.onAgentManualPick();
         await this.randomPickFighterP2({ quiet: Boolean(cmd.quiet) || this.cortexProvider === "agent" });
-        this._menuState = "PICKED";
+        this.menuCopilot.p2AutoJoinedAt = performance.now();
         break;
       case "p2_steps":
         if (Array.isArray(cmd.steps) && cmd.steps.length > 0) {
-          this._agentOverridePickAt = performance.now();
-          if (this._followTimer) {
-            clearTimeout(this._followTimer);
-            this._followTimer = null;
-          }
+          this.menuCopilot.onAgentManualPick();
           await this.runSequence(cmd.steps);
-          if (this.lastVision?.phase === "OUT_OF_MATCH") this._menuState = "PICKED";
         }
         break;
       case "claim_p2":
@@ -1713,19 +1589,20 @@ export class PartnerBrain {
         if (cmd.autoFollow !== undefined) this.autoFollowPick = Boolean(cmd.autoFollow);
         else this.autoFollowPick = true;
         if (cmd.flow) this.setFlowMode(cmd.flow);
-        // Only tap 2P Start immediately if explicitly requested AND past console boot intro (>14s)
+        // Only tap 2P Start immediately if explicitly requested AND past console boot intro (>14s) and outside live combat
         if (
           cmd.pressStart === true &&
           (!this.lastVision || this.lastVision.phase === "OUT_OF_MATCH") &&
-          (!this._bootAt || performance.now() - this._bootAt > 14000)
+          (!this.menuCopilot.bootAt || performance.now() - this.menuCopilot.bootAt > 14000) &&
+          (!this.menuCopilot.lastInMatchAt || performance.now() - this.menuCopilot.lastInMatchAt > 12000)
         ) {
           await this.pressStartP2();
-          this._p2AutoJoinedAt = performance.now();
+          this.menuCopilot.p2AutoJoinedAt = performance.now();
         }
         if (!this.lastVision || this.lastVision.phase === "OUT_OF_MATCH") {
-          this._menuState = "WAIT_P1_BROWSE";
-          this._p1MenuDirs = 0;
-          this._p1MenuConfirms = 0;
+          this.menuCopilot.state = "WAIT_P1_BROWSE";
+          this.menuCopilot.p1MenuDirs = 0;
+          this.menuCopilot.p1MenuConfirms = 0;
         }
         if (cmd.say) this._say(String(cmd.say), true);
         this.onArenaEvent?.("p2_claimed", { autoJoinP2: this.autoJoinP2, autoFollowPick: this.autoFollowPick });

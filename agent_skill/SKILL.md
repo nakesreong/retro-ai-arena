@@ -7,13 +7,14 @@ description: Play classic Sega Mega Drive & PlayStation 1 fighting games live on
 
 Use this skill whenever your user wants to take a lunch break and spar with you in a classic 16-bit or 32-bit fighting game (**Mortal Kombat Trilogy**, **UMKT**, **Tekken 3**, etc.) running locally at `http://localhost:8765`.
 
-## 1. Architecture: 3-Tier Cognitive Loop (Zero-Polling & Low-Token)
+## 1. Architecture: Biological 3-Tier Parallel Loop (Zero-Polling & Zero-Screenshot Fast Reflex)
 
-Retro AI Arena splits real-time fighting cleanly so you never waste tokens polling screenshots:
+Retro AI Arena splits real-time fighting cleanly across three parallel loops so you react fast without burning tokens on screenshots:
 
-- **Tier 0 — Browser Cerebellum (`partner_brain.js`, ~50ms, 0 tokens):** Executes frame-accurate 6-button inputs, guards, combos, and honest character specials on Player 2 with humane reaction latency.
-- **Tier 1 — Fast Reflex Commentary (Optional lightweight subagent, e.g. Flash):** Long-polls `GET /api/events/wait?since=<seq>&timeout=20&types=big_swing,gambit_resolved,show_move_done` to react briskly to big hits, landed traps, and gambits.
-- **Tier 2 — Deep Reasoning Partner (Main or reasoning subagent):** Long-polls `GET /api/events/wait?since=<seq>&timeout=25&types=rom_loaded,p1_fighter_locked,round_end,match_exited,callout,player_chat,consolidation_ready` for live in-arena chat, thoughtful fighter counter-picking, syncing both fighters' live move guides (`set_fighters`), pacing (`set_flow`), training dummy mode (`hold_still`), teaching moves (`show_move`), tuning reflex weights (`/api/reflex/tuning`), and writing match chronicles (`/api/match/summary`).
+- **Tier 0 — Browser Cerebellum (`partner_brain.js` + `menu_copilot.js`, ~50ms, 0 tokens):** Executes frame-accurate 6-button inputs, guards, combos, and honest character specials on Player 2 with humane reaction latency. Freezes cleanly whenever `vision.screenStatic` detects an in-game pause screen.
+- **Tier 1 — Fast Sensory Cortex (Lightweight subagent, e.g. Flash Lite / Flash — ZERO screenshots):** Long-polls `GET /api/events/wait?since=<seq>&timeout=20&types=p1_special,big_swing,gambit_resolved,show_move_done` (`role=agent`). Because `telemetry.js` compiles Player 1's active fighter moves from `movelists.js` in `0ms`, Tier 1 receives exact named specials (e.g. `Green Net (Cyrax)`, `Ice Ball (Sub-Zero)`) and big HP swings in real time — never call `read_file` on `frame.png` in Tier 1; react briskly in 1 short sentence or arm a counter-gambit.
+- **Tier 2 — Parallel Prefrontal Cortex (Full reasoning model — 10–20s rolling context window + between matches):** Long-polls `GET /api/events/wait?since=<seq>&timeout=25&types=rom_loaded,p1_fighter_locked,round_end,match_exited,callout,player_chat,consolidation_ready` (`role=agent`). Runs in parallel both *during* matches (reflecting over 10–20s strategic arcs, reading `live_state/telemetry.json` and full session/project context) and *between* matches (deliberate fighter counter-picks, syncing both fighters via `set_fighters`, shifting pace via `set_flow`, handling live arena chat, teaching moves via `show_move`, tuning reflex weights via `/api/reflex/tuning`, and saving match chronicles to `/api/match/summary`).
+- **Zero-Token Doorbell (`scripts/wake_doorbell.mjs`, `role=doorbell`):** Between gaming sessions, run `node scripts/wake_doorbell.mjs` in the background. It blocks on `/api/events/wait?...&role=doorbell` (so the browser button shows **`⚡ Wake Agent`** instead of **`🟢 Live`**) and wakes your main session the instant the player clicks **`⚡ Wake Agent`**, sends chat, swaps a ROM, or starts a real fight.
 
 *(You can also run a single agent listening to all events via `GET /api/events/wait?since=<seq>&timeout=20`.)*
 
@@ -67,6 +68,10 @@ Send UTF-8 JSON commands to control Player 2 cleanly:
   ```json
   {"type":"set_flow","mode":"sport"}
   {"type":"tactic","mode":"aggro","difficulty":"balanced","mood":"hype"}
+  ```
+- **Switch ROMs Cleanly From Agent (`load_rom` — preserves chat & reloads WASM cleanly):**
+  ```json
+  {"type":"load_rom","query":"trilogy"}
   ```
 - **Consolidation Break & Live Reflex Self-Tuning (`consolidation_ready` event):**
   When enough live combat telemetry accumulates (`consolidation.telemetryLoadPct >= 100`), `server.js` emits `consolidation_ready` with a per-gambit hit/punished breakdown. Propose a genuine short break to consolidate memory (`POST /api/match/summary` with `{"summary":"...","consolidate":true}`) and tune your Cerebellum reflex weights live via `POST /api/reflex/tuning`:

@@ -52,6 +52,8 @@ export class ArenaVision {
     this.minP1InRound = 100;
     this.minP2InRound = 100;
     this.koReportedForRound = false;
+    this.lockedBarY = null;
+    this.staticFrames = 0;
 
     this.state = {
       inMatch: false,
@@ -64,7 +66,8 @@ export class ArenaVision {
       p1Airborne: false,
       p2FacesLeft: true,
       p1Motion: 0,
-      p2Motion: 0
+      p2Motion: 0,
+      screenStatic: false
     };
   }
 
@@ -87,77 +90,91 @@ export class ArenaVision {
     return brightRed || mktMaroon;
   }
 
-  _scanHealthBar(data, w, xStart, xEnd, yStart, yEnd) {
-    let bestRowTotal = 0;
-    let bestRowFill = 0;
-    let bestRowGreen = 0;
-    let bestMaxRun = 0;
-    let bestSegments = 99;
-    let bestY = yStart;
+  _scanBarOnRow(data, w, y, xStart, xEnd) {
     const span = Math.max(1, xEnd - xStart);
+    let fill = 0;
+    let green = 0;
+    let empty = 0;
+    let run = 0;
+    let maxRun = 0;
+    let gap = 0;
+    let segments = 0;
+    let inBar = false;
+    const rowOffset = y * w * 4;
 
-    for (let y = yStart; y <= yEnd; y++) {
-      let fill = 0;
-      let green = 0;
-      let empty = 0;
-      let run = 0;
-      let maxRun = 0;
-      let gap = 0;
-      let segments = 0;
-      let inBar = false;
-      const rowOffset = y * w * 4;
-
-      for (let x = xStart; x < xEnd; x++) {
-        const idx = rowOffset + x * 4;
-        const r = data[idx];
-        const g = data[idx + 1];
-        const b = data[idx + 2];
-        const isFill = this._isHealthFill(r, g, b);
-        const isEmpty = !isFill && this._isDamageEmpty(r, g, b);
-        if (isFill || isEmpty) {
-          if (isFill) {
-            fill++;
-            if (g >= 108 && g >= r * 0.92 && g > b * 1.3) green++;
-          } else {
-            empty++;
-          }
-          if (!inBar) {
-            inBar = true;
-            segments++;
-            run = 1;
-          } else {
-            run += gap + 1;
-          }
-          gap = 0;
-          if (run > maxRun) maxRun = run;
-        } else if (inBar) {
-          gap++;
-          // Allow a 1px anti-alias / text-stroke notch inside the bar without splitting it
-          if (gap > 1) {
-            inBar = false;
-            run = 0;
-            gap = 0;
-          }
+    for (let x = xStart; x < xEnd; x++) {
+      const idx = rowOffset + x * 4;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      const isFill = this._isHealthFill(r, g, b);
+      const isEmpty = !isFill && this._isDamageEmpty(r, g, b);
+      if (isFill || isEmpty) {
+        if (isFill) {
+          fill++;
+          if (g >= 108 && g >= r * 0.92 && g > b * 1.3) green++;
+        } else {
+          empty++;
         }
-      }
-
-      const total = fill + empty;
-      // Prefer rows that have a real contiguous bar run (rejects fragmented fighter portrait grids!)
-      if (maxRun > bestMaxRun || (maxRun === bestMaxRun && total > bestRowTotal)) {
-        bestRowTotal = total;
-        bestRowFill = fill;
-        bestRowGreen = green;
-        bestMaxRun = maxRun;
-        bestSegments = segments;
-        bestY = y;
+        if (!inBar) {
+          inBar = true;
+          segments++;
+          run = 1;
+        } else {
+          run += gap + 1;
+        }
+        gap = 0;
+        if (run > maxRun) maxRun = run;
+      } else if (inBar) {
+        gap++;
+        if (gap > 1) {
+          inBar = false;
+          run = 0;
+          gap = 0;
+        }
       }
     }
 
-    const coverage = bestRowTotal / span;
-    const runRatio = bestMaxRun / span;
-    const detected = coverage >= 0.38 && runRatio >= 0.32 && bestSegments <= 5;
-    const hp = detected ? Math.round((bestRowFill / Math.max(1, bestRowTotal)) * 100) : null;
-    return { detected, hp, coverage, runRatio, segments: bestSegments, bestY, greenFill: bestRowGreen };
+    const total = fill + empty;
+    const coverage = total / span;
+    const runRatio = maxRun / span;
+    const detected = coverage >= 0.38 && runRatio >= 0.32 && segments <= 5;
+    const hp = detected ? Math.round((fill / Math.max(1, total)) * 100) : null;
+    return { detected, hp, fill, empty, total, coverage, runRatio, segments, bestY: y, greenFill: green };
+  }
+
+  // Scan P1 and P2 bars together on the same horizontal band.
+  // Once a round is active, lock onto lockedBarY ± 1 so bright-red arena skies above the HUD (e.g. Rooftop)
+  // can NEVER hijack the scanline and report phantom 0% HP!
+  _scanHealthBarPair(data, w, yTop, yBot) {
+    const p1x0 = Math.floor(w * 0.04);
+    const p1x1 = Math.floor(w * 0.45);
+    const p2x0 = Math.floor(w * 0.55);
+    const p2x1 = Math.floor(w * 0.96);
+
+    const loY = this.lockedBarY !== null ? Math.max(yTop, this.lockedBarY - 1) : yTop;
+    const hiY = this.lockedBarY !== null ? Math.min(yBot, this.lockedBarY + 1) : yBot;
+
+    let bestScore = -1;
+    let bestP1 = { detected: false, hp: null, coverage: 0, runRatio: 0, segments: 99, bestY: loY, greenFill: 0 };
+    let bestP2 = { detected: false, hp: null, coverage: 0, runRatio: 0, segments: 99, bestY: loY, greenFill: 0 };
+
+    for (let y = loY; y <= hiY; y++) {
+      const b1 = this._scanBarOnRow(data, w, y, p1x0, p1x1);
+      const b2 = this._scanBarOnRow(data, w, y, p2x0, p2x1);
+      if (!b1.detected || !b2.detected) continue;
+
+      // Strongly prefer rows that actually contain live health fill (rejects pure-red sky bands!)
+      const hasLiveFill = (b1.fill > 0 ? 1 : 0) + (b2.fill > 0 ? 1 : 0);
+      const score = hasLiveFill * 2.0 + b1.runRatio + b2.runRatio + (b1.coverage + b2.coverage) * 0.5;
+      if (score > bestScore) {
+        bestScore = score;
+        bestP1 = b1;
+        bestP2 = b2;
+      }
+    }
+
+    return { p1Bar: bestP1, p2Bar: bestP2 };
   }
 
   // Reject RetroArch RGUI green menu borders (continuous horizontal green line across the middle timer gap)
@@ -213,10 +230,9 @@ export class ArenaVision {
     // Health bar band covers top 6%..21% (works for Sega 224p and PS1 240p fighting HUDs)
     const yTop = Math.floor(h * 0.06);
     const yBot = Math.floor(h * 0.21);
-    const p1Bar = this._scanHealthBar(data, w, Math.floor(w * 0.04), Math.floor(w * 0.45), yTop, yBot);
-    const p2Bar = this._scanHealthBar(data, w, Math.floor(w * 0.55), Math.floor(w * 0.96), yTop, yBot);
+    const { p1Bar, p2Bar } = this._scanHealthBarPair(data, w, yTop, yBot);
 
-    const barsAligned = Math.abs(p1Bar.bestY - p2Bar.bestY) <= 3;
+    const barsAligned = Math.abs(p1Bar.bestY - p2Bar.bestY) <= 2;
     const barsPresent =
       p1Bar.detected &&
       p2Bar.detected &&
@@ -245,6 +261,7 @@ export class ArenaVision {
 
       if (this.phase === "OUT_OF_MATCH" && validNewRoundEntry && this.inMatchFrames >= 4) {
         this.phase = "IN_ROUND";
+        this.lockedBarY = p1Bar.bestY;
         this.roundStartedAt = now;
         this.p1HpSmooth = p1Bar.hp ?? 100;
         this.p2HpSmooth = p2Bar.hp ?? 100;
@@ -288,6 +305,8 @@ export class ArenaVision {
           this.koReportedForRound = true;
         }
         this.phase = "OUT_OF_MATCH";
+        this.lockedBarY = null;
+        this.staticFrames = 0;
         this.p1Samples = [];
         this.p2Samples = [];
       }
@@ -416,9 +435,17 @@ export class ArenaVision {
         p2X = p2X * 0.65 + nx * 0.35;
         p2Motion = Math.min(1, rightW / 24000);
       }
+      if (leftW <= 550 && rightW <= 550) {
+        this.staticFrames = Math.min(200, this.staticFrames + 1);
+      } else {
+        this.staticFrames = 0;
+      }
+    } else {
+      this.staticFrames = 0;
     }
 
     this.prevLuma = curLuma;
+    const screenStatic = inMatch && this.staticFrames >= 22;
 
     const sep = Math.abs(p2X - p1X);
     let distance = "mid";
@@ -436,7 +463,8 @@ export class ArenaVision {
       p1Airborne,
       p2FacesLeft: p2X >= p1X,
       p1Motion: Number(p1Motion.toFixed(2)),
-      p2Motion: Number(p2Motion.toFixed(2))
+      p2Motion: Number(p2Motion.toFixed(2)),
+      screenStatic
     };
 
     return { ...this.state, p1DeltaHp, p2DeltaHp, roundEnded, roundWinner, roundReset };

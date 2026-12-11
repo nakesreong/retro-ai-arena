@@ -2,14 +2,13 @@
 
 **Play classic 16-bit & 32-bit fighting games alongside your AI partner — right in your browser or fullscreen on your phone.**
 
-Most retro emulators give you a faceless, input-reading 1995 CPU that cheats on frame 0 and never speaks a word. **Retro AI Arena** flips the script: it puts a customizable, personality-driven **AI Partner** on Player 2 using a neurobiology-inspired **Two-Contour Brain**:
+Most retro emulators give you a faceless, input-reading 1995 CPU that cheats on frame 0 and never speaks a word. **Retro AI Arena** flips the script: it puts your own AI coding partner on Player 2 using a neurobiology-inspired **Three-Tier Parallel Brain**:
 
-1. **Cerebellum (Reflexes — 0–16 ms local loop):** Reads the live fighting HUD and arena motion directly from the emulator canvas, then executes authentic multi-frame 6-button inputs on Player 2 with **humane reaction latency** (`Chill`, `Balanced`, or `Fierce`) — no unfair zero-frame input reading.
-2. **Cortex (Personality & Strategy):** Tracks your patterns (jump-ins, aggression, HP leads), shifts tactics dynamically (`Adaptive`, `Playful`, `Pressure`, `Zoning`, `Anti-Air`, `Defensive`), and talks back in real time — powered either by:
-   - **100% Offline Local Cortex** (built-in adaptive heuristics + EN/RU banter across 3 personas, zero API calls),
-   - **Official Google Gemini API** (your own [Google AI Studio](https://aistudio.google.com/) API key),
-   - **Local LLM / OpenAI-Compatible API** (e.g., Ollama / LM Studio on your own GPU), or
-   - **Local Agent Bridge (`localhost:8765`)** so your AI coding/agent IDE (**Google Antigravity**, Claude Code, Codex, Cursor, or scripts) can watch `live_state/frame.png` + `match_state.json` and coach, banter, or throw moves right from your chat session!
+1. **Tier 0 — Cerebellum (`50 ms` local loop, 0 tokens):** Reads live HP bars and arena spacing from the emulator canvas (with pause-screen freeze guards and scanline-locked HUD tracking), executes authentic multi-frame 6-button inputs, combos, and gambits on Player 2 with **humane reaction latency** (`Chill`, `Balanced`, `Fierce`) — zero frame-0 input-reading cheats.
+2. **Tier 1 — Fast Sensory Cortex (Optional lightweight model, e.g. Flash Lite / Flash, `< 1s`, zero screenshots):** Subscribes to **zero-screenshot fighter-aware move telemetry** (`p1_special`, `big_swing`, `gambit_resolved` — e.g. instantly recognizing Cyrax's `Green Net` or Sub-Zero's `Ice Ball` in `0 ms` directly from the fighter's movelist) so it reacts briskly to live specials and big trades without waiting on slow frame captures.
+3. **Tier 2 — Parallel Prefrontal Cortex (Full reasoning model, 10–20s rolling context window + between matches):** Runs in parallel with your full project/session context and `RIVALRY_MEMORY.md` — picks fighters with intent, adapts pacing (`Sport`, `Predator`, `Sensei`, `Fixed`), talks with you in the live arena chat, teaches moves on screen, tunes its own Cerebellum reflex weights, and remembers who won when you return to work.
+
+You can also run 100% offline with the built-in **Local Cortex**, or plug in the **Official Google Gemini API** or **Local Ollama / LM Studio**.
 
 ---
 
@@ -24,11 +23,14 @@ Most retro emulators give you a faceless, input-reading 1995 CPU that cheats on 
 - **Symmetrical Dynamic Move Guides (`1P` Left Rail + Honest `2P` Repertoire):**
   - Left-side collapsible move rail covers **28 Mortal Kombat Trilogy / UMKT fighters** and **10 Tekken 3 / Tekken 1 fighters** (auto-switches roster when you load Tekken!), dynamically translating **both directions and strikes** into Player 1's actual custom keyboard binds (`WASD + Arrows`, etc.).
   - Player 2 draws its combat specials **honestly from its own fighter's entry** in the exact same catalog (`set_fighters`), plus **Show-and-Teach (`show_move`)** demonstrates moves live on screen and prints the exact keys for Player 1!
-- **Auto-2P Copilot & Sporting Flow:** Automatically claims Player 2 when you start browsing Character Select, waits for you to lock your fighter (`4.2s` deep-agent counter-pick window) before follow-picking, and hits `Continue` after victories — with dynamic `Sport`, `Predator`, `Sensei`, and `Fixed` pacing.
-- **Temporal Grounding + Lightweight Telemetry (`GET /api/events/wait`, `GET /api/telemetry`):** Event-driven long-polling (zero wasted polling tokens!) with per-event `ageSec`, a real-time `liveNow` snapshot, and `validOnlyInPhase` command guards so AI agents never confuse past frames with the live arena state.
+- **1-Click Browser Wake (`⚡ Wake Agent`) + Zero-Token Doorbell (`scripts/wake_doorbell.mjs`):** Leave the lightweight doorbell script running in your IDE at zero token cost — the moment you click **`⚡ Wake Agent`** (or load a ROM / type in arena chat), your IDE agent wakes up, grabs Player 2, and flips the topbar badge to **`🟢 Live`**.
+- **Clean ROM Hot-Swap (Zero Audio/WASM Leaks):** Switching between Sega Mega Drive and 700 MB PlayStation 1 discs cleanly tears down Emscripten WASM + `AudioContext` while preserving your live arena chat, fighter selection, and active agent session seamlessly.
+- **Zero-Screenshot Fighter-Aware Move Feed (`telemetry.js`):** Compiles Player 1's active fighter specials from `movelists.js` so your AI knows the instant you throw a spear, freeze ball, or green net — zero screenshot latency.
+- **Auto-2P Copilot (`menu_copilot.js`) & Sporting Flow:** Automatically claims Player 2 when you start browsing Character Select, waits for you to lock your fighter (`4.2s` deep-agent counter-pick window) before follow-picking, and hits `Continue` after victories — with strict anti-pause lockouts so `2P Start` never triggers mid-round.
+- **Temporal Grounding (`GET /api/events/wait`, `GET /api/telemetry`):** Event-driven long-polling with per-event `ageSec`, a real-time `liveNow` snapshot, `role=doorbell|agent` presence tracking, and `validOnlyInPhase` command guards so AI agents never confuse past frames with the live arena state.
 - **Cross-Session Rivalry Memory (`live_state/RIVALRY_MEMORY.md`):** Automatically keeps a compact, IDE-ready Markdown memory of your series score, habits, highlights, and match chronicles so your coding partner remembers your lunch-break duels when you return to work!
 - **CRT Tube / Crisp Pixel / Soft Retro Filters** so 90s digitized sprites look rich and alive on modern monitors
-- **Customizable AI Partner Identity & Bilingual UI (`EN / RU`):** Name Player 1 and your AI Partner, pick or customize their personality, and use `2P Start` + `Pick 2P` to have your AI join 2-Player Versus matches seamlessly
+- **Customizable AI Partner Identity & Bilingual UI (`EN / RU`):** Name Player 1 and your AI Partner, pick or customize their personality, and optionally use manual `2P Start` / `Pick 2P` inside Settings (`⚙️`) for exotic ROMs.
 - **Quick Save / Load States** (`F5` / `F8`) & offline `IndexedDB` caching
 
 ---
@@ -63,9 +65,34 @@ Want to take a 10-minute break from debugging, trade uppercuts with your IDE cod
    ```markdown
    - Shared game memory: read `retro-ai-arena/live_state/RIVALRY_MEMORY.md` to remember our recent Retro AI Arena matches and series score.
    ```
-3. **Optional Dual-Stream Setup (Fast Reflex + Deep Strategist):**
-   - **Fast tier (e.g. Flash):** Listens to `GET /api/events/wait?types=big_swing,gambit_resolved,show_move_done` for snappy mid-round commentary and gambits.
-   - **Deep reasoning tier:** Listens to `GET /api/events/wait?types=rom_loaded,p1_fighter_locked,round_end,match_exited,callout` to inspect `frame.png`, sync both move guides (`set_fighters`), make cheeky counter-picks (like picking Kano into Sonya), and save match chronicles to `RIVALRY_MEMORY.md`.
+3. **Zero-Token Doorbell (`scripts/wake_doorbell.mjs`):**
+   Your IDE agent can run `node scripts/wake_doorbell.mjs` in the background (`0` tokens, `0%` CPU). Clicking **`⚡ Wake Agent`** in the browser (or starting a fight / typing in arena chat) wakes the agent immediately.
+4. **Parallel Dual-Stream Setup (Fast Sensory + Parallel Prefrontal):**
+   - **Fast Sensory (e.g. Flash Lite / Flash — zero screenshots):** Listens to `GET /api/events/wait?types=p1_special,big_swing,gambit_resolved,show_move_done` and reacts in `< 1s` to live specials and big swings without touching `frame.png`.
+   - **Parallel Prefrontal (Full reasoning model — 10–20s context window + between matches):** Listens to `GET /api/events/wait?types=rom_loaded,p1_fighter_locked,round_end,match_exited,callout,player_chat,consolidation_ready` with full awareness of your week/projects + `RIVALRY_MEMORY.md` to sync both fighters (`set_fighters`), counter-pick, shift pacing (`sport`/`predator`/`mentor`), chat live, and write match chronicles.
+
+---
+
+## 🏗️ Modular Architecture
+
+```text
+retro-ai-arena/
+├── server.js                    # Localhost bridge, WS relay, live agent presence, RIVALRY_MEMORY.md
+├── scripts/
+│   ├── setup-cores.mjs          # Fetches official open-source RetroArch WASM cores
+│   └── wake_doorbell.mjs        # Zero-token reactive doorbell for IDE agents
+├── agent_skill/SKILL.md         # Drop-in skill for Antigravity / Claude Code / Codex / Cursor
+└── public/js/
+    ├── app.js                   # UI orchestrator & emulator lifecycle
+    ├── partner_brain.js         # Tier 0 Cerebellum (reflexes, combos, gambits, sporting flow)
+    ├── menu_copilot.js          # Auto-2P Join, Follow-Pick & anti-pause lockouts
+    ├── vision.js                # Paired scanline-locked HUD parser & pause-screen freeze detector
+    ├── telemetry.js             # Zero-screenshot fighter-aware special detector & rolling habits
+    ├── rom_loader.js            # Clean tab-reloading ROM hot-swap & AudioContext teardown
+    ├── bridge_client.js         # Resilient WebSocket client & live agent status indicator
+    ├── consoles.js              # Sega MD / PS1 / Tekken unified 6-button input maps
+    └── movelists.js             # 28 MK Trilogy + 10 Tekken fighters (shared 1P guide & 2P pool)
+```
 
 ---
 

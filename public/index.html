@@ -28,8 +28,7 @@
 
         <div class="control-group">
           <button id="btn-partner-toggle" class="btn btn-partner active">🎮 AI 2P: ON</button>
-          <button id="btn-p2-start" class="btn btn-ghost" disabled>2P Start</button>
-          <button id="btn-p2-pick" class="btn btn-ghost" disabled>🎲 Pick 2P</button>
+          <button id="btn-wake-agent" class="btn btn-wake" title="Wake your AI agent in Antigravity / IDE">⚡ Wake Agent</button>
           <select id="sel-difficulty" class="select-compact">
             <option value="kitten" selected>Chill</option>
             <option value="balanced">🔥 Balanced</option>
@@ -176,10 +175,7 @@
       <aside class="commentary-rail" id="commentary-rail">
         <div class="rail-header">
           <h2 id="feed-title">💬 Live Partner Feed</h2>
-          <div class="rail-header-actions">
-            <button id="btn-callout" class="btn btn-partner btn-xs" title="Wake AI partner from browser">📣 Wake</button>
-            <button id="btn-close-feed" class="btn btn-ghost">✕</button>
-          </div>
+          <button id="btn-close-feed" class="btn btn-ghost">✕</button>
         </div>
         <div class="feed-list" id="feed-list">
           <div class="feed-empty" id="feed-empty">Start a match — your AI partner's commentary appears live right here!</div>
@@ -376,6 +372,13 @@
             <input type="checkbox" id="chk-auto-follow-pick" checked />
             <span id="chk-auto-follow-label">Wait for Player 1's fighter pick, then follow-pick right behind</span>
           </label>
+          <div class="manual-p2-row">
+            <span id="lbl-manual-p2" class="setting-note">Manual 2P fallback (for exotic ROMs):</span>
+            <div class="manual-p2-btns">
+              <button id="btn-p2-start" class="btn btn-ghost btn-xs" type="button" disabled>2P Start</button>
+              <button id="btn-p2-pick" class="btn btn-ghost btn-xs" type="button" disabled>🎲 Pick 2P</button>
+            </div>
+          </div>
         </div>
 
         <div class="setting-block">

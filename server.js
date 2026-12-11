@@ -271,6 +271,49 @@ function addDossierHighlight(text) {
 let arenaEventSeq = 0;
 const recentArenaEvents = [];
 const eventWaiters = new Set();
+let lastAgentActivityMs = 0;
+let lastBroadcastAgentActive = null;
+let lastBroadcastDoorbellArmed = null;
+let agentGraceTimer = null;
+
+function getAgentStatus(nowMs = Date.now()) {
+  let agentWaiters = 0;
+  let doorbellWaiters = 0;
+  for (const w of eventWaiters) {
+    if (w.role === "doorbell") doorbellWaiters++;
+    else agentWaiters++;
+  }
+  const withinGrace = lastAgentActivityMs > 0 && nowMs - lastAgentActivityMs < 12000;
+  const agentActive = agentWaiters > 0 || withinGrace;
+  return {
+    agentActive,
+    agentCount: agentWaiters,
+    doorbellArmed: doorbellWaiters > 0,
+    lastAgentActivityAt: lastAgentActivityMs ? new Date(lastAgentActivityMs).toISOString() : null
+  };
+}
+
+function broadcastAgentStatusIfChanged() {
+  const status = getAgentStatus();
+  if (status.agentActive !== lastBroadcastAgentActive || status.doorbellArmed !== lastBroadcastDoorbellArmed) {
+    lastBroadcastAgentActive = status.agentActive;
+    lastBroadcastDoorbellArmed = status.doorbellArmed;
+    broadcastMessage({ kind: "agent_status", ...status });
+  }
+  if (status.agentActive && status.agentCount === 0 && lastAgentActivityMs > 0) {
+    if (agentGraceTimer) clearTimeout(agentGraceTimer);
+    const remainMs = Math.max(250, 12200 - (Date.now() - lastAgentActivityMs));
+    agentGraceTimer = setTimeout(() => {
+      agentGraceTimer = null;
+      broadcastAgentStatusIfChanged();
+    }, remainMs);
+  }
+}
+
+function noteAgentActivity() {
+  lastAgentActivityMs = Date.now();
+  broadcastAgentStatusIfChanged();
+}
 
 function emitArenaEvent(type, data = {}) {
   const nowMs = Date.now();
@@ -292,30 +335,42 @@ function emitArenaEvent(type, data = {}) {
   return ev;
 }
 
-function waitForArenaEvents({ since = 0, types = null, timeoutMs = 20000 }) {
+function waitForArenaEvents({ since = 0, types = null, timeoutMs = 20000, role = "agent", req = null }) {
+  const isDoorbell = role === "doorbell";
+  if (!isDoorbell) noteAgentActivity();
+
   const matches = recentArenaEvents.filter((e) => e.seq > since && (!types || types.has(e.type)));
   if (matches.length > 0) {
     return Promise.resolve({ woke: true, events: matches });
   }
   return new Promise((resolve) => {
+    const cleanupAndResolve = (payload) => {
+      if (!eventWaiters.has(waiter)) return;
+      eventWaiters.delete(waiter);
+      clearTimeout(waiter.timer);
+      if (req && waiter.onClose) req.off("close", waiter.onClose);
+      if (!isDoorbell) lastAgentActivityMs = Date.now();
+      broadcastAgentStatusIfChanged();
+      resolve(payload);
+    };
     const waiter = {
       since,
       types,
+      role: isDoorbell ? "doorbell" : "agent",
       timer: null,
+      onClose: null,
       resolve: () => {
-        if (!eventWaiters.has(waiter)) return;
-        eventWaiters.delete(waiter);
-        clearTimeout(waiter.timer);
         const list = recentArenaEvents.filter((e) => e.seq > since && (!types || types.has(e.type)));
-        resolve({ woke: list.length > 0, events: list });
+        cleanupAndResolve({ woke: list.length > 0, events: list });
       }
     };
+    waiter.onClose = () => cleanupAndResolve({ woke: false, events: [] });
+    if (req) req.on("close", waiter.onClose);
     waiter.timer = setTimeout(() => {
-      if (!eventWaiters.has(waiter)) return;
-      eventWaiters.delete(waiter);
-      resolve({ woke: false, events: [] });
+      cleanupAndResolve({ woke: false, events: [] });
     }, timeoutMs);
     eventWaiters.add(waiter);
+    broadcastAgentStatusIfChanged();
   });
 }
 
@@ -547,7 +602,7 @@ let latestState = {
   distance: "mid",
   p1Airborne: false,
   partnerEnabled: true,
-  partnerName: "Tiger",
+  partnerName: "Partner AI",
   playerName: "Player 1",
   difficulty: "kitten",
   tactic: "adaptive",
@@ -867,6 +922,7 @@ const server = http.createServer(async (req, res) => {
 
   // API Endpoints
   if (req.method === "GET" && pathname === "/api/info") {
+    const agentStatus = getAgentStatus();
     return sendJson(res, 200, {
       name: "Retro AI Arena",
       port: PORT,
@@ -877,7 +933,9 @@ const server = http.createServer(async (req, res) => {
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
       openaiCompatConfigured: Boolean(process.env.CORTEX_OPENAI_URL),
       localPersonaLoaded: Boolean(loadLocalPersona()),
-      romsCount: listLocalRoms().length
+      romsCount: listLocalRoms().length,
+      agentActive: agentStatus.agentActive,
+      agentStatus
     });
   }
 
@@ -890,6 +948,7 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && pathname === "/api/state") {
     const nowMs = Date.now();
+    const agentStatus = getAgentStatus(nowMs);
     return sendJson(res, 200, {
       ...latestState,
       serverNowIso: new Date(nowMs).toISOString(),
@@ -898,7 +957,9 @@ const server = http.createServer(async (req, res) => {
       wsClients: wsClients.size,
       hasFrame: Boolean(latestFrameBuffer),
       frameUpdatedAt: latestFrameUpdatedAt,
-      eventSeq: arenaEventSeq
+      eventSeq: arenaEventSeq,
+      agentActive: agentStatus.agentActive,
+      agentStatus
     });
   }
 
@@ -1000,12 +1061,14 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && pathname === "/api/events/wait") {
     const since = Math.max(0, Number(reqUrl.searchParams.get("since") || 0));
     const timeoutSec = Math.min(45, Math.max(1, Number(reqUrl.searchParams.get("timeout") || 20)));
+    const role = (reqUrl.searchParams.get("role") || "agent").toLowerCase();
     const typesParam = (reqUrl.searchParams.get("types") || "").trim();
     const types = typesParam
       ? new Set(typesParam.split(",").map((s) => s.trim()).filter(Boolean))
       : null;
 
-    const result = await waitForArenaEvents({ since, types, timeoutMs: timeoutSec * 1000 });
+    const result = await waitForArenaEvents({ since, types, timeoutMs: timeoutSec * 1000, role, req });
+    if (res.writableEnded || req.destroyed) return;
     const nowMs = Date.now();
     const groundedEvents = result.events.map((e) => {
       const evMs = e.tsMs || Date.parse(e.ts) || nowMs;
@@ -1096,6 +1159,7 @@ const server = http.createServer(async (req, res) => {
   // Local Agent Bridge command endpoint (both /api/partner/command and legacy /api/tiger/command)
   if (req.method === "POST" && (pathname === "/api/partner/command" || pathname === "/api/tiger/command")) {
     try {
+      noteAgentActivity();
       const cmd = await readJsonBody(req);
       // Optional temporal phase guard: skip stale tactical commands if match phase changed in transit
       if (cmd.validOnlyInPhase) {
@@ -1204,6 +1268,7 @@ wss.on("connection", (ws) => {
   ws.send(JSON.stringify({ kind: "hello", message: "Local Agent Bridge Connected" }));
   ws.send(JSON.stringify({ kind: "dossier", payload: sessionDossier }));
   ws.send(JSON.stringify({ kind: "command", type: "tune_reflex", tuning: reflexTuning }));
+  ws.send(JSON.stringify({ kind: "agent_status", ...getAgentStatus() }));
 
   ws.on("message", (raw) => {
     try {
