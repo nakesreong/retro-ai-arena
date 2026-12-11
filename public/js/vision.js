@@ -74,14 +74,17 @@ export class ArenaVision {
     const brightGreen = g >= 108 && g >= r * 0.92 && g > b * 1.3;
     // Tekken 3 glowing cyan/teal health bar (e.g. RGB 21,163,159 .. 77,253,249)
     const brightCyan = g >= 135 && b >= 130 && g > r * 1.55 && b > r * 1.5;
-    // Deep royal-blue (MKT/UMKT) tightened so Jade's Desert / Waterfront pale sky never freezes HP at 100%
-    const brightBlue = b >= 135 && b > r * 1.75 && b > g * 1.42 && r < 95 && g < 118;
+    // Deep royal-blue (MKT/UMKT live & dimmed pause) tightened so Jade's Desert / Waterfront pale sky never freezes HP at 100%
+    const brightBlue = b >= 108 && b > r * 1.75 && b > g * 1.42 && r < 95 && g < 115;
     const brightYellow = r >= 170 && g >= 155 && b < 85;
     return brightGreen || brightCyan || brightBlue || brightYellow;
   }
 
   _isDamageEmpty(r, g, b) {
-    return r >= 95 && r > g * 1.65 && r > b * 1.65;
+    const brightRed = r >= 95 && r > g * 1.65 && r > b * 1.65;
+    // PS1 MK Trilogy depleted health bar is deep maroon (RGB ~82,0,16 live / ~41,0,8 paused)
+    const mktMaroon = r >= 36 && g <= 26 && b <= 28 && r > g * 2.4 && r > b * 2.2;
+    return brightRed || mktMaroon;
   }
 
   _scanHealthBar(data, w, xStart, xEnd, yStart, yEnd) {

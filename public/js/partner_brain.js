@@ -749,8 +749,9 @@ export class PartnerBrain {
     if (!this.enabled || !this.autoJoinP2) return;
     if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
     const now = performance.now();
-    // Ignore early presses during console boot/splash logos
+    // Ignore early presses during console boot/splash logos or right after a match fades out
     if (this._bootAt && now - this._bootAt < 5000) return;
+    if (this._lastMatchEndedAt && now - this._lastMatchEndedAt < 3500) return;
 
     const isDir = action === "UP" || action === "DOWN" || action === "LEFT" || action === "RIGHT";
     const isConfirm =
@@ -1308,12 +1309,12 @@ export class PartnerBrain {
     if (!vision.inMatch) {
       if (this.wasInMatch && vision.phase === "OUT_OF_MATCH") {
         this.wasInMatch = false;
+        this._lastMatchEndedAt = performance.now();
         this.activeGambit = null;
         this.releaseAll();
 
-        // Post-match Auto-Continue & Follow-Pick: safe double-pulse at 3.2s + 5.8s
-        // (covers both quick victories and longer Fatality/victory poses before PRESS START TO KONTINUE).
-        // Pulse #2 skips cleanly if P1 already started browsing Character Select or a match started!
+        // Post-match Auto-Continue & Follow-Pick: single clean pulse at 4.5s once the
+        // victory pose fades into PRESS START TO KONTINUE (skips if P1 is already browsing or a round resumed).
         if (this.enabled && this.autoJoinP2) {
           this._clearMenuTimers();
           this._menuState = "POST_MATCH_CONTINUE";
@@ -1323,21 +1324,12 @@ export class PartnerBrain {
             this._continueTimer = null;
             if (!this.enabled || !this.autoJoinP2) return;
             if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
-            await this.pressStartP2();
-            this._p2AutoJoinedAt = performance.now();
-            this._menuState = "WAIT_P1_PICK";
-            this.onArenaEvent?.("auto_p2_continue", { pulse: 1, phase: "OUT_OF_MATCH" });
-          }, 3200);
-          this._continueTimer2 = setTimeout(async () => {
-            this._continueTimer2 = null;
-            if (!this.enabled || !this.autoJoinP2) return;
-            if (this.lastVision && this.lastVision.phase !== "OUT_OF_MATCH") return;
             if (this._p1MenuDirs > 0 || this._menuState === "FOLLOW_PENDING" || this._menuState === "PICKED") return;
             await this.pressStartP2();
             this._p2AutoJoinedAt = performance.now();
             this._menuState = "WAIT_P1_PICK";
-            this.onArenaEvent?.("auto_p2_continue", { pulse: 2, phase: "OUT_OF_MATCH" });
-          }, 5800);
+            this.onArenaEvent?.("auto_p2_continue", { pulse: 1, phase: "OUT_OF_MATCH" });
+          }, 4500);
         }
       }
       return;
