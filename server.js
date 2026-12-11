@@ -13,7 +13,7 @@ const {
   listBiosFiles
 } = require("./server/roms");
 const { DossierStore } = require("./server/dossier_store");
-const { ArenaEventBus } = require("./server/event_bus");
+const { ArenaEventBus, classifyPlayerChatRoute } = require("./server/event_bus");
 const { queryCortex } = require("./server/cortex_proxy");
 
 const PORT = Number(process.env.PORT || 8765);
@@ -127,17 +127,28 @@ let latestTelemetry = {
 
 let activeTabId = null;
 let activeTabUpdatedAt = 0;
+let lastEmittedSpecialKey = "";
+let lastEmittedSpecialMs = 0;
 
-function isAcceptedTabMessage(msg) {
+// Strict Single-Active-Tab Lock:
+// Hidden/background tabs NEVER overwrite live match state, telemetry, or frames!
+// Prevents multi-tab stomping storms (e.g. a forgotten verifier tab overwriting active fights).
+function isAcceptedTabMessage(msg, ws = null) {
   const tabId = msg?.payload?.tabId || msg?.tabId || null;
   const hidden = Boolean(msg?.payload?.documentHidden);
   const now = Date.now();
+  if (ws && tabId) ws._tabId = tabId;
+  if (hidden) return false;
   if (!tabId) return true;
-  if (hidden && activeTabId && activeTabId !== tabId && now - activeTabUpdatedAt < 15000) {
-    return false;
-  }
+
   const hasRealInput = Boolean(msg?.payload?.p1ActiveInSession);
-  if (!activeTabId || activeTabId === tabId || hasRealInput || now - activeTabUpdatedAt > 8000) {
+  if (!activeTabId || activeTabId === tabId) {
+    activeTabId = tabId;
+    activeTabUpdatedAt = now;
+    return true;
+  }
+  // Allow a newly active visible tab with real P1 input (or after 4s silence from previous tab) to take ownership cleanly
+  if (hasRealInput || now - activeTabUpdatedAt > 4000) {
     activeTabId = tabId;
     activeTabUpdatedAt = now;
     return true;
@@ -260,7 +271,7 @@ const server = http.createServer(async (req, res) => {
     const agentStatus = eventBus.getAgentStatus();
     return sendJson(res, 200, {
       name: "Retro AI Arena",
-      version: "21.0",
+      version: "22.0",
       port: PORT,
       lanIps: getLanIps(),
       wsClients: wsClients.size,
@@ -365,16 +376,18 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { ok: true, consolidation });
   }
 
-  // Live Player 1 -> AI Partner Arena Chat (recorded in Corpus Callosum recentChat!)
+  // Live Player 1 -> AI Partner Arena Chat with 0ms direct routing to Prefrontal for deep/question messages!
   if (req.method === "POST" && pathname === "/api/chat") {
     try {
       const body = await readJsonBody(req);
-      const text = String(body.text || "").trim().slice(0, 320);
+      const text = String(body.text || "").trim().slice(0, 420);
       if (!text) return sendJson(res, 400, { ok: false, error: "Empty chat message" });
       const sender = String(body.sender || latestState.playerName || "Player 1").slice(0, 32);
+      const route = classifyPlayerChatRoute(text);
       const ev = eventBus.emit("player_chat", {
         sender,
         text,
+        autoRoutedToPrefrontal: route.directPrefrontal,
         p1Hp: latestTelemetry.p1Hp,
         p2Hp: latestTelemetry.p2Hp,
         phase: latestState.phase,
@@ -390,9 +403,30 @@ const server = http.createServer(async (req, res) => {
         phase: latestState.phase,
         ramScreen: latestState.ramScreen
       });
-      dossierStore.appendMatchLog({ event: "player_chat", seq: ev.seq, sender, text, phase: latestState.phase });
+      dossierStore.appendMatchLog({
+        event: "player_chat",
+        seq: ev.seq,
+        sender,
+        text,
+        phase: latestState.phase,
+        autoRouted: route.directPrefrontal
+      });
+      if (route.directPrefrontal) {
+        eventBus.cortexBoard.pendingEscalationSeq = ev.seq;
+        const escEv = eventBus.emit("escalate_chat", {
+          origSeq: ev.seq,
+          sender,
+          text,
+          reason: route.reason,
+          autoRouted: true,
+          phase: latestState.phase,
+          ramScreen: latestState.ramScreen || null,
+          matchMode: latestState.matchMode || null
+        });
+        dossierStore.appendMatchLog({ event: "escalate_chat", origSeq: ev.seq, text, reason: route.reason, autoRouted: true, seq: escEv.seq });
+      }
       broadcastMessage({ kind: "player_chat", sender, text, ts: ev.ts, sourceTabId: body.tabId || null });
-      return sendJson(res, 200, { ok: true, event: ev, liveNow: buildLiveNowSnapshot() });
+      return sendJson(res, 200, { ok: true, event: ev, autoRouted: route.directPrefrontal, liveNow: buildLiveNowSnapshot() });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }
@@ -407,6 +441,10 @@ const server = http.createServer(async (req, res) => {
       const origSeq = Number(body.seq || 0);
       const origEv = eventBus.recentEvents.find((e) => e.seq === origSeq && e.type === "player_chat") || null;
       if (action === "escalate") {
+        // Avoid duplicate escalate_chat when server already auto-routed this seq directly in 0ms!
+        if (origSeq && eventBus.recentEvents.some((e) => e.type === "escalate_chat" && e.origSeq === origSeq)) {
+          return sendJson(res, 200, { ok: true, action: "already_escalated", origSeq });
+        }
         eventBus.cortexBoard.pendingEscalationSeq = origSeq || null;
         const ev = eventBus.emit("escalate_chat", {
           origSeq,
@@ -497,6 +535,7 @@ const server = http.createServer(async (req, res) => {
       if (stateChanged) {
         payload.opponentModel = dossierStore.dossier.opponentModel;
         payload.gambitStats = dossierStore.dossier.gambitStats;
+        payload.fighterStats = dossierStore.dossier.fighterStats;
         payload.consolidation = dossierStore.getConsolidationStatus();
         payload.reflexTuning = dossierStore.reflexTuning;
       } else {
@@ -712,7 +751,7 @@ wss.on("connection", (ws) => {
     try {
       const msg = JSON.parse(raw.toString("utf8"));
       if (msg.kind === "state" && msg.payload) {
-        if (!isAcceptedTabMessage(msg)) return;
+        if (!isAcceptedTabMessage(msg, ws)) return;
         const prevInMatch = latestState.inMatch;
         const prevP1 = latestState.p1Hp;
         const prevP2 = latestState.p2Hp;
@@ -770,7 +809,7 @@ wss.on("connection", (ws) => {
         }
         dossierStore.persistLiveState(latestState);
       } else if (msg.kind === "round_end" && msg.payload) {
-        if (!isAcceptedTabMessage(msg)) return;
+        if (!isAcceptedTabMessage(msg, ws)) return;
         const { winner, p1Hp, p2Hp, p1Stats, p1ActiveInSession, cpuOpponent, matchMode } = msg.payload;
         const totalP1Inputs =
           (p1Stats?.punches || 0) +
@@ -780,7 +819,16 @@ wss.on("connection", (ws) => {
           (p1Stats?.runs || 0);
         if (p1ActiveInSession === false && totalP1Inputs === 0) return;
 
-        const rec = dossierStore.recordRoundEnd({ winner, p1Hp, p2Hp, p1Stats, cpuOpponent, matchMode });
+        const rec = dossierStore.recordRoundEnd({
+          winner,
+          p1Hp,
+          p2Hp,
+          p1Stats,
+          cpuOpponent,
+          matchMode,
+          p1Fighter: latestState.p1Fighter,
+          p2Fighter: latestState.p2Fighter
+        });
         dossierStore.appendMatchLog({
           event: "round_end",
           winner,
@@ -815,7 +863,7 @@ wss.on("connection", (ws) => {
           maybeEmitConsolidationReady();
         }
       } else if (msg.kind === "telemetry" && msg.payload) {
-        if (!isAcceptedTabMessage(msg)) return;
+        if (!isAcceptedTabMessage(msg, ws)) return;
         const prevLastSpec = (latestTelemetry.p1SpecialsSeen || []).at(-1);
         latestTelemetry = {
           ...latestTelemetry,
@@ -829,18 +877,25 @@ wss.on("connection", (ws) => {
         };
         const curLastSpec = (latestTelemetry.p1SpecialsSeen || []).at(-1);
         if (curLastSpec && (!prevLastSpec || curLastSpec.name !== prevLastSpec.name || curLastSpec.at !== prevLastSpec.at)) {
-          dossierStore.recordP1Special(curLastSpec);
-          dossierStore.appendMatchLog({ event: "p1_special", special: curLastSpec, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
-          eventBus.emit("p1_special", { special: curLastSpec, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
+          const specKey = `${latestTelemetry.round || 1}:${curLastSpec.name}:${curLastSpec.at}`;
+          const nowMs = Date.now();
+          if (specKey !== lastEmittedSpecialKey && nowMs - lastEmittedSpecialMs >= 420) {
+            lastEmittedSpecialKey = specKey;
+            lastEmittedSpecialMs = nowMs;
+            dossierStore.recordP1Special(curLastSpec);
+            dossierStore.appendMatchLog({ event: "p1_special", special: curLastSpec, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
+            eventBus.emit("p1_special", { special: curLastSpec, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
+          }
         }
         dossierStore.persistTelemetry(latestTelemetry);
       } else if (msg.kind === "arena_event" && msg.eventType) {
+        if (ws._tabId && activeTabId && ws._tabId !== activeTabId && Date.now() - activeTabUpdatedAt < 4000) return;
         const evType = String(msg.eventType).slice(0, 48);
         const evPayload = msg.payload && typeof msg.payload === "object" ? msg.payload : {};
         dossierStore.appendMatchLog({ event: evType, ...evPayload });
         eventBus.emit(evType, evPayload);
       } else if (msg.kind === "frame" && typeof msg.dataUrl === "string") {
-        if (!isAcceptedTabMessage(msg)) return;
+        if (!isAcceptedTabMessage(msg, ws)) return;
         const comma = msg.dataUrl.indexOf(",");
         if (comma !== -1) {
           latestFrameBuffer = Buffer.from(msg.dataUrl.slice(comma + 1), "base64");
@@ -855,6 +910,10 @@ wss.on("connection", (ws) => {
 
   ws.on("close", () => {
     wsClients.delete(ws);
+    if (ws._tabId && ws._tabId === activeTabId) {
+      activeTabId = null;
+      activeTabUpdatedAt = 0;
+    }
     if (wsClients.size === 0) {
       latestState.connected = false;
       latestState.running = false;
@@ -868,7 +927,7 @@ server.listen(PORT, HOST, () => {
   dossierStore.persistRivalryMemoryMd();
   const ips = getLanIps();
   const cores = getInstalledCores(CORES_DIR);
-  console.log(`\n🕹️  RETRO AI ARENA v21 ONLINE!`);
+  console.log(`\n🕹️  RETRO AI ARENA v22 ONLINE!`);
   console.log(`   PC:    http://localhost:${PORT}`);
   for (const { iface, ip } of ips) {
     console.log(`   Phone: http://${ip}:${PORT}  (${iface})`);

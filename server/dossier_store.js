@@ -172,6 +172,7 @@ class DossierStore {
         recent: []
       },
       consolidation: this.createEmptyConsolidation(),
+      fighterStats: { p1: {}, p2: {} },
       highlights: [],
       notes: []
     };
@@ -183,6 +184,9 @@ class DossierStore {
         const parsed = JSON.parse(fs.readFileSync(this.dossierPath, "utf8"));
         if (parsed && parsed.seriesScore) {
           if (!parsed.consolidation) parsed.consolidation = this.createEmptyConsolidation();
+          if (!parsed.fighterStats) parsed.fighterStats = { p1: {}, p2: {} };
+          if (!parsed.fighterStats.p1) parsed.fighterStats.p1 = {};
+          if (!parsed.fighterStats.p2) parsed.fighterStats.p2 = {};
           return parsed;
         }
       }
@@ -239,6 +243,16 @@ class DossierStore {
         `- **${p2}'s Gambits:** ${gs.hits || 0} HIT / ${gs.punished || 0} PUNISHED / ${gs.whiffed || 0} WHIFFED`
       ];
 
+      const p2Fighters = Object.entries(d.fighterStats?.p2 || {})
+        .filter(([, s]) => (s.wins || 0) + (s.losses || 0) > 0)
+        .sort((a, b) => (b[1].wins || 0) - (a[1].wins || 0))
+        .slice(0, 6)
+        .map(([id, s]) => `${id} (${s.wins || 0}W-${s.losses || 0}L)`)
+        .join(", ");
+      if (p2Fighters) {
+        lines.push(`- **${p2}'s Fighter Resonance:** ${p2Fighters}`);
+      }
+
       const notes = (d.notes || []).slice(-6);
       if (notes.length > 0) {
         lines.push(``, `## Partner Notes`);
@@ -292,7 +306,7 @@ class DossierStore {
     return this.getConsolidationStatus();
   }
 
-  recordRoundEnd({ winner, p1Hp, p2Hp, p1Stats, cpuOpponent, matchMode }) {
+  recordRoundEnd({ winner, p1Hp, p2Hp, p1Stats, cpuOpponent, matchMode, p1Fighter = null, p2Fighter = null }) {
     // Isolate BOTH Arcade Tower modes (P1 vs CPU and P2 vs CPU) from personal PvP series score!
     const isTowerCpu = Boolean(
       cpuOpponent ||
@@ -305,6 +319,26 @@ class DossierStore {
       if (winner === "p1") this.dossier.seriesScore.p1++;
       else if (winner === "p2") this.dossier.seriesScore.p2++;
       else this.dossier.seriesScore.draws++;
+
+      // Per-fighter resonance stats (helps Prefrontal discover which fighters click best!)
+      if (!this.dossier.fighterStats) this.dossier.fighterStats = { p1: {}, p2: {} };
+      const bumpFighter = (side, fId, won, lost, hpLeft) => {
+        if (!fId) return;
+        const key = String(fId).toLowerCase().slice(0, 32);
+        const map = this.dossier.fighterStats[side] || (this.dossier.fighterStats[side] = {});
+        const rec = map[key] || (map[key] = { wins: 0, losses: 0, draws: 0, avgWinHp: 0 });
+        if (won) {
+          const prevW = rec.wins;
+          rec.wins++;
+          rec.avgWinHp = Math.round(((rec.avgWinHp * prevW) + (Number(hpLeft) || 0)) / rec.wins);
+        } else if (lost) {
+          rec.losses++;
+        } else {
+          rec.draws++;
+        }
+      };
+      bumpFighter("p1", p1Fighter, winner === "p1", winner === "p2", p1Hp);
+      bumpFighter("p2", p2Fighter, winner === "p2", winner === "p1", p2Hp);
 
       if (p1Stats) {
         const om = this.dossier.opponentModel;

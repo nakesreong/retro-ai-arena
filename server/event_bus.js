@@ -134,7 +134,7 @@ class ArenaEventBus {
       tsMs: nowMs,
       sender: String(sender || "Partner").slice(0, 32),
       source: String(source || "agent").slice(0, 24),
-      text: String(text || "").trim().slice(0, 460),
+      text: String(text || "").trim().slice(0, 800),
       topic: topic ? String(topic).slice(0, 48) : null,
       replyToSeq: replyToSeq || null,
       fighters: fighters || null,
@@ -306,4 +306,23 @@ class ArenaEventBus {
   }
 }
 
-module.exports = { ArenaEventBus };
+function classifyPlayerChatRoute(text = "") {
+  const s = String(text || "").trim();
+  const low = s.toLowerCase();
+  if (!s) return { directPrefrontal: false, reason: "empty" };
+  // Instant quick-combat / menu pings stay in Fast Pilot (<2s)
+  if (/^(стой|постой|погнали|го|старт|жми старт|всё,?\s*погнали|дерзай|болею|вц|ага|ок|окей|да|нет)[!.)\s]*$/i.test(low)) {
+    return { directPrefrontal: false, reason: "quick_combat_ping" };
+  }
+  // Questions, deep topics, pause/break/rom/lore/strategy/code checks wake Prefrontal directly in 0ms!
+  if (
+    s.length >= 26 ||
+    s.includes("?") ||
+    /(пауз|перерыв|лор|мозжеч|проверь|ром|диск|пс1|ps1|сег|sega|баг|почему|зачем|как |счёт|счет|память|подда|раската|макивар|бойц|уснул|переведеш)/i.test(low)
+  ) {
+    return { directPrefrontal: true, reason: "direct_prefrontal_route" };
+  }
+  return { directPrefrontal: false, reason: "short_banter" };
+}
+
+module.exports = { ArenaEventBus, classifyPlayerChatRoute };

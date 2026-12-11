@@ -367,7 +367,7 @@ export class ArenaRamReader {
     else if (!p1Human && p2Human) matchMode = "TOWER_P2_VS_CPU";
     else if (p1Human && !p2Human) matchMode = "TOWER_P1_VS_CPU";
 
-    // Track 2P Versus champion so menu_copilot & agents know when a fighter is already locked ("winner stays")!
+    // Track 2P Versus champion — and IMMEDIATELY clear it when POST_MATCH_MENU ("Choose New Fighters") opens!
     if (matchMode === "VERSUS_2P" && inMatch) {
       if (p1Wins >= 2 && p1Wins > p2Wins) {
         this.lastMatchWinner = "p1";
@@ -376,9 +376,20 @@ export class ArenaRamReader {
         this.lastMatchWinner = "p2";
         this.lastWinnerFighter = p2FighterId;
       }
-    } else if (screen === "TITLE_OR_MENU" || screen === "GAME_OVER" || matchMode === "ATTRACT_DEMO") {
+    } else if (
+      screen === "POST_MATCH_MENU" ||
+      screen === "TITLE_OR_MENU" ||
+      screen === "GAME_OVER" ||
+      matchMode === "ATTRACT_DEMO"
+    ) {
       this.lastMatchWinner = null;
       this.lastWinnerFighter = null;
+    } else if (screen === "CHAR_SELECT" && this.lastWinnerFighter && this.lastMatchWinner === "p2") {
+      // If 2P pedestal moved off the defending champion (Choose New Fighters reset), P2 is free to pick!
+      if (p2FighterId && p2FighterId !== this.lastWinnerFighter) {
+        this.lastMatchWinner = null;
+        this.lastWinnerFighter = null;
+      }
     }
 
     const p1Hp = Math.round((p1BarRaw / 166) * 100);

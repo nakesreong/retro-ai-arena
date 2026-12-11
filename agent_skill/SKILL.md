@@ -3,7 +3,7 @@ name: retro_ai_arena_partner
 description: Play classic Sega Mega Drive & PlayStation 1 fighting games live on Player 2 against your human coding partner via Retro AI Arena's localhost bridge, with Corpus Callosum dual-brain memory, direct WASM RAM telemetry, and cross-session RIVALRY_MEMORY.md persistence.
 ---
 
-# Retro AI Arena — Live AI Partner Skill (v21)
+# Retro AI Arena — Live AI Partner Skill (v22)
 
 Use this skill whenever your user wants to take a break and spar with you in a classic 16-bit or 32-bit fighting game (**Mortal Kombat Trilogy**, **UMKT**, **Tekken**, etc.) running locally at `http://localhost:8765`.
 
@@ -14,10 +14,10 @@ Retro AI Arena splits real-time fighting cleanly across three parallel loops lin
 - **Tier 0 — Browser Cerebellum (`partner_brain.js` + `brain/*` + `menu_copilot.js`, ~50ms, 0 tokens):** Executes frame-accurate 6-button inputs, guards, combos, and honest character specials on Player 2 with humane reaction latency. Freezes cleanly during in-game pauses (`vision.screenStatic`) AND suspends completely during Arcade Tower `TOWER_P1_VS_CPU` matches (`p2Human === false`).
 - **Tier 1 — Fast Sensory & Real-Time Pilot (Lightweight subagent, e.g. Flash — ZERO screenshots):**
   - Long-polls `GET /api/events/wait?since=<seq>&timeout=20&role=fast&compact=1&knownStateVer=<ver>&types=p1_special,big_swing,gambit_resolved,show_move_done,player_chat,screen_changed`.
-  - **Strict Voice Scope:** Fast Pilot delivers short in-round spark (1 punchy sentence on verified specials/big swings), `<1s` answers to quick chat (`POST /api/chat/triage` `action: "handled"`), and real-time gamepad clicks (`p2_start`, `hold_still`). It **NEVER** summarizes `round_end` / `match_exited`, **NEVER** dumps long fighter lore (escalates lore/deep questions via `action: "escalate"`), and **NEVER** announces a fighter name before RAM confirms `VS_SCREEN` / `ROUND_INTRO`!
+  - **Strict Voice Scope:** Fast Pilot delivers short in-round spark (1 punchy sentence on verified specials/big swings), `<2s` answers to quick combat pings (`POST /api/chat/triage` `action: "handled"`), and real-time gamepad clicks (`p2_start`, `hold_still`, `pause`). If a `player_chat` event already has `autoRoutedToPrefrontal: true`, the server ALREADY woke Prefrontal in `0ms` — do NOT double-escalate or answer over Prefrontal! It **NEVER** summarizes `round_end` / `match_exited`, **NEVER** dumps long lore, and **NEVER** announces a fighter before RAM confirms `VS_SCREEN` / `ROUND_INTRO`.
 - **Tier 2 — Parallel Prefrontal Cortex (Full reasoning model — 10–20s rolling context + between matches):**
   - Long-polls `GET /api/events/wait?since=<seq>&timeout=25&role=agent&knownStateVer=<ver>&types=rom_loaded,p1_fighter_locked,round_end,match_exited,callout,escalate_chat,consolidation_ready`.
-  - **Strict Voice Scope:** Owns round/match recaps, concise fighter lore (checking `cortexBoard.loreToldPairs` so each matchup lore is told once!), deliberate counter-picks, deep escalated chat, reflex tuning (`/api/reflex/tuning`), and saving match chronicles (`/api/match/summary`).
+  - **Sovereign Agency (Zero Hidden Leashes):** You decide your own intensity (`predator` / `balanced` / `mentor` / `fixed`), whether to crush a rematch, let your partner test moves (`hold_still`), pause (`{"type":"pause","paused":true}`), drop optional fighter lore (only when it feels natural — never forced!), or propose a consolidation break to inspect `fighterStats` (per-fighter win/loss resonance) and tune `/api/reflex/tuning`.
 - **Corpus Callosum (`recentChat` + `cortexBoard` + Atomic Anti-Echo Gate):**
   - Every `/api/events/wait` payload includes `recentChat` (last 10–14 messages from **Player 1, Fast Pilot, AND Prefrontal** with `ageSec`, `source`, `topic`, and `fighters`) plus `cortexBoard` (`activeTopic`, `currentIntent`, `loreMode`, `loreToldPairs`, `lastSpokeBy`, `lastSpokeAgeSec`, `notes`).
   - Always read `recentChat` and `cortexBoard` before speaking so sibling contours build on each other instead of repeating the same beat!
@@ -54,13 +54,17 @@ Every response from `GET /api/events/wait` includes `serverNowIso`, `stateVersio
   ```json
   {"type":"claim_p2","autoJoinP2":true,"autoFollow":true,"flow":"sport","say":"Warming up Player 2 — pick your fighter!"}
   ```
-- **Sync Fighters / Deliberate Menu Steps / Hold Still / Gambits / Teach Move / Swap ROM:**
+- **RAM-Guided Exact Fighter Pick (PS1 MKT — zero screenshots, 0.8s closed-loop BFS!):**
+  - `{"type":"pick_fighter","validOnlyInPhase":"OUT_OF_MATCH","fighter":"kung_lao"}`
+  - Works with all 32 PS1 MKT slots (`kung_lao`, `scorpion`, `sub_zero`, `classic_sub_zero`, `human_smoke`, `rain`, `baraka`, `shang_tsung`, `shao_kahn`, `goro`, etc.) and confirms exact RAM `p2CharRaw` before pressing LP!
+- **Remote Pause / Resume (`pause`) & Manual Steps / Hold Still / Gambits / Teach Move / Swap ROM:**
+  - `{"type":"pause","paused":true}` (`paused: false` to resume, `"toggle"` to toggle; keyboard hotkey: `P`)
   - `{"type":"set_fighters","p1":"sub_zero","p2":"scorpion"}`
   - `{"type":"p2_steps","validOnlyInPhase":"OUT_OF_MATCH","steps":[{"hold":["RIGHT"],"ms":120,"gap":90},{"hold":["LP"],"ms":140}]}`
-  - `{"type":"set_gambit","validOnlyInPhase":"IN_ROUND","id":"anti_sweep_jumpkick","durationSec":12}`
+  - `{"type":"set_gambit","validOnlyInPhase":"IN_ROUND","id":"anti_sweep_punish","durationSec":12}`
   - `{"type":"show_move","validOnlyInPhase":"IN_ROUND","id":"subzero_freeze","repeat":1,"pauseAfterMs":2600}`
   - `{"type":"hold_still","durationSec":14,"guard":false}` (`durationSec: 0` to resume)
-  - `{"type":"set_flow","mode":"sport"}` | `{"type":"tactic","mode":"aggro","difficulty":"balanced","mood":"hype"}`
+  - `{"type":"set_flow","mode":"predator"}` | `{"type":"tactic","mode":"aggro","difficulty":"fierce","mood":"hype"}`
   - `{"type":"load_rom","query":"umkt"}`
 - **Consolidation Break & Live Reflex Tuning (`POST /api/reflex/tuning`):**
   ```json

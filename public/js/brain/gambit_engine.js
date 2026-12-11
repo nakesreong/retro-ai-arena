@@ -63,23 +63,25 @@ export class GambitEngine {
         return null;
       }
 
-      const p2Cornered = v.p2X > 0.78 || v.p2X < 0.22;
+      const p2Cornered = v.p2X > 0.72 || v.p2X < 0.28;
       let fire = false;
       switch (g.id) {
         case "anti_sweep_punish":
-          fire = v.distance !== "far" && (v.p1Motion > 0.22 || (tel?.p1Habits10s?.sweeps || 0) >= 1);
+          fire = v.distance !== "far" && (v.p1Motion > 0.18 || (tel?.p1Habits10s?.sweeps || 0) >= 1);
           break;
         case "anti_sweep_jumpkick":
           fire = v.distance === "mid" || (v.distance === "close" && (tel?.p1Habits10s?.sweeps || 0) >= 1);
           break;
         case "punish_no_block":
-          fire = v.distance !== "far" && !(tel?.p1BlockingNow);
+          // Only rush in when P1 is grounded and not mid-attack so we don't eat hammers/teleports!
+          fire = v.distance !== "far" && !(tel?.p1BlockingNow) && !v.p1Airborne && v.p1Motion < 0.35;
           break;
         case "bait_uppercut":
           fire = (v.p1Airborne && v.distance !== "far") || (v.distance === "close" && v.p1Motion > 0.25);
           break;
         case "fake_fireball_punish":
-          fire = v.distance === "mid" || v.distance === "far";
+          // Narrowed from telemetry (34/45 whiffs): only bait at mid range or when P1 is moving at far range
+          fire = v.distance === "mid" || (v.distance === "far" && v.p1Motion > 0.18);
           break;
         case "corner_escape_mix":
           fire = p2Cornered && v.distance !== "far";
@@ -132,21 +134,21 @@ export class GambitEngine {
     const jumps10s = tel?.p1Habits10s?.jumps || 0;
     const blockRatio = tel?.p1Stats?.blockRatio ?? 0.25;
     const totalAttacks = (tel?.p1Stats?.punches || 0) + (tel?.p1Stats?.kicks || 0);
-    const p2Cornered = v.p2X > 0.80 || v.p2X < 0.20;
+    const p2Cornered = v.p2X > 0.72 || v.p2X < 0.28;
 
     if (p2Cornered) {
-      if (Math.random() < Math.min(0.95, (rt.cornerEscapeUrgency || 0.35) * 1.6)) {
+      if (Math.random() < Math.min(0.95, (rt.cornerEscapeUrgency || 0.45) * 1.6)) {
         this.arm("corner_escape_mix", { durationSec: 8, source: "auto" }, currentMood);
       }
-    } else if (sweeps10s >= 2) {
-      const pickId = Math.random() < (rt.crouchPunishBias ?? 0.68) ? "anti_sweep_punish" : "anti_sweep_jumpkick";
+    } else if (sweeps10s >= 1) {
+      const pickId = Math.random() < (rt.crouchPunishBias ?? 0.75) ? "anti_sweep_punish" : "anti_sweep_jumpkick";
       this.arm(pickId, { durationSec: 10, source: "auto" }, currentMood);
     } else if (jumps10s >= 2) {
       this.arm("bait_uppercut", { durationSec: 10, source: "auto" }, currentMood);
-    } else if (totalAttacks >= 10 && blockRatio < 0.14 * (rt.rushNoBlockBias || 1.0)) {
+    } else if (totalAttacks >= 10 && blockRatio < 0.14 * (rt.rushNoBlockBias || 0.85)) {
       this.arm("punish_no_block", { durationSec: 10, source: "auto" }, currentMood);
-    } else if (v.distance === "far") {
-      this.arm("fake_fireball_punish", { durationSec: 9, source: "auto" }, currentMood);
+    } else if (v.distance === "mid") {
+      this.arm("fake_fireball_punish", { durationSec: 8, source: "auto" }, currentMood);
     }
   }
 }

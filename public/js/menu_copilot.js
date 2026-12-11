@@ -1,5 +1,7 @@
-// Menu Copilot for Retro AI Arena (v21 — RAM-Aware Auto-2P Join, Continue, Winner-Stays & Follow-Pick)
+// Menu Copilot for Retro AI Arena (v22 — RAM-Guided pick_fighter, Auto-2P Join, Continue & Follow-Pick)
 // Strict anti-pause guards guarantee 2P Start is NEVER pressed during or right after a live round.
+
+import { findPsxMktNextStep } from "./ram_profiles.js";
 
 export class MenuCopilot {
   constructor(hooks) {
@@ -61,6 +63,66 @@ export class MenuCopilot {
     if (this.hooks.getPhase() === "OUT_OF_MATCH") {
       this.state = "PICKED";
     }
+  }
+
+  // Closed-loop RAM-guided fighter picker for PS1 Mortal Kombat Trilogy!
+  // Prefrontal thinks "I want Kung Lao" -> sends {"type":"pick_fighter","fighter":"kung_lao"}
+  // -> Cerebellum steps P2 cursor along shortest BFS path, confirms exact p2CharRaw in RAM, and presses LP!
+  async pickFighterByRam(targetQuery) {
+    this.onAgentManualPick();
+    const ram0 = this.hooks.getRamSnapshot?.();
+    if (!ram0?.supported || ram0.profile !== "psx_mkt") {
+      await this.hooks.randomPickFighterP2({ quiet: true });
+      return { ok: true, mode: "fallback_random" };
+    }
+    if (ram0.screen === "VS_SCREEN" || ram0.inMatch) {
+      return { ok: false, reason: "already_in_match", fighter: ram0.p2FighterId };
+    }
+    if (ram0.screen !== "CHAR_SELECT") {
+      // If on CONTINUE, press Start first and wait briefly for CHAR_SELECT
+      if (ram0.screen === "CONTINUE" || !ram0.p2Human) {
+        await this.hooks.pressStartP2();
+        this.p2AutoJoinedAt = performance.now();
+        await new Promise((r) => setTimeout(r, 450));
+      }
+    } else if (!ram0.p2Human) {
+      await this.hooks.pressStartP2();
+      this.p2AutoJoinedAt = performance.now();
+      await new Promise((r) => setTimeout(r, 420));
+    }
+
+    let stuckCount = 0;
+    let prevRaw = -1;
+    for (let iter = 0; iter < 14; iter++) {
+      const ram = this.hooks.getRamSnapshot?.();
+      if (!ram?.supported || ram.screen !== "CHAR_SELECT") {
+        return { ok: true, mode: "ram_screen_advanced", fighter: ram?.p2FighterId || null };
+      }
+      const step = findPsxMktNextStep(ram.p2CharRaw, targetQuery);
+      if (!step.supported) {
+        await this.hooks.randomPickFighterP2({ quiet: true });
+        return { ok: false, reason: step.reason, mode: "fallback_random" };
+      }
+      if (step.arrived) {
+        await this.hooks.runSequence([{ hold: ["LP"], ms: 150, gap: 70 }]);
+        this.p2AutoJoinedAt = performance.now();
+        this.hooks.onEvent?.("ram_p2_picked", { target: targetQuery, confirmedRaw: ram.p2CharRaw, fighter: ram.p2FighterId });
+        return { ok: true, mode: "ram_exact", fighter: ram.p2FighterId, raw: ram.p2CharRaw };
+      }
+      if (ram.p2CharRaw === prevRaw) {
+        stuckCount++;
+        if (stuckCount >= 3) {
+          // Cursor didn't move 3 times (e.g. P2 slot is locked as defending champion) -> confirm safely & exit
+          await this.hooks.runSequence([{ hold: ["LP"], ms: 140 }]);
+          return { ok: false, reason: "cursor_locked", fighter: ram.p2FighterId };
+        }
+      } else {
+        stuckCount = 0;
+        prevRaw = ram.p2CharRaw;
+      }
+      await this.hooks.runSequence([{ hold: [step.dir], ms: 85, gap: 75 }]);
+    }
+    return { ok: false, reason: "max_steps_reached" };
   }
 
   // Exact emulator RAM screen transitions (PS1 MKT gstate=0x03/0x04/0x09/0x14, Sega UMKT)

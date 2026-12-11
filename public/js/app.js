@@ -231,7 +231,8 @@ const partner = new PartnerBrain({
     moveRail.updateHudFighterLabels();
     moveRail.renderMoveList();
   },
-  getP1KeyLabels: () => getActiveP1Labels(prefs.preset, prefs.customKeys)
+  getP1KeyLabels: () => getActiveP1Labels(prefs.preset, prefs.customKeys),
+  getRamSnapshot: () => ramReader.lastSnapshot
 });
 
 const bridge = createBridgeClient({
@@ -255,6 +256,9 @@ const bridge = createBridgeClient({
       $("sel-flow-mode").value = prefs.flowMode;
     } else if (msg.type === "load_rom" && msg.query) {
       romLoader.handleRemoteLoadRom(msg.query);
+    } else if (msg.type === "pause") {
+      setPausedState(msg.paused === undefined || msg.paused === "toggle" ? !isPaused : Boolean(msg.paused));
+      if (msg.say) chatPanel.showPartnerLine(String(msg.say), { speak: true, forceSpeak: true, pushFeed: true });
     }
   },
   onDossier: (dossier) => chatPanel.updateScoreBadge(dossier),
@@ -452,6 +456,22 @@ async function applyControlsToRunningRom() {
     await nostalgist.loadState(state);
   } catch {
     await launchRom(currentRomName, currentRomFiles, activeSystem);
+  }
+}
+
+function setPausedState(nextPaused) {
+  if (!nostalgist) return;
+  const want = Boolean(nextPaused);
+  if (want === isPaused) return;
+  if (want) {
+    nostalgist.pause();
+    partner.releaseAll();
+    isPaused = true;
+    $("btn-pause").textContent = "▶";
+  } else {
+    nostalgist.resume();
+    isPaused = false;
+    $("btn-pause").textContent = "⏸";
   }
 }
 
@@ -897,17 +917,7 @@ function bindUiEvents() {
     partnerQuipEl.textContent = t().loadDone;
   });
   $("btn-pause").addEventListener("click", () => {
-    if (!nostalgist) return;
-    if (isPaused) {
-      nostalgist.resume();
-      isPaused = false;
-      $("btn-pause").textContent = "⏸";
-    } else {
-      nostalgist.pause();
-      partner.releaseAll();
-      isPaused = true;
-      $("btn-pause").textContent = "▶";
-    }
+    setPausedState(!isPaused);
   });
   $("btn-reset").addEventListener("click", () => {
     if (!nostalgist) return;
@@ -1027,6 +1037,10 @@ function bindUiEvents() {
       launcherOverlay.classList.add("hidden");
       emuCanvas.focus();
     } else if (e.code === "KeyM") { $("btn-movelist").click(); }
+    else if (e.code === "KeyP" && nostalgist && settingsModal.classList.contains("hidden")) {
+      e.preventDefault();
+      setPausedState(!isPaused);
+    }
     else if (e.code === "KeyT" && settingsModal.classList.contains("hidden") && arenaChatInput) {
       e.preventDefault();
       e.stopImmediatePropagation();

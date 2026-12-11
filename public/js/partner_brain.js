@@ -38,7 +38,8 @@ export class PartnerBrain {
     onGambitUpdate,
     onArenaEvent,
     onFightersChange,
-    getP1KeyLabels
+    getP1KeyLabels,
+    getRamSnapshot
   }) {
     this.onPressP2 = onPressP2;
     this.onReleaseP2 = onReleaseP2;
@@ -50,6 +51,7 @@ export class PartnerBrain {
     this.onArenaEvent = onArenaEvent;
     this.onFightersChange = onFightersChange;
     this.getP1KeyLabels = getP1KeyLabels;
+    this.getRamSnapshot = getRamSnapshot;
 
     this.enabled = true;
     this.system = "md";
@@ -95,8 +97,10 @@ export class PartnerBrain {
       getPhase: () => this.lastVision?.phase || "OUT_OF_MATCH",
       getRamScreen: () => this.lastVision?.ramScreen || null,
       getWinnerStays: () => this.lastVision?.winnerStays || null,
+      getRamSnapshot: () => this.getRamSnapshot?.() || null,
       getCortexProvider: () => this.cortexProvider,
       pressStartP2: () => this.pressStartP2(),
+      runSequence: (steps) => this.runSequence(steps),
       randomPickFighterP2: (opts) => this.randomPickFighterP2(opts),
       onEvent: (type, payload) => this.onArenaEvent?.(type, payload)
     });
@@ -587,37 +591,30 @@ export class PartnerBrain {
     let prof = baseProf;
     let flowSpeedMul = 1.0;
 
+    // Sovereign agency: NO hidden rubber-banding or automatic mercy leashes!
+    // In live agent mode, Prefrontal owns difficulty/flow explicitly (predator/balanced/mentor/fixed).
+    // "sport" only sharpens focus when P1 is on a streak, NEVER secretly nerfs block or slows reflexes when P2 leads!
     if (this.flowMode === "predator") {
       prof = DIFFICULTY_PROFILES.fierce;
-      flowSpeedMul = 0.92;
+      flowSpeedMul = 0.90;
     } else if (this.flowMode === "mentor") {
       prof = {
         ...baseProf,
         blockChance: Math.min(0.45, baseProf.blockChance),
-        comboChance: baseProf.comboChance * 0.55,
-        idleChance: Math.max(0.22, baseProf.idleChance)
+        comboChance: baseProf.comboChance * 0.60,
+        idleChance: Math.max(0.20, baseProf.idleChance)
       };
-      flowSpeedMul = 1.42;
-    } else if (this.flowMode === "sport") {
-      if (this.p1WinStreak >= 2) {
-        prof = {
-          ...baseProf,
-          blockChance: Math.min(0.62, baseProf.blockChance + 0.16),
-          antiAirChance: Math.min(0.65, baseProf.antiAirChance + 0.16),
-          comboChance: Math.min(0.62, baseProf.comboChance + 0.2),
-          autoGambitChance: Math.min(0.55, baseProf.autoGambitChance + 0.18),
-          idleChance: Math.max(0.02, baseProf.idleChance * 0.4)
-        };
-        flowSpeedMul = 0.80;
-      } else if (this.p2WinStreak >= 2 || (vision.p1Hp <= 26 && vision.p2Hp >= 64)) {
-        prof = {
-          ...baseProf,
-          blockChance: Math.max(0.14, baseProf.blockChance * 0.65),
-          comboChance: baseProf.comboChance * 0.65,
-          idleChance: Math.min(0.24, baseProf.idleChance + 0.11)
-        };
-        flowSpeedMul = 1.32;
-      }
+      flowSpeedMul = 1.35;
+    } else if (this.flowMode === "sport" && this.p1WinStreak >= 2) {
+      prof = {
+        ...baseProf,
+        blockChance: Math.min(0.62, baseProf.blockChance + 0.16),
+        antiAirChance: Math.min(0.65, baseProf.antiAirChance + 0.16),
+        comboChance: Math.min(0.62, baseProf.comboChance + 0.2),
+        autoGambitChance: Math.min(0.55, baseProf.autoGambitChance + 0.18),
+        idleChance: Math.max(0.02, baseProf.idleChance * 0.4)
+      };
+      flowSpeedMul = 0.82;
     }
 
     const moodSpeedup = this.mood === "tilt" || this.mood === "hype" ? 0.88 : 1.0;
@@ -744,8 +741,6 @@ export class PartnerBrain {
       if (jumpRate >= 4 || (tel?.p1Habits10s?.jumps || 0) >= 3) {
         nextTactic = "anti_air";
         this._sayBanter("jumpSpam");
-      } else if (this.flowMode !== "predator" && this.difficulty === "kitten" && vision.p2Hp - vision.p1Hp > 28) {
-        nextTactic = "playful";
       } else if (vision.p2Hp < 34 || p1BlockRatio < 0.14) {
         nextTactic = "aggro";
       } else if (p1Sweeps >= 3) {
@@ -881,6 +876,12 @@ export class PartnerBrain {
         this.menuCopilot.onAgentManualPick();
         await this.randomPickFighterP2({ quiet: Boolean(cmd.quiet) || this.cortexProvider === "agent" });
         this.menuCopilot.p2AutoJoinedAt = performance.now();
+        break;
+      case "pick_fighter":
+        if (cmd.fighter) {
+          await this.menuCopilot.pickFighterByRam(cmd.fighter);
+          if (cmd.say) this._say(String(cmd.say), true);
+        }
         break;
       case "p2_steps":
         if (Array.isArray(cmd.steps) && cmd.steps.length > 0) {

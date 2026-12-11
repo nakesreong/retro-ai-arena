@@ -141,3 +141,105 @@ export function classifyMktAction(act, allowFinisher = false) {
     isUppercut
   };
 }
+
+// Official PS1 Mortal Kombat Trilogy 32-slot Character Select Grid (verified pixel-by-pixel!)
+// Values are exact TRILOGY.EXE charRaw IDs; null = empty slot outside pyramid
+export const PSX_MKT_SELECT_GRID = [
+  [0x1f, 0x17, 0x1d, 0x08, 0x01, 0x1c, 0x1a, 0x0c], // Row 0: Johnny Cage, Noob, Baraka, Cyrax, Sonya, Rayden, Rain, Shang Tsung
+  [0x0f, 0x00, 0x12, 0x04, 0x16, 0x13, 0x02, 0x11], // Row 1: Kitana, Kano, Scorpion, Sub-Zero, Human Smoke, Reptile, Jax, Mileena
+  [null, 0x07, 0x0d, 0x10, 0x0b, 0x09, 0x0e, null], // Row 2: Sektor, Liu Kang, Jade, Sheeva, Kung Lao, Cyber Smoke
+  [null, 0x03, 0x06, 0x14, 0x15, 0x05, 0x0a, null], // Row 3: Nightwolf, Sindel, Ermac, Classic Sub-Zero, Stryker, Kabal
+  [null, null, 0x20, 0x19, 0x18, 0x1e, null, null]  // Row 4: Goro, Shao Kahn, Motaro, Kintaro
+];
+
+const PSX_MKT_ALIAS_TO_RAW = {
+  johnny_cage: 0x1f, cage: 0x1f,
+  noob_saibot: 0x17, noob: 0x17,
+  baraka: 0x1d,
+  cyrax: 0x08,
+  sonya: 0x01,
+  rayden: 0x1c, raiden: 0x1c,
+  rain: 0x1a,
+  shang_tsung: 0x0c, shang: 0x0c,
+  kitana: 0x0f,
+  kano: 0x00,
+  scorpion: 0x12,
+  sub_zero: 0x04, subzero: 0x04, unmasked_sub_zero: 0x04,
+  human_smoke: 0x16,
+  reptile: 0x13,
+  jax: 0x02,
+  mileena: 0x11,
+  sektor: 0x07,
+  liu_kang: 0x0d, liu: 0x0d,
+  jade: 0x10,
+  sheeva: 0x0b,
+  kung_lao: 0x09, kunglao: 0x09,
+  smoke: 0x0e, cyber_smoke: 0x0e,
+  nightwolf: 0x03,
+  sindel: 0x06,
+  ermac: 0x14,
+  classic_sub_zero: 0x15, sub_zero_classic: 0x15,
+  stryker: 0x05,
+  kabal: 0x0a,
+  goro: 0x20,
+  shao_kahn: 0x19, kahn: 0x19,
+  motaro: 0x18,
+  kintaro: 0x1e
+};
+
+export function resolvePsxMktTargetRaw(query) {
+  if (typeof query === "number" && query >= 0 && query <= 0x24) return query;
+  const key = String(query || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (key in PSX_MKT_ALIAS_TO_RAW) return PSX_MKT_ALIAS_TO_RAW[key];
+  for (const [k, raw] of Object.entries(PSX_MKT_ALIAS_TO_RAW)) {
+    if (k.includes(key) || key.includes(k)) return raw;
+  }
+  return -1;
+}
+
+// Shortest-path BFS on the 32-slot PS1 MKT pyramid so cursor navigation never hits dead margins
+export function findPsxMktNextStep(fromCharRaw, targetQuery) {
+  const targetRaw = resolvePsxMktTargetRaw(targetQuery);
+  if (targetRaw < 0) return { supported: false, reason: "unknown_target" };
+  if (fromCharRaw === targetRaw) return { supported: true, arrived: true, targetRaw };
+
+  let startPos = null;
+  let goalPos = null;
+  for (let r = 0; r < PSX_MKT_SELECT_GRID.length; r++) {
+    for (let c = 0; c < PSX_MKT_SELECT_GRID[r].length; c++) {
+      const v = PSX_MKT_SELECT_GRID[r][c];
+      if (v === fromCharRaw) startPos = [r, c];
+      if (v === targetRaw) goalPos = [r, c];
+    }
+  }
+  if (!startPos || !goalPos) return { supported: false, reason: "cursor_off_grid" };
+
+  const dirs = [
+    ["UP", -1, 0],
+    ["DOWN", 1, 0],
+    ["LEFT", 0, -1],
+    ["RIGHT", 0, 1]
+  ];
+  const visited = new Set([`${startPos[0]},${startPos[1]}`]);
+  const queue = [{ r: startPos[0], c: startPos[1], firstDir: null, dist: 0 }];
+
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    for (const [dir, dr, dc] of dirs) {
+      const nr = cur.r + dr;
+      const nc = cur.c + dc;
+      if (nr < 0 || nr >= PSX_MKT_SELECT_GRID.length) continue;
+      if (nc < 0 || nc >= PSX_MKT_SELECT_GRID[nr].length) continue;
+      if (PSX_MKT_SELECT_GRID[nr][nc] === null) continue;
+      const key = `${nr},${nc}`;
+      if (visited.has(key)) continue;
+      visited.add(key);
+      const firstDir = cur.firstDir || dir;
+      if (nr === goalPos[0] && nc === goalPos[1]) {
+        return { supported: true, arrived: false, dir: firstDir, distance: cur.dist + 1, targetRaw };
+      }
+      queue.push({ r: nr, c: nc, firstDir, dist: cur.dist + 1 });
+    }
+  }
+  return { supported: false, reason: "unreachable" };
+}

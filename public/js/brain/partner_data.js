@@ -83,9 +83,9 @@ export const GAMBIT_CATALOG = {
     defaultSec: 12
   },
   punish_no_block: {
-    en: "No-Block Rush",
+    en: "No-Block Sweep Rush",
     ru: "Пробой без блока",
-    macro: "run_in_combo",
+    macro: "sweep_rush",
     defaultSec: 12
   },
   bait_uppercut: {
