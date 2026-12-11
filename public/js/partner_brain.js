@@ -1,8 +1,8 @@
-// Two-Contour AI Partner Brain for Retro AI Arena (Sega MD + PlayStation 1)
-// Contour 1: Cerebellum (Reflex + 6-Button Combo Sequencer + Gambit Rules Engine with humane reaction latency)
-// Contour 2: Cortex (Adaptive Strategy + Live Agent Bridge + Optional Official Gemini 3.8 / Local Ollama)
+// Two-Contour AI Partner Brain for Retro AI Arena (v21 Modular Edition)
+// Contour 1: Cerebellum (Reflex + 6-Button Sequencer + GambitEngine + Tower Isolation)
+// Contour 2: Cortex (Live Dual-Brain Agent Bridge + Optional Gemini API / Local Ollama)
 
-import { CONSOLES, getActionToRetroPad } from "./consoles.js";
+import { getActionToRetroPad } from "./consoles.js";
 import { MenuCopilot } from "./menu_copilot.js";
 import {
   findFighterByQuery,
@@ -11,475 +11,21 @@ import {
   formatMoveForPlayer,
   isTekkenRom
 } from "./movelists.js";
+import {
+  DIFFICULTY_PROFILES,
+  TACTIC_LABELS,
+  MOOD_LABELS,
+  GAMBIT_CATALOG,
+  SPECIAL_MOVES,
+  PERSONA_PROMPTS,
+  BANTER,
+  formatMoveInputForP1,
+  pick
+} from "./brain/partner_data.js";
+import { GambitEngine } from "./brain/gambit_engine.js";
+import { buildMacroSteps } from "./brain/combat_macros.js";
 
-const DIFFICULTY_PROFILES = {
-  kitten: {
-    minDelayMs: 250,
-    maxDelayMs: 410,
-    blockChance: 0.18,
-    antiAirChance: 0.18,
-    specialChance: 0.22,
-    comboChance: 0.12,
-    autoGambitChance: 0.08,
-    idleChance: 0.18
-  },
-  balanced: {
-    minDelayMs: 165,
-    maxDelayMs: 275,
-    blockChance: 0.38,
-    antiAirChance: 0.38,
-    specialChance: 0.34,
-    comboChance: 0.34,
-    autoGambitChance: 0.28,
-    idleChance: 0.08
-  },
-  fierce: {
-    minDelayMs: 95,
-    maxDelayMs: 175,
-    blockChance: 0.60,
-    antiAirChance: 0.65,
-    specialChance: 0.50,
-    comboChance: 0.62,
-    autoGambitChance: 0.55,
-    idleChance: 0.02
-  }
-};
-
-export const TACTIC_LABELS = {
-  en: {
-    adaptive: "ADAPTIVE",
-    playful: "PLAYFUL",
-    aggro: "PRESSURE",
-    zoner: "ZONING",
-    anti_air: "ANTI-AIR",
-    defensive: "DEFENSIVE"
-  },
-  ru: {
-    adaptive: "АВТО-АДАПТАЦИЯ",
-    playful: "АЗАРТНЫЙ",
-    aggro: "ПРЕССИНГ",
-    zoner: "ЗОНИНГ",
-    anti_air: "ОХОТА НА ПРЫЖКИ",
-    defensive: "ОБОРОНА"
-  }
-};
-
-export const MOOD_LABELS = {
-  en: {
-    playful: "🎯 Sharp",
-    hunter: "⚡ Hunting",
-    hype: "🔥 Locked In",
-    tilt: "😤 Fired Up",
-    respect: "👏 Respect"
-  },
-  ru: {
-    playful: "🎯 Азарт",
-    hunter: "⚡ Прессинг",
-    hype: "🔥 Кураж",
-    tilt: "😤 Заведён",
-    respect: "👏 Уважение"
-  }
-};
-
-export const GAMBIT_CATALOG = {
-  anti_sweep_punish: {
-    en: "Anti-Sweep Counter",
-    ru: "Контр-подсечка",
-    macro: "crouch_punish",
-    defaultSec: 12
-  },
-  anti_sweep_jumpkick: {
-    en: "Sweep-Hop Kick",
-    ru: "Прыжок через подсечку",
-    macro: "jumpkick_sweep",
-    defaultSec: 12
-  },
-  punish_no_block: {
-    en: "No-Block Rush",
-    ru: "Пробой без блока",
-    macro: "run_in_combo",
-    defaultSec: 12
-  },
-  bait_uppercut: {
-    en: "Uppercut Trap",
-    ru: "Капкан апперкотом",
-    macro: "uppercut",
-    defaultSec: 12
-  },
-  fake_fireball_punish: {
-    en: "Bait Projectile",
-    ru: "Ложный фаербол",
-    macro: "fake_fireball_block",
-    defaultSec: 12
-  },
-  corner_escape_mix: {
-    en: "Corner Escape",
-    ru: "Побег из угла",
-    macro: "corner_escape",
-    defaultSec: 10
-  }
-};
-
-// Authentic 6-button fighter specials (FWD/BACK resolve dynamically by facing direction)
-export const SPECIAL_MOVES = {
-  rayden_lightning: {
-    en: "Rayden Lightning",
-    ru: "Молния Рейдена",
-    input: "↓ → LP",
-    steps: [{ hold: ["DOWN"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
-  },
-  rayden_torpedo: {
-    en: "Rayden Electric Fly",
-    ru: "Торпеда Рейдена",
-    input: "← ← →",
-    steps: [{ hold: ["BACK"], ms: 58, gap: 20 }, { hold: ["BACK"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 110 }]
-  },
-  rayden_teleport: {
-    en: "Rayden Teleport",
-    ru: "Телепорт Рейдена",
-    input: "↓ ↑",
-    steps: [{ hold: ["DOWN"], ms: 58, gap: 20 }, { hold: ["UP"], ms: 95 }]
-  },
-  kung_lao_hat: {
-    en: "Kung Lao Hat Throw",
-    ru: "Бросок шляпы Кунг Лао",
-    input: "← → LP",
-    steps: [{ hold: ["BACK"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
-  },
-  kung_lao_teleport: {
-    en: "Kung Lao Teleport",
-    ru: "Телепорт Кунг Лао",
-    input: "↓ ↑",
-    steps: [{ hold: ["DOWN"], ms: 58, gap: 20 }, { hold: ["UP"], ms: 95 }]
-  },
-  kung_lao_spin: {
-    en: "Kung Lao Spinning Shield",
-    ru: "Вихрь-щит Кунг Лао",
-    input: "→ ↓ → RUN",
-    steps: [{ hold: ["FWD"], ms: 55, gap: 18 }, { hold: ["DOWN"], ms: 55, gap: 18 }, { hold: ["FWD"], ms: 55, gap: 18 }, { hold: ["RUN"], ms: 110 }]
-  },
-  noob_cloud: {
-    en: "Noob Disabler Cloud",
-    ru: "Облако тьмы Нуба",
-    input: "↓ → LP",
-    steps: [{ hold: ["DOWN"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
-  },
-  noob_teleport: {
-    en: "Noob Teleport Slam",
-    ru: "Телепорт-слэм Нуба",
-    input: "↓ ↑",
-    steps: [{ hold: ["DOWN"], ms: 58, gap: 20 }, { hold: ["UP"], ms: 95 }]
-  },
-  noob_shadow: {
-    en: "Noob Shadow Toss",
-    ru: "Бросок тени Нуба",
-    input: "→ → HP",
-    steps: [{ hold: ["FWD"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["HP"], ms: 100 }]
-  },
-  scorpion_spear: {
-    en: "Scorpion Spear",
-    ru: "Гарпун Скорпиона",
-    input: "← ← LP",
-    steps: [{ hold: ["BACK"], ms: 58, gap: 20 }, { hold: ["BACK"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
-  },
-  scorpion_teleport: {
-    en: "Scorpion Teleport Punch",
-    ru: "Телепорт-удар Скорпиона",
-    input: "↓ ← HP",
-    steps: [{ hold: ["DOWN"], ms: 58, gap: 18 }, { hold: ["BACK"], ms: 58, gap: 18 }, { hold: ["HP"], ms: 100 }]
-  },
-  subzero_freeze: {
-    en: "Sub-Zero Ice Freeze",
-    ru: "Заморозка Саб-Зиро",
-    input: "↓ → LP",
-    steps: [{ hold: ["DOWN"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
-  },
-  subzero_slide: {
-    en: "Sub-Zero Slide",
-    ru: "Подкат Саб-Зиро",
-    input: "← + LP + BLK + LK",
-    steps: [{ hold: ["BACK", "LP", "BLK", "LK"], ms: 135 }]
-  },
-  sindel_scream: {
-    en: "Sindel Banshee Scream",
-    ru: "Крик Синдел",
-    input: "→ → → HP",
-    steps: [{ hold: ["FWD"], ms: 55, gap: 18 }, { hold: ["FWD"], ms: 55, gap: 18 }, { hold: ["FWD"], ms: 55, gap: 18 }, { hold: ["HP"], ms: 105 }]
-  },
-  sindel_fireball: {
-    en: "Sindel Fireball",
-    ru: "Файербол Синдел",
-    input: "→ → LP",
-    steps: [{ hold: ["FWD"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
-  },
-  kitana_fan: {
-    en: "Kitana Fan Throw",
-    ru: "Бросок веера Китаны",
-    input: "→ → HP + LP",
-    steps: [{ hold: ["FWD"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["HP", "LP"], ms: 105 }]
-  },
-  kitana_lift: {
-    en: "Kitana Fan Lift",
-    ru: "Подъём веером Китаны",
-    input: "← ← ← HP",
-    steps: [{ hold: ["BACK"], ms: 55, gap: 18 }, { hold: ["BACK"], ms: 55, gap: 18 }, { hold: ["BACK"], ms: 55, gap: 18 }, { hold: ["HP"], ms: 105 }]
-  },
-  mileena_sai: {
-    en: "Mileena Sai Throw",
-    ru: "Бросок саев Милины",
-    input: "← → HP",
-    steps: [{ hold: ["BACK"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["HP"], ms: 105 }]
-  },
-  mileena_roll: {
-    en: "Mileena Roll",
-    ru: "Каток Милины",
-    input: "← ← ↓ HK",
-    steps: [{ hold: ["BACK"], ms: 55, gap: 18 }, { hold: ["BACK"], ms: 55, gap: 18 }, { hold: ["DOWN"], ms: 55, gap: 18 }, { hold: ["HK"], ms: 105 }]
-  },
-  jade_boomerang: {
-    en: "Jade Boomerang",
-    ru: "Бумеранг Джейд",
-    input: "← → LP",
-    steps: [{ hold: ["BACK"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
-  },
-  jade_shadow_kick: {
-    en: "Jade Shadow Kick",
-    ru: "Теневой удар Джейд",
-    input: "↓ → LK",
-    steps: [{ hold: ["DOWN"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LK"], ms: 105 }]
-  },
-  sektor_missile: {
-    en: "Sektor Missile",
-    ru: "Ракета Сектора",
-    input: "→ → LP",
-    steps: [{ hold: ["FWD"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
-  },
-  sektor_teleport: {
-    en: "Sektor Teleport Uppercut",
-    ru: "Телепорт-апперкот Сектора",
-    input: "→ → LK",
-    steps: [{ hold: ["FWD"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LK"], ms: 105 }]
-  },
-  universal_uppercut: {
-    en: "Uppercut",
-    ru: "Апперкот",
-    input: "↓ + HP",
-    steps: [{ hold: ["DOWN"], ms: 48 }, { hold: ["DOWN", "HP"], ms: 130 }]
-  },
-  universal_sweep: {
-    en: "Low Sweep",
-    ru: "Подсечка",
-    input: "← + LK",
-    steps: [{ hold: ["BACK", "LK"], ms: 130 }]
-  },
-  universal_roundhouse: {
-    en: "Roundhouse Kick",
-    ru: "Вертушка ногой",
-    input: "← + HK",
-    steps: [{ hold: ["BACK", "HK"], ms: 130 }]
-  }
-};
-
-export function formatMoveInputForP1(rawInput, p1Labels) {
-  if (!rawInput || !p1Labels) return rawInput || "";
-  const mapToken = (tok) => {
-    if (tok === "↓") return p1Labels.DOWN || "S";
-    if (tok === "↑") return p1Labels.UP || "W";
-    if (tok === "←") return p1Labels.LEFT || "A";
-    if (tok === "→") return p1Labels.RIGHT || "D";
-    if (tok === "HP") return `${p1Labels.HP || "↑"}(HP)`;
-    if (tok === "LP") return `${p1Labels.LP || "←"}(LP)`;
-    if (tok === "HK") return `${p1Labels.HK || "→"}(HK)`;
-    if (tok === "LK") return `${p1Labels.LK || "↓"}(LK)`;
-    if (tok === "BLK") return `${p1Labels.BLK || "Shift"}(BLK)`;
-    if (tok === "RUN") return `${p1Labels.RUN || "Alt"}(RUN)`;
-    return tok;
-  };
-  return String(rawInput)
-    .trim()
-    .split(/\s+/)
-    .map(mapToken)
-    .join(" ");
-}
-
-const PERSONA_PROMPTS = {
-  playful: "warm, affectionate, witty, playful AI partner who loves classic 90s fighters and teases kindly",
-  rival: "sharp, cheeky arcade rival who talks crisp fighting-game smack talk and respects good reads",
-  coach: "calm, encouraging fighting game coach who gives short tips on blocking, spacing, and anti-airs"
-};
-
-const BANTER = {
-  en: {
-    playful: {
-      matchStart: [
-        "CRT warmed up, {p1} — let's see who takes Round 1! )",
-        "Classic 90s sprites on screen, {p2} on Player 2 — bring it on!",
-        "No cheap arcade input-reading here, {p1} — pure fair duel!"
-      ],
-      partnerHit: [
-        "Ouch! Clean hit right on the nose, {p1}! )",
-        "Whoa, okay — I see you! Switching gears now!",
-        "Respect, {p1}! That timing was crisp!"
-      ],
-      playerHit: [
-        "Boop! Don't forget Block, {p1}! )",
-        "Haha, {p2} still remembers the old arcade spacing!",
-        "Watch those ankles — sweeping is my cardio! )"
-      ],
-      jumpSpam: [
-        "Airborne again? Switching to anti-air mode — watch your landing! )",
-        "That's a lot of jumping, {p1} — uppercut radar is ON!"
-      ],
-      partnerLow: [
-        "Red bar panic! {p2} entering survival mode!!",
-        "Alright {p1}, finish it with style! )"
-      ],
-      playerLow: [
-        "Pixel comeback time, {p1} — I believe in you! )",
-        "Giving you a breather — block and counter!"
-      ]
-    },
-    rival: {
-      matchStart: [
-        "Insert coin, {p1}. {p2} owns this cabinet tonight.",
-        "Round 1 — show me your best footsies!"
-      ],
-      partnerHit: [
-        "Tch — lucky read! Won't work twice!",
-        "Nice punish, {p1}. Now I'm awake."
-      ],
-      playerHit: [
-        "Read like a book! Next?",
-        "Too slow on the guard — keep those hands up!"
-      ],
-      jumpSpam: [
-        "Keep jumping and I'll live rent-free in your anti-air zone!",
-        "Free anti-air real estate!"
-      ],
-      partnerLow: [
-        "Not over till the last pixel!",
-        "Comeback arc starts right now!"
-      ],
-      playerLow: [
-        "Finish it or get reverse-swept — your call!",
-        "One hit left — lock in!"
-      ]
-    },
-    coach: {
-      matchStart: [
-        "Focus on spacing and watch the jump arc, {p1}!",
-        "Warm-up round — test your normals and specials first!"
-      ],
-      partnerHit: [
-        "Great whiff punish! Keep controlling mid-range!",
-        "Clean confirm! Follow up with a sweep or special."
-      ],
-      playerHit: [
-        "Tip: hold Block when I step inside sweep range.",
-        "Good exchange — try crouching block against low pokes."
-      ],
-      jumpSpam: [
-        "Careful with repeated jump-ins — switching to anti-air drill!",
-        "Grounded footsies beat predictable jumps — testing your ground game!"
-      ],
-      partnerLow: [
-        "You've got the life lead — play patient and close it out!",
-        "Awesome round control, {p1}!"
-      ],
-      playerLow: [
-        "Stay calm on low HP — one solid anti-air flips the momentum!",
-        "Hold guard, wait for my recovery frames, then punish!"
-      ]
-    }
-  },
-  ru: {
-    playful: {
-      matchStart: [
-        "Ну что, {p1}, выходи — посмотрим, чей сегодня раунд! ))",
-        "Старые спрайты на месте, {p2} на 2P — погнали!",
-        "Никакого читерского ИИ — честная дуэль с человеческой реакцией! ))"
-      ],
-      partnerHit: [
-        "Ай!! По носу-то за что, {p1}?! ))",
-        "Ого, красиво зашло — а говорила, будет лёгкая разминка!",
-        "Засчитано, {p1}! Отличный тайминг!"
-      ],
-      playerHit: [
-        "Попалась! Не забывай про Блок, {p1}! ))",
-        "Хех, {p2} ещё помнит старые клубные привычки!",
-        "Осторожнее с дистанцией — подсечка не дремлет! ))"
-      ],
-      jumpSpam: [
-        "Опять летаешь? Включаю режим ПВО — береги пятки! ))",
-        "Сколько прыжков! Сейчас поймаю апперкотом в воздухе!"
-      ],
-      partnerLow: [
-        "Красная полоска!! {p2} включает режим выживания!",
-        "Ты меня сейчас реально на добивание разберёшь, {p1}! ))"
-      ],
-      playerLow: [
-        "Камбэк на последнем пикселе — самый вкусный! Соберись, {p1}!",
-        "Чуть ослаблю хватку — жми блок и контратакуй! ))"
-      ]
-    },
-    rival: {
-      matchStart: [
-        "Кидай жетон, {p1} — сегодня этот автомат держит {p2}.",
-        "Раунд 1! Показывай, что умеешь в старых файтингах!"
-      ],
-      partnerHit: [
-        "Хм, неплохо прочитала! Второй раз не пройдёт!",
-        "Красивый паниш! Всё, шутки в сторону."
-      ],
-      playerHit: [
-        "Читается как открытая книга! Ещё?",
-        "Держи блок выше, {p1} — открылась!"
-      ],
-      jumpSpam: [
-        "Ещё один прыжок — и пропишу апперкот по расписанию!",
-        "Воздух закрыт — добро пожаловать на землю!"
-      ],
-      partnerLow: [
-        "Пока остался хоть пиксель HP — бой не окончен!",
-        "Время камбэка!"
-      ],
-      playerLow: [
-        "Один удар остался — соберись!",
-        "Дожимай или лови ответку!"
-      ]
-    },
-    coach: {
-      matchStart: [
-        "Держи среднюю дистанцию и прощупывай ударами, {p1}!",
-        "Разминочный раунд — проверь спецприёмы и тайминг блока."
-      ],
-      partnerHit: [
-        "Отличное попадание! Закрепляй дистанцию!",
-        "Чистый паниш — попробуй сразу связать в серию."
-      ],
-      playerHit: [
-        "Совет: зажимай Блок, когда я подхожу вплотную.",
-        "Хороший размен — против подсечек держи блок в приседе."
-      ],
-      jumpSpam: [
-        "Осторожнее с частыми прыжками — включаю тренировку анти-эйра!",
-        "Попробуй пройти по земле — воздух сейчас прикрою."
-      ],
-      partnerLow: [
-        "Отличное преимущество по HP — не спеши и спокойно дожимай!",
-        "Красивый контроль раунда, {p1}!"
-      ],
-      playerLow: [
-        "Не паникуй на низком HP — один удачный апперкот перевернёт раунд!",
-        "Пережди атаку в блоке и бей на восстановлении!"
-      ]
-    }
-  }
-};
-
-function pick(arr) {
-  return arr[Math.floor(Math.random() * arr.length)];
-}
+export { TACTIC_LABELS, MOOD_LABELS, GAMBIT_CATALOG, SPECIAL_MOVES, formatMoveInputForP1 };
 
 export class PartnerBrain {
   constructor({
@@ -521,8 +67,7 @@ export class PartnerBrain {
     this.p2Fighter = null;
     this.p2FighterId = null;
 
-    // Sporting Flow & Auto-2P Copilot
-    this.flowMode = "sport"; // sport | predator | mentor | fixed
+    this.flowMode = "sport";
     this.autoJoinP2 = true;
     this.autoFollowPick = true;
     this.p1WinStreak = 0;
@@ -532,7 +77,6 @@ export class PartnerBrain {
     this.holdStillGuard = false;
     this.p1ActiveInSession = false;
 
-    // Live self-tunable Cerebellum reflex weights (updated during consolidation breaks via /api/reflex/tuning)
     this.reflexTuning = {
       crouchPunishBias: 0.68,
       jumpKickOverSweepBias: 0.32,
@@ -544,20 +88,28 @@ export class PartnerBrain {
       notes: ""
     };
 
-    // Modular Auto-2P Menu Copilot (strictly gated with anti-pause lockouts outside live combat)
     this.menuCopilot = new MenuCopilot({
       getEnabled: () => this.enabled,
       getAutoJoin: () => this.autoJoinP2,
       getAutoFollow: () => this.autoFollowPick,
       getPhase: () => this.lastVision?.phase || "OUT_OF_MATCH",
       getRamScreen: () => this.lastVision?.ramScreen || null,
+      getWinnerStays: () => this.lastVision?.winnerStays || null,
       getCortexProvider: () => this.cortexProvider,
       pressStartP2: () => this.pressStartP2(),
       randomPickFighterP2: (opts) => this.randomPickFighterP2(opts),
       onEvent: (type, payload) => this.onArenaEvent?.(type, payload)
     });
 
-    this.cortexProvider = "agent"; // agent (Antigravity live, zero canned quips) | local | gemini | openai_compat
+    this.gambitEngine = new GambitEngine({
+      onMoodChange: (m) => this.setMood(m),
+      onGambitUpdate: (ev) => this.onGambitUpdate?.(ev),
+      onPushEvent: (ev) => this._pushEvent(ev),
+      getReflexTuning: () => this.reflexTuning,
+      getLastVision: () => this.lastVision
+    });
+
+    this.cortexProvider = "agent";
     this.apiKey = "";
     this.customEndpoint = "";
     this.customModel = "";
@@ -575,13 +127,21 @@ export class PartnerBrain {
     this.lastVision = null;
     this.lastTelemetry = null;
     this.lastMove = null;
-
-    // Emotional state & Gambit Rules Engine
-    this.mood = "playful"; // playful | hunter | hype | tilt | respect
-    this.activeGambit = null; // { id, status: "ARMED"|"TRIGGERED", armedAt, expiresAt, triggeredAt, startP1Hp, startP2Hp, source, note }
-    this.gambitHistory = []; // { id, outcome: "HIT"|"PUNISHED"|"WHIFFED", dmgDealt, dmgTaken, at }
+    this.mood = "playful";
     this.consecutiveHitsTaken = 0;
     this.consecutiveHitsLanded = 0;
+  }
+
+  get activeGambit() {
+    return this.gambitEngine.activeGambit;
+  }
+
+  get gambitHistory() {
+    return this.gambitEngine.history;
+  }
+
+  get _menuState() {
+    return this.menuCopilot.state;
   }
 
   configure(opts = {}) {
@@ -661,36 +221,20 @@ export class PartnerBrain {
     }
   }
 
-  get _menuState() {
-    return this.menuCopilot.state;
-  }
-
   _clearMenuTimers() {
     this.menuCopilot.clearTimers();
   }
 
   setFighters({ p1 = null, p2 = null, source = "agent" } = {}) {
-    let f1 = null;
-    let f2 = null;
     if (p1) {
-      f1 = findFighterByQuery(p1, this.romName);
-      if (f1) {
-        this.p1FighterId = f1.id;
-        this.p1Fighter = f1.name;
-      } else {
-        this.p1FighterId = String(p1).trim().toLowerCase().replace(/\s+/g, "_");
-        this.p1Fighter = String(p1);
-      }
+      const f1 = findFighterByQuery(p1, this.romName);
+      this.p1FighterId = f1 ? f1.id : String(p1).trim().toLowerCase().replace(/\s+/g, "_");
+      this.p1Fighter = f1 ? f1.name : String(p1);
     }
     if (p2) {
-      f2 = findFighterByQuery(p2, this.romName);
-      if (f2) {
-        this.p2FighterId = f2.id;
-        this.p2Fighter = f2.name;
-      } else {
-        this.p2FighterId = String(p2).trim().toLowerCase().replace(/\s+/g, "_");
-        this.p2Fighter = String(p2);
-      }
+      const f2 = findFighterByQuery(p2, this.romName);
+      this.p2FighterId = f2 ? f2.id : String(p2).trim().toLowerCase().replace(/\s+/g, "_");
+      this.p2Fighter = f2 ? f2.name : String(p2);
     }
     this.onFightersChange?.({
       p1Id: this.p1FighterId,
@@ -704,6 +248,7 @@ export class PartnerBrain {
   onRomLoaded(system, romName) {
     this.romName = romName || "";
     this.menuCopilot.onRomLoaded();
+    this.gambitEngine.clear();
     this.p1WinStreak = 0;
     this.p2WinStreak = 0;
     this.p1ActiveInSession = false;
@@ -754,132 +299,11 @@ export class PartnerBrain {
   }
 
   getActiveGambitSummary() {
-    if (!this.activeGambit) return null;
-    return {
-      id: this.activeGambit.id,
-      status: this.activeGambit.status,
-      source: this.activeGambit.source,
-      note: this.activeGambit.note || null
-    };
+    return this.gambitEngine.getActiveSummary();
   }
 
-  armGambit(id, { durationSec, source = "agent", note = "" } = {}) {
-    const spec = GAMBIT_CATALOG[id];
-    if (!spec) return false;
-    const now = performance.now();
-    this.activeGambit = {
-      id,
-      status: "ARMED",
-      armedAt: now,
-      expiresAt: now + (Number(durationSec) || spec.defaultSec) * 1000,
-      triggeredAt: 0,
-      startP1Hp: this.lastVision?.p1Hp ?? 100,
-      startP2Hp: this.lastVision?.p2Hp ?? 100,
-      source,
-      note
-    };
-    this._pushEvent(`gambit_armed(${id})`);
-    if (this.mood === "playful") this.setMood("hunter");
-    this.onGambitUpdate?.({ type: "armed", gambit: this.getActiveGambitSummary() });
-    return true;
-  }
-
-  _checkGambitTrigger(v, tel) {
-    const g = this.activeGambit;
-    if (!g) return null;
-    const now = performance.now();
-
-    if (g.status === "ARMED") {
-      if (now >= g.expiresAt) {
-        this.activeGambit = null;
-        this.onGambitUpdate?.({ type: "expired", id: g.id });
-        return null;
-      }
-
-      const p2Cornered = v.p2X > 0.78 || v.p2X < 0.22;
-      let fire = false;
-      switch (g.id) {
-        case "anti_sweep_punish":
-          fire = v.distance !== "far" && (v.p1Motion > 0.22 || (tel?.p1Habits10s?.sweeps || 0) >= 1);
-          break;
-        case "anti_sweep_jumpkick":
-          fire = v.distance === "mid" || (v.distance === "close" && (tel?.p1Habits10s?.sweeps || 0) >= 1);
-          break;
-        case "punish_no_block":
-          fire = v.distance !== "far" && !(tel?.p1BlockingNow);
-          break;
-        case "bait_uppercut":
-          fire = (v.p1Airborne && v.distance !== "far") || (v.distance === "close" && v.p1Motion > 0.25);
-          break;
-        case "fake_fireball_punish":
-          fire = v.distance === "mid" || v.distance === "far";
-          break;
-        case "corner_escape_mix":
-          fire = p2Cornered && v.distance !== "far";
-          break;
-      }
-
-      if (fire) {
-        g.status = "TRIGGERED";
-        g.triggeredAt = now;
-        g.startP1Hp = v.p1Hp;
-        g.startP2Hp = v.p2Hp;
-        this._pushEvent(`gambit_triggered(${g.id})`);
-        this.onGambitUpdate?.({ type: "triggered", gambit: this.getActiveGambitSummary() });
-        return GAMBIT_CATALOG[g.id]?.macro || "uppercut";
-      }
-    } else if (g.status === "TRIGGERED" && now - g.triggeredAt >= 1150) {
-      const dmgDealt = Math.max(0, g.startP1Hp - v.p1Hp);
-      const dmgTaken = Math.max(0, g.startP2Hp - v.p2Hp);
-      let outcome = "WHIFFED";
-      if (dmgDealt >= 5 && dmgDealt >= dmgTaken) {
-        outcome = "HIT";
-        this.setMood("hype");
-      } else if (dmgTaken >= 6 && dmgTaken > dmgDealt) {
-        outcome = "PUNISHED";
-        this.setMood("tilt");
-      }
-      const record = {
-        id: g.id,
-        outcome,
-        dmgDealt,
-        dmgTaken,
-        source: g.source,
-        at: Date.now()
-      };
-      this.gambitHistory.push(record);
-      if (this.gambitHistory.length > 10) this.gambitHistory.shift();
-      this._pushEvent(`gambit_${outcome.toLowerCase()}(${g.id}:+${dmgDealt}/-${dmgTaken})`);
-      this.activeGambit = null;
-      this.onGambitUpdate?.({ type: "resolved", result: record });
-    }
-    return null;
-  }
-
-  _maybeAutoArmGambit(v, tel, prof) {
-    if (this.activeGambit || this.selectedTactic !== "adaptive") return;
-    if (Math.random() > prof.autoGambitChance) return;
-
-    const sweeps10s = tel?.p1Habits10s?.sweeps || 0;
-    const jumps10s = tel?.p1Habits10s?.jumps || 0;
-    const blockRatio = tel?.p1Stats?.blockRatio ?? 0.25;
-    const totalAttacks = (tel?.p1Stats?.punches || 0) + (tel?.p1Stats?.kicks || 0);
-    const p2Cornered = v.p2X > 0.80 || v.p2X < 0.20;
-
-    if (p2Cornered) {
-      if (Math.random() < Math.min(0.95, (this.reflexTuning.cornerEscapeUrgency || 0.35) * 1.6)) {
-        this.armGambit("corner_escape_mix", { durationSec: 8, source: "auto" });
-      }
-    } else if (sweeps10s >= 2) {
-      const pickId = Math.random() < (this.reflexTuning.crouchPunishBias ?? 0.68) ? "anti_sweep_punish" : "anti_sweep_jumpkick";
-      this.armGambit(pickId, { durationSec: 10, source: "auto" });
-    } else if (jumps10s >= 2) {
-      this.armGambit("bait_uppercut", { durationSec: 10, source: "auto" });
-    } else if (totalAttacks >= 10 && blockRatio < 0.14 * (this.reflexTuning.rushNoBlockBias || 1.0)) {
-      this.armGambit("punish_no_block", { durationSec: 10, source: "auto" });
-    } else if (v.distance === "far") {
-      this.armGambit("fake_fireball_punish", { durationSec: 9, source: "auto" });
-    }
+  armGambit(id, opts = {}) {
+    return this.gambitEngine.arm(id, opts, this.mood);
   }
 
   _actionToRp(action) {
@@ -937,121 +361,9 @@ export class PartnerBrain {
     }
   }
 
-  _dirs(facesLeft) {
-    return facesLeft ? { fwd: "LEFT", back: "RIGHT" } : { fwd: "RIGHT", back: "LEFT" };
-  }
-
   async performMacro(move, facesLeft = true) {
     this.lastMove = move;
-    const { fwd, back } = this._dirs(facesLeft);
-    switch (move) {
-      case "uppercut":
-        return this.runSequence([
-          { hold: ["DOWN"], ms: 50 },
-          { hold: ["DOWN", "HP"], ms: 125 }
-        ]);
-      case "crouch_punish":
-        // Crouch block low pokes/sweeps, then explode into immediate uppercut!
-        return this.runSequence([
-          { hold: ["DOWN", "BLK"], ms: 230, gap: 25 },
-          { hold: ["DOWN", "HP"], ms: 130 }
-        ]);
-      case "sweep":
-        return this.runSequence([{ hold: [back, "LK"], ms: 130 }]);
-      case "sweep_rush":
-        return this.runSequence([
-          { hold: [fwd, "RUN"], ms: 160, gap: 20 },
-          { hold: [back, "LK"], ms: 130 }
-        ]);
-      case "roundhouse":
-        return this.runSequence([{ hold: [back, "HK"], ms: 130 }]);
-      case "poke_lp":
-        return this.runSequence([{ hold: ["LP"], ms: 90 }]);
-      case "poke_lk":
-        return this.runSequence([{ hold: ["LK"], ms: 100 }]);
-      case "throw":
-        return this.runSequence([{ hold: [fwd, "LP"], ms: 115 }]);
-      case "combo":
-        return this.runSequence([
-          { hold: ["HP"], ms: 80, gap: 40 },
-          { hold: ["HP"], ms: 80, gap: 40 },
-          { hold: ["LK"], ms: 90, gap: 45 },
-          { hold: [back, "HK"], ms: 120 }
-        ]);
-      case "run_in_combo":
-        // Classic MK3 dash-in dial-a-combo (punishes low-block opponents hard!)
-        return this.runSequence([
-          { hold: [fwd, "RUN"], ms: 175, gap: 20 },
-          { hold: ["HP"], ms: 78, gap: 38 },
-          { hold: ["HP"], ms: 78, gap: 38 },
-          { hold: ["LK"], ms: 88, gap: 42 },
-          { hold: [back, "HK"], ms: 120 }
-        ]);
-      case "jump_kick":
-        return this.runSequence([
-          { hold: ["UP", fwd], ms: 150 },
-          { hold: [fwd, "HK"], ms: 145 }
-        ]);
-      case "jumpkick_sweep":
-        // Hop clean over a sweep into jump kick + immediate low sweep follow-up
-        return this.runSequence([
-          { hold: ["UP", fwd], ms: 145 },
-          { hold: [fwd, "HK"], ms: 135, gap: 70 },
-          { hold: [back, "LK"], ms: 130 }
-        ]);
-      case "jump_back":
-        return this.runSequence([{ hold: ["UP", back], ms: 195 }]);
-      case "projectile_bf":
-        return this.runSequence([
-          { hold: [back], ms: 60, gap: 20 },
-          { hold: [fwd], ms: 60, gap: 20 },
-          { hold: ["LP"], ms: 95 }
-        ]);
-      case "projectile_df":
-        return this.runSequence([
-          { hold: ["DOWN"], ms: 58, gap: 18 },
-          { hold: [fwd], ms: 58, gap: 18 },
-          { hold: ["LP"], ms: 95 }
-        ]);
-      case "fake_fireball_block":
-        // Toss projectile to bait a jump/teleport, then snap guard + uppercut counter
-        return this.runSequence([
-          { hold: ["DOWN"], ms: 55, gap: 18 },
-          { hold: [fwd], ms: 55, gap: 18 },
-          { hold: ["LP"], ms: 90, gap: 35 },
-          { hold: ["BLK"], ms: 340, gap: 25 },
-          { hold: ["DOWN", "HP"], ms: 120 }
-        ]);
-      case "teleport":
-        return this.runSequence([
-          { hold: ["DOWN"], ms: 60, gap: 20 },
-          { hold: ["UP"], ms: 95 }
-        ]);
-      case "corner_escape":
-        // Brief guard, then jump over opponent out of the corner + kick
-        return this.runSequence([
-          { hold: ["BLK"], ms: 160, gap: 20 },
-          { hold: ["UP", fwd], ms: 180 },
-          { hold: [fwd, "HK"], ms: 130 }
-        ]);
-      case "block":
-        return this.runSequence([{ hold: ["BLK"], ms: 260 }]);
-      case "crouch_block":
-        return this.runSequence([{ hold: ["DOWN", "BLK"], ms: 270 }]);
-      case "advance":
-        return this.runSequence([{ hold: [fwd], ms: 220 }]);
-      case "run_in":
-        return this.runSequence([{ hold: [fwd, "RUN"], ms: 230 }]);
-      case "retreat":
-        return this.runSequence([{ hold: [back], ms: 200 }]);
-      case "taunt":
-        return this.runSequence([
-          { hold: ["DOWN"], ms: 70, gap: 55 },
-          { hold: ["DOWN"], ms: 70 }
-        ]);
-      default:
-        return this.runSequence([{ hold: ["LP"], ms: 90 }]);
-    }
+    return this.runSequence(buildMacroSteps(move, facesLeft));
   }
 
   async pressStartP2() {
@@ -1060,7 +372,8 @@ export class PartnerBrain {
 
   async _runRelativeSteps(steps, facesLeft = true) {
     if (!Array.isArray(steps) || !steps.length) return false;
-    const { fwd, back } = this._dirs(facesLeft);
+    const fwd = facesLeft ? "LEFT" : "RIGHT";
+    const back = facesLeft ? "RIGHT" : "LEFT";
     const resolvedSteps = steps.map((s) => ({
       ...s,
       hold: (s.hold || []).map((t) => (t === "FWD" ? fwd : t === "BACK" ? back : t))
@@ -1088,7 +401,6 @@ export class PartnerBrain {
     return null;
   }
 
-  // Honest 2P fighter move lookup: draws Player 2's autonomous combat specials directly from p2Fighter's movelist!
   _pickHonestP2SpecialKey() {
     if (!this.p2FighterId) return null;
     const fighter = findFighterByQuery(this.p2FighterId, this.romName);
@@ -1105,8 +417,6 @@ export class PartnerBrain {
     return this._runRelativeSteps(spec.steps, facesLeft);
   }
 
-  // Show-and-Teach ("Sensei Mode"): steps back cleanly, announces the exact move in Player 1's own keybinds,
-  // demonstrates it live on screen, and gives a brief sporting window for Player 1 to try repeating it!
   async showAndTeachMove({ id, say = "", repeat = 1, pauseAfterMs = 2400 } = {}) {
     const spec = this._resolveSpecialSpec(id);
     if (!spec) return false;
@@ -1125,7 +435,6 @@ export class PartnerBrain {
     this._say(announcement, true);
     this.teachingPauseUntil = performance.now() + 1400 + Math.max(800, Number(pauseAfterMs) || 2400);
 
-    // Step back slightly if right in P1's face so the special animation is clearly visible
     if (this.lastVision?.distance === "close") {
       await this.performMacro("retreat", facesLeft);
     }
@@ -1150,7 +459,6 @@ export class PartnerBrain {
     for (let i = 0; i < hops; i++) {
       steps.push({ hold: [pick(dirs)], ms: 120, gap: 90 });
     }
-    // Confirm with both LP (Sega A / PS1 X) and START for universal fighter-select support
     steps.push({ hold: ["LP"], ms: 140, gap: 60 });
     steps.push({ hold: ["START"], ms: 160 });
     await this.runSequence(steps);
@@ -1164,15 +472,12 @@ export class PartnerBrain {
   }
 
   _sayBanter(bucket, force = false) {
-    // In Live Agent mode, NEVER emit canned JS templates — only real AI remarks via Local Bridge!
     if (this.cortexProvider === "agent") return;
     const langSet = BANTER[this.lang] || BANTER.en;
     const personaSet = langSet[this.persona] || langSet.playful;
     const list = personaSet[bucket] || langSet.playful[bucket] || [];
     if (!list.length) return;
-    const text = pick(list)
-      .replaceAll("{p1}", this.playerName)
-      .replaceAll("{p2}", this.partnerName);
+    const text = pick(list).replaceAll("{p1}", this.playerName).replaceAll("{p2}", this.partnerName);
     this._say(text, force);
   }
 
@@ -1194,11 +499,10 @@ export class PartnerBrain {
     if (prevTelemetry) this.lastTelemetry = prevTelemetry;
     const now = performance.now();
 
-    // Never interfere with Attract-Mode CPU-vs-CPU demos before Player 1 has touched a single control!
     if (!this.p1ActiveInSession) {
       if (this.wasInMatch) {
         this.wasInMatch = false;
-        this.activeGambit = null;
+        this.gambitEngine.clear();
         this.releaseAll();
       }
       return;
@@ -1207,15 +511,25 @@ export class PartnerBrain {
     if (!vision.inMatch) {
       if (this.wasInMatch && vision.phase === "OUT_OF_MATCH") {
         this.wasInMatch = false;
-        this.activeGambit = null;
+        this.gambitEngine.clear();
         this.releaseAll();
         this.menuCopilot.onMatchExited();
       }
       return;
     }
 
-    // In-game pause screen guard: when canvas is frozen for >1s during a round (e.g. PS1 PAUSED),
-    // freeze Cerebellum & Gambit timers so we NEVER spam WHIFFED gambits or blind inputs into PAUSED!
+    // Complete Tower P1-vs-CPU Isolation: when RAM proves P2 is CPU (not our partner slot),
+    // freeze Cerebellum inputs & gambit tracking so we NEVER arm fake gambits for the arcade CPU!
+    if (vision.ramActive && vision.p2Human === false) {
+      if (this.heldP2.size > 0 || this.macroBusy || this.activeGambit) {
+        this.gambitEngine.clear();
+        this.releaseAll();
+      }
+      this.menuCopilot.onInMatchTick();
+      this.wasInMatch = true;
+      return;
+    }
+
     if (vision.screenStatic) {
       if (this.heldP2.size > 0 || this.macroBusy) this.releaseAll();
       return;
@@ -1239,7 +553,6 @@ export class PartnerBrain {
       this._pushEvent(`p2_hit(${vision.p2DeltaHp})`);
       if (vision.p2Hp <= 25 && vision.p1Hp <= 35) this.setMood("respect");
       else if (this.consecutiveHitsTaken >= 3) this.setMood("tilt");
-
       if (vision.p2Hp <= 25) this._sayBanter("partnerLow");
       else if (Math.random() < 0.45) this._sayBanter("partnerHit");
     }
@@ -1249,7 +562,6 @@ export class PartnerBrain {
       this._pushEvent(`p1_hit(${vision.p1DeltaHp})`);
       if (this.consecutiveHitsLanded >= 3) this.setMood("hype");
       else if (vision.p1Hp <= 25 && vision.p2Hp <= 30) this.setMood("respect");
-
       if (vision.p1Hp <= 25) this._sayBanter("playerLow");
       else if (Math.random() < 0.35) this._sayBanter("playerHit");
     }
@@ -1275,7 +587,6 @@ export class PartnerBrain {
     let prof = baseProf;
     let flowSpeedMul = 1.0;
 
-    // Dynamic Sporting Flow: naturally alternates between predator claws-out and sporting comebacks!
     if (this.flowMode === "predator") {
       prof = DIFFICULTY_PROFILES.fierce;
       flowSpeedMul = 0.92;
@@ -1289,7 +600,6 @@ export class PartnerBrain {
       flowSpeedMul = 1.42;
     } else if (this.flowMode === "sport") {
       if (this.p1WinStreak >= 2) {
-        // Player 1 is on a hot streak -> Tiger puts claws out to challenge her!
         prof = {
           ...baseProf,
           blockChance: Math.min(0.62, baseProf.blockChance + 0.16),
@@ -1300,7 +610,6 @@ export class PartnerBrain {
         };
         flowSpeedMul = 0.80;
       } else if (this.p2WinStreak >= 2 || (vision.p1Hp <= 26 && vision.p2Hp >= 64)) {
-        // Sporting breathing room: stay active & lively, never freeze, just leave fair windows!
         prof = {
           ...baseProf,
           blockChance: Math.max(0.14, baseProf.blockChance * 0.65),
@@ -1311,20 +620,17 @@ export class PartnerBrain {
       }
     }
 
-    // Slight adrenaline boost when tilted/hyped (still strictly humane!)
     const moodSpeedup = this.mood === "tilt" || this.mood === "hype" ? 0.88 : 1.0;
     const delay = (prof.minDelayMs + Math.random() * (prof.maxDelayMs - prof.minDelayMs)) * moodSpeedup * flowSpeedMul;
     this.nextThinkAt = now + delay;
 
-    // 1. Check armed Gambit Engine first!
-    const gambitMacro = this._checkGambitTrigger(vision, this.lastTelemetry);
+    const gambitMacro = this.gambitEngine.checkTrigger(vision, this.lastTelemetry);
     if (gambitMacro) {
       this.performMacro(gambitMacro, vision.p2FacesLeft);
       return;
     }
 
-    // 2. Opportunistically arm an honest pattern-based gambit on balanced/fierce
-    this._maybeAutoArmGambit(vision, this.lastTelemetry, prof);
+    this.gambitEngine.maybeAutoArm(vision, this.lastTelemetry, prof, this.selectedTactic, this.mood);
 
     if (Math.random() < prof.idleChance) return;
 
@@ -1347,7 +653,6 @@ export class PartnerBrain {
     const effBlock = Math.min(0.82, prof.blockChance * (rt.blockRespectFactor || 1.0));
     const effSpecial = Math.min(0.88, prof.specialChance * (rt.specialFrequency || 1.0));
 
-    // Anti-air reaction
     if (v.p1Airborne && v.distance !== "far") {
       if (Math.random() < (tactic === "anti_air" ? Math.min(0.92, effAntiAir + 0.22) : effAntiAir)) {
         return Math.random() < 0.72 ? "uppercut" : "roundhouse";
@@ -1355,7 +660,6 @@ export class PartnerBrain {
       if (Math.random() < effBlock) return "block";
     }
 
-    // Corner escape priority if P2 is backed into the edge
     const p2Cornered = v.p2X > 0.82 || v.p2X < 0.18;
     if (p2Cornered && v.distance === "close" && Math.random() < (rt.cornerEscapeUrgency || 0.35)) {
       return Math.random() < 0.65 ? "corner_escape" : "uppercut";
@@ -1365,7 +669,6 @@ export class PartnerBrain {
       if (tactic === "defensive" && Math.random() < 0.55) {
         return sweeps10s >= 2 ? "crouch_punish" : "crouch_block";
       }
-      // Honest adaptation: if opponent has been sweeping in the last 10s, crouch-block & uppercut!
       if (sweeps10s >= 2 && Math.random() < effBlock) {
         return Math.random() < (rt.crouchPunishBias ?? 0.68) ? "crouch_punish" : "jumpkick_sweep";
       }
@@ -1414,7 +717,6 @@ export class PartnerBrain {
       return this.flowMode !== "predator" && this.difficulty === "kitten" ? "taunt" : "advance";
     }
 
-    // Far range: close the gap or zone purposefully
     const r = Math.random();
     if (tactic === "zoner") {
       const honestKey = this._pickHonestP2SpecialKey();
@@ -1573,24 +875,25 @@ export class PartnerBrain {
         this.menuCopilot.p2AutoJoinedAt = performance.now();
         break;
       case "p2_pick":
+        if (this.lastVision?.ramActive && (this.lastVision.winnerStays === "p2" || this.lastVision.ramScreen === "VS_SCREEN")) {
+          break;
+        }
         this.menuCopilot.onAgentManualPick();
         await this.randomPickFighterP2({ quiet: Boolean(cmd.quiet) || this.cortexProvider === "agent" });
         this.menuCopilot.p2AutoJoinedAt = performance.now();
         break;
       case "p2_steps":
         if (Array.isArray(cmd.steps) && cmd.steps.length > 0) {
+          if (this.lastVision?.ramActive && this.lastVision.ramScreen === "VS_SCREEN") break;
           this.menuCopilot.onAgentManualPick();
           await this.runSequence(cmd.steps);
         }
         break;
       case "claim_p2":
         this.setEnabled(true);
-        if (cmd.autoJoinP2 !== undefined) this.autoJoinP2 = Boolean(cmd.autoJoinP2);
-        else this.autoJoinP2 = true;
-        if (cmd.autoFollow !== undefined) this.autoFollowPick = Boolean(cmd.autoFollow);
-        else this.autoFollowPick = true;
+        this.autoJoinP2 = cmd.autoJoinP2 !== undefined ? Boolean(cmd.autoJoinP2) : true;
+        this.autoFollowPick = cmd.autoFollow !== undefined ? Boolean(cmd.autoFollow) : true;
         if (cmd.flow) this.setFlowMode(cmd.flow);
-        // Only tap 2P Start immediately if explicitly requested AND past console boot intro (>14s) and outside live combat
         if (
           cmd.pressStart === true &&
           (!this.lastVision || this.lastVision.phase === "OUT_OF_MATCH") &&
@@ -1601,10 +904,7 @@ export class PartnerBrain {
           this.menuCopilot.p2AutoJoinedAt = performance.now();
         }
         if (!this.lastVision || this.lastVision.phase === "OUT_OF_MATCH") {
-          // Preserve P1's menu progress if she already entered Character Select before waking us!
-          if (this.menuCopilot.state === "IDLE") {
-            this.menuCopilot.state = "WAIT_P1_BROWSE";
-          }
+          if (this.menuCopilot.state === "IDLE") this.menuCopilot.state = "WAIT_P1_BROWSE";
           if (this.p1ActiveInSession && this.menuCopilot.p1MenuConfirms === 0) {
             this.menuCopilot.p1MenuConfirms = 1;
           }

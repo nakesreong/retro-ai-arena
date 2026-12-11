@@ -1,50 +1,20 @@
-// Direct Emscripten WASM RAM Reader for Retro AI Arena (v20)
+// Direct Emscripten WASM RAM Reader for Retro AI Arena (v21)
 // Reads live console RAM directly from Libretro WASM Module.HEAPU8 in O(1) (<0.05ms):
 //   - PlayStation 1 Mortal Kombat Trilogy (USA Rev 1 & v1.0, pcsx_rearmed):
-//       Exact 0..166 HP (immune to Jade's Desert / Rooftop sky colors!), live fighter IDs,
-//       exact P1/P2 X/Y coordinates, exact gstate (Char Select / Fighting / Continue / Tower),
-//       Human vs CPU slot flags (p1_state / p2_state), and real executing p_action (ACT_*).
-//   - Gracefully reports { supported: false } on other ROMs so pixel vision.js takes over cleanly.
+//       Exact 0..166 HP, live fighter IDs, X/Y coords, full gstate map (0x02/0x03/0x05/0x07/0x08/0x09/0x14),
+//       Human vs CPU slot flags, winnerStays tracking, and real executing p_action (ACT_*).
+//   - Sega Mega Drive UMKT / UMK3 (genesis_plus_gx):
+//       68000 WRAM reader for exact P1/P2 HP (0xFFF228 / 0xFFF39A), fighter IDs (0xFF0224 / 0xFF0225),
+//       and live Character Select hover sync.
 
-// Official PS1 Mortal Kombat Trilogy roster ID table (extracted from TRILOGY.EXE @ 0x8001394C)
-export const PSX_MKT_CHAR_IDS = {
-  0x00: "kano",
-  0x01: "sonya",
-  0x02: "jax",
-  0x03: "nightwolf",
-  0x04: "sub_zero",
-  0x05: "stryker",
-  0x06: "sindel",
-  0x07: "sektor",
-  0x08: "cyrax",
-  0x09: "kung_lao",
-  0x0a: "kabal",
-  0x0b: "sheeva",
-  0x0c: "shang_tsung",
-  0x0d: "liu_kang",
-  0x0e: "smoke",
-  0x0f: "kitana",
-  0x10: "jade",
-  0x11: "mileena",
-  0x12: "scorpion",
-  0x13: "reptile",
-  0x14: "ermac",
-  0x15: "sub_zero",     // Classic Sub-Zero
-  0x16: "smoke",        // Human Smoke
-  0x17: "noob_saibot",
-  0x18: "motaro",
-  0x19: "shao_kahn",
-  0x1a: "rain",
-  0x1b: "chameleon",
-  0x1c: "rayden",
-  0x1d: "baraka",
-  0x1e: "kintaro",
-  0x1f: "johnny_cage",
-  0x20: "goro",
-  0x21: "kung_lao",     // MK2 Kung Lao
-  0x22: "jax",          // MK2 Jax
-  0x23: "rayden"        // MK1 Rayden
-};
+import {
+  PSX_MKT_CHAR_IDS,
+  MD_UMKT_CHAR_IDS,
+  mapPsxMktGstate,
+  classifyMktAction
+} from "./ram_profiles.js";
+
+export { PSX_MKT_CHAR_IDS, MD_UMKT_CHAR_IDS, classifyMktAction };
 
 // "KANO WINS\0SONYA WINS\0" — unique 21-byte fingerprint inside TRILOGY.EXE @ PS1 0x800139E0 (Rev 1)
 const MKT_FINGERPRINT = new Uint8Array([
@@ -53,6 +23,29 @@ const MKT_FINGERPRINT = new Uint8Array([
 ]);
 const MKT_REV1_FP_OFFSET = 0x139e0;
 const PSX_RAM_SIZE = 0x200000;
+const MD_WRAM_SIZE = 0x10000;
+const GPGX_HDR = new Uint8Array([0x47, 0x45, 0x4e, 0x50, 0x4c, 0x55, 0x53, 0x2d, 0x47, 0x58]); // "GENPLUS-GX"
+
+function swap16Copy(src) {
+  const out = new Uint8Array(src.length);
+  for (let i = 0; i + 1 < src.length; i += 2) {
+    out[i] = src[i + 1];
+    out[i + 1] = src[i];
+  }
+  return out;
+}
+
+function hasNonZeroEntropy(buf, minNonZero = 10) {
+  let nz = 0;
+  let uniq = 0;
+  const seen = new Set();
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] !== 0) nz++;
+    seen.add(buf[i]);
+  }
+  uniq = seen.size;
+  return nz >= minNonZero && uniq >= 6;
+}
 
 function findBytes(haystack, needle, start = 0) {
   const nLen = needle.length;
@@ -68,47 +61,6 @@ function findBytes(haystack, needle, start = 0) {
   return -1;
 }
 
-function mapPsxMktGstate(gs) {
-  switch (gs) {
-    case 0x00: return "TITLE_OR_MENU";
-    case 0x02: return "FIGHTING";
-    case 0x04: return "CHAR_SELECT";
-    case 0x05: return "BONUS";
-    case 0x07: return "ROUND_INTRO";
-    case 0x08: return "ROUND_OVER";
-    case 0x09: return "VS_SCREEN";
-    case 0x0b: return "CONTINUE";
-    case 0x0e: return "GAME_OVER";
-    case 0x11: return "VERSUS_OR_LADDER";
-    default: return `STATE_0x${(gs & 0xffff).toString(16)}`;
-  }
-}
-
-export function classifyMktAction(act) {
-  const code = act & 0xffff;
-  // Verified from TRILOGY.EXE r15+0x3e (pdata.p_action) table:
-  //   0x100..0x1FF: real projectiles fired (spear, net, ice, fireballs, hat, lightning)
-  //   0x200..0x2FF: real non-projectile specials (teleports, slides, flying kicks, tele-slam)
-  //   0x600..0x6FF: character-specific special moves
-  //   0x700..0x7FF: finishers (fatality / brutality / friendship)
-  //   0x300..0x4FF: hitstun / reactions / blockstun
-  const isProjectile = code >= 0x100 && code < 0x200;
-  const isSpecialMove = (code >= 0x200 && code < 0x300) || (code >= 0x600 && code < 0x700);
-  const isFinisher = code >= 0x700 && code < 0x800;
-  const isHitstun = code >= 0x300 && code < 0x500;
-  const isSweep = code === 0x000f;
-  const isUppercut = code === 0x0015 || code === 0x0016;
-  return {
-    code,
-    isSpecial: isProjectile || isSpecialMove,
-    isProjectile,
-    isFinisher,
-    isHitstun,
-    isSweep,
-    isUppercut
-  };
-}
-
 export class ArenaRamReader {
   constructor() {
     this.reset();
@@ -117,9 +69,14 @@ export class ArenaRamReader {
   reset() {
     this.system = "md";
     this.romName = "";
-    this.profile = null; // "psx_mkt" | null
+    this.profile = null; // "psx_mkt" | "md_umkt" | null
     this.ramBase = -1;
-    this.revShift = 0; // 0 for Rev 1, +0x58 for v1.0
+    this.mdWramBase = -1;
+    this.mdByteSwapped = true;
+    this.mdLocateInFlight = false;
+    this.mdLocateAttempts = 0;
+    this.mdConfiguredAt = 0;
+    this.revShift = 0;
     this.lastScanAt = -Infinity;
     this.groundY = 140;
     this.prevInFight = false;
@@ -128,6 +85,8 @@ export class ArenaRamReader {
     this.prevP1Wins = 0;
     this.prevP2Wins = 0;
     this.lastRoundEndAt = -Infinity;
+    this.lastMatchWinner = null; // "p1" | "p2" | null (tracks champion who stays on CHAR_SELECT!)
+    this.lastWinnerFighter = null;
     this.lastSnapshot = { supported: false };
   }
 
@@ -138,6 +97,9 @@ export class ArenaRamReader {
     const low = this.romName.toLowerCase();
     if (this.system === "psx" && /trilogy|mkt/.test(low)) {
       this.profile = "psx_mkt";
+    } else if (this.system === "md" && /umkt|umk3|ultimate.*mortal.*kombat/.test(low)) {
+      this.profile = "md_umkt";
+      this.mdConfiguredAt = performance.now();
     }
   }
 
@@ -153,7 +115,6 @@ export class ArenaRamReader {
   }
 
   _locatePsxMkt(heap) {
-    // Check cached base first in O(1)
     if (this.ramBase >= 0 && this.ramBase + PSX_RAM_SIZE <= heap.length) {
       const off = this.ramBase + MKT_REV1_FP_OFFSET;
       if (
@@ -171,12 +132,10 @@ export class ArenaRamReader {
     if (now - this.lastScanAt < 900) return false;
     this.lastScanAt = now;
 
-    // Scan Emscripten linear memory for TRILOGY.EXE roster wins string table
     let pos = 0;
     while (pos >= 0 && pos < heap.length) {
       const hit = findBytes(heap, MKT_FINGERPRINT, pos);
       if (hit === -1) break;
-      // In Rev 1, "KANO WINS" sits at 0x139E0; validate PS1 RAM base by checking TRILOGY.EXE header bytes @ 0x10000
       const candBase = hit - MKT_REV1_FP_OFFSET;
       if (candBase >= 0 && candBase + PSX_RAM_SIZE <= heap.length) {
         const w0 = heap[candBase + 0x10000] | (heap[candBase + 0x10001] << 8);
@@ -187,10 +146,7 @@ export class ArenaRamReader {
           return true;
         }
       }
-      // Fallback: check v1.0 (+0x58 shifted global struct, slightly shifted string table)
-      // Validate 4KB alignment of psxM and presence of "MORTAL KOMBAT" within 0x50000 bytes
-      const approxBase = hit - MKT_REV1_FP_OFFSET;
-      const alignedBase = approxBase & ~0xfff;
+      const alignedBase = (hit - MKT_REV1_FP_OFFSET) & ~0xfff;
       if (alignedBase >= 0 && alignedBase + PSX_RAM_SIZE <= heap.length) {
         const w0 = heap[alignedBase + 0x10000] | (heap[alignedBase + 0x10001] << 8);
         if (w0 === 0x0003) {
@@ -204,14 +160,87 @@ export class ArenaRamReader {
     return false;
   }
 
-  sample(nostalgist) {
-    if (this.profile !== "psx_mkt") {
-      this.lastSnapshot = { supported: false };
-      return this.lastSnapshot;
-    }
+  // Deterministic genesis_plus_gx 64KB 68000 work_ram locator (zero false positives!):
+  // Takes ONE silent ~15ms saveState() snapshot once the Sega core has booted, extracts the exact
+  // 64KB work_ram payload right after the "GENPLUS-GX 1.7.6" + system_hw (17-byte) header, and
+  // cross-matches TWO independent high-entropy 32-byte slices inside Module.HEAPU8 (raw OR 16-bit swapped).
+  _triggerMdSaveStateLocate(nostalgist) {
+    if (this.mdWramBase >= 0 || this.mdLocateInFlight) return;
+    if (this.mdLocateAttempts >= 5) return;
+    const now = performance.now();
+    if (this.mdConfiguredAt && now - this.mdConfiguredAt < 2800) return;
+    if (now - this.lastScanAt < 2500) return;
+    this.lastScanAt = now;
+    this.mdLocateInFlight = true;
+    this.mdLocateAttempts++;
 
-    const heap = this._getHeap(nostalgist);
-    if (!heap || !this._locatePsxMkt(heap)) {
+    (async () => {
+      try {
+        const res = await nostalgist?.saveState?.();
+        const blob = res?.state || res;
+        if (!blob || typeof blob.arrayBuffer !== "function") return;
+        const st = new Uint8Array(await blob.arrayBuffer());
+        const hdrPos = findBytes(st, GPGX_HDR, 0);
+        if (hdrPos < 0 || hdrPos + 17 + MD_WRAM_SIZE > st.length) return;
+
+        const wramOff = hdrPos + 17;
+        const wram = st.subarray(wramOff, wramOff + MD_WRAM_SIZE);
+        const heap = this._getHeap(nostalgist);
+        if (!heap || heap.length < MD_WRAM_SIZE) return;
+
+        // Pick two high-entropy 32-byte windows inside work_ram (prefer 68k stack/globals at upper & lower ends)
+        const anchors = [];
+        for (const off of [0xfe00, 0xff00, 0xf200, 0x0200, 0x0400, 0x1000, 0x8000, 0xc000, 0xe000]) {
+          const sl = wram.subarray(off, off + 32);
+          if (hasNonZeroEntropy(sl, 12)) {
+            anchors.push({ off, raw: sl, swapped: swap16Copy(sl) });
+            if (anchors.length >= 2) break;
+          }
+        }
+        if (anchors.length < 1) return;
+
+        const first = anchors[0];
+        const second = anchors[1] || null;
+        const tryMode = (swapped) => {
+          const needle = swapped ? first.swapped : first.raw;
+          let pos = 0;
+          while (pos >= 0 && pos < heap.length) {
+            const hit = findBytes(heap, needle, pos);
+            if (hit === -1) break;
+            const candBase = hit - first.off;
+            if (candBase >= 0 && candBase + MD_WRAM_SIZE <= heap.length) {
+              let ok = true;
+              if (second) {
+                const n2 = swapped ? second.swapped : second.raw;
+                for (let j = 0; j < n2.length; j++) {
+                  if (heap[candBase + second.off + j] !== n2[j]) {
+                    ok = false;
+                    break;
+                  }
+                }
+              }
+              if (ok) {
+                this.mdWramBase = candBase;
+                this.mdByteSwapped = swapped;
+                return true;
+              }
+            }
+            pos = hit + 16;
+          }
+          return false;
+        };
+
+        if (!tryMode(false)) tryMode(true);
+      } catch {
+        // Non-fatal; retry cleanly on next window
+      } finally {
+        this.mdLocateInFlight = false;
+      }
+    })();
+  }
+
+  _samplePsxMkt(heap) {
+    if (!this._locatePsxMkt(heap)) {
       this.lastSnapshot = { supported: false };
       return this.lastSnapshot;
     }
@@ -283,13 +312,11 @@ export class ArenaRamReader {
     if (isValidPsxPtr(p1Proc)) p1Action = rawU16(p1Proc + 0x3e);
     if (isValidPsxPtr(p2Proc)) p2Action = rawU16(p2Proc + 0x3e);
 
-    const p1ActInfo = classifyMktAction(p1Action);
-    const p2ActInfo = classifyMktAction(p2Action);
+    const isFinishHimWindow = gstate === 0x08 || p1BarRaw === 0 || p2BarRaw === 0;
+    const p1ActInfo = classifyMktAction(p1Action, isFinishHimWindow);
+    const p2ActInfo = classifyMktAction(p2Action, isFinishHimWindow);
 
-    // Character Select live hover preview:
-    // The two pedestal fighter OBJECT structs sit in the static object pool at 0x0282A4 & 0x0282F0 (stride 0x4C,
-    // ochar at +0x3E -> 0x0282E2 / 0x02832E, oxpos at +0x12 -> 0x0282B6 / 0x028302).
-    // Because the pool is LIFO, sort them by oxpos so the LEFT pedestal ALWAYS maps to P1 and RIGHT to P2!
+    // Character Select live hover preview (left pedestal = P1, right pedestal = P2)
     let p1SelectChar = p1CharRaw;
     let p2SelectChar = p2CharRaw;
     if (screen === "CHAR_SELECT") {
@@ -297,8 +324,8 @@ export class ArenaRamReader {
       const xA = rawS16(0x0282b6 + sh);
       const cB = rawS16(0x02832e + sh);
       const xB = rawS16(0x028302 + sh);
-      const validA = cA >= 0 && cA <= 0x23;
-      const validB = cB >= 0 && cB <= 0x23;
+      const validA = cA >= 0 && cA <= 0x24;
+      const validB = cB >= 0 && cB <= 0x24;
       if (validA && validB) {
         if (xA !== xB) {
           if (xA < xB) {
@@ -309,7 +336,6 @@ export class ArenaRamReader {
             p2SelectChar = cA;
           }
         } else {
-          // Default LIFO order observed when P1 enters select first, then P2 joins
           p1SelectChar = cB;
           p2SelectChar = cA;
         }
@@ -322,10 +348,15 @@ export class ArenaRamReader {
       }
     }
 
+    // Keep inMatch continuous across FIGHTING (0x02), ROUND_VICTORY (0x05), ROUND_PREP (0x06),
+    // ROUND_INTRO (0x07), and ROUND_OVER (0x08) so inter-round poses never drop out of match!
     const inFight = gstate === 0x02 && hasObjs;
-    const inMatch = (gstate === 0x02 || gstate === 0x07 || gstate === 0x08) && hasObjs;
-    const activeP1CharNum = hasObjs && inMatch && p1ObjChar >= 0 && p1ObjChar <= 0x23 ? p1ObjChar : p1SelectChar;
-    const activeP2CharNum = hasObjs && inMatch && p2ObjChar >= 0 && p2ObjChar <= 0x23 ? p2ObjChar : p2SelectChar;
+    const inMatch =
+      (gstate === 0x02 || gstate === 0x05 || gstate === 0x06 || gstate === 0x07 || gstate === 0x08) &&
+      hasObjs;
+
+    const activeP1CharNum = hasObjs && inMatch && p1ObjChar >= 0 && p1ObjChar <= 0x24 ? p1ObjChar : p1SelectChar;
+    const activeP2CharNum = hasObjs && inMatch && p2ObjChar >= 0 && p2ObjChar <= 0x24 ? p2ObjChar : p2SelectChar;
     const p1FighterId = PSX_MKT_CHAR_IDS[activeP1CharNum] || null;
     const p2FighterId = PSX_MKT_CHAR_IDS[activeP2CharNum] || null;
 
@@ -336,10 +367,23 @@ export class ArenaRamReader {
     else if (!p1Human && p2Human) matchMode = "TOWER_P2_VS_CPU";
     else if (p1Human && !p2Human) matchMode = "TOWER_P1_VS_CPU";
 
+    // Track 2P Versus champion so menu_copilot & agents know when a fighter is already locked ("winner stays")!
+    if (matchMode === "VERSUS_2P" && inMatch) {
+      if (p1Wins >= 2 && p1Wins > p2Wins) {
+        this.lastMatchWinner = "p1";
+        this.lastWinnerFighter = p1FighterId;
+      } else if (p2Wins >= 2 && p2Wins > p1Wins) {
+        this.lastMatchWinner = "p2";
+        this.lastWinnerFighter = p2FighterId;
+      }
+    } else if (screen === "TITLE_OR_MENU" || screen === "GAME_OVER" || matchMode === "ATTRACT_DEMO") {
+      this.lastMatchWinner = null;
+      this.lastWinnerFighter = null;
+    }
+
     const p1Hp = Math.round((p1BarRaw / 166) * 100);
     const p2Hp = Math.round((p2BarRaw / 166) * 100);
 
-    // Track floor Y per round for rock-solid airborne detection
     if (inFight && hasObjs) {
       const maxY = Math.max(p1Y, p2Y);
       if (!this.prevInFight) {
@@ -357,12 +401,10 @@ export class ArenaRamReader {
     const p2FacesLeft = hasObjs ? p2X >= p1X : true;
     const p1Airborne = hasObjs && inFight ? p1Y < this.groundY - 22 : false;
 
-    // Normalize approximate stage X for corner detection (0..1)
     const normX = (x) => Math.max(0.05, Math.min(0.95, 0.5 + (x - (p1X + p2X) * 0.5) / 360));
     const p1NormX = hasObjs ? normX(p1X) : 0.3;
     const p2NormX = hasObjs ? normX(p2X) : 0.7;
 
-    // Exact RAM round-reset & round-end detection!
     const now = performance.now();
     const roundReset =
       inFight &&
@@ -371,7 +413,7 @@ export class ArenaRamReader {
 
     let roundEnded = false;
     let roundWinner = null;
-    if (inMatch && now - this.lastRoundEndAt > 3000) {
+    if (inMatch && now - this.lastRoundEndAt > 2600) {
       if (p1Wins > this.prevP1Wins && p1Wins <= 2) {
         roundEnded = true;
         roundWinner = "p1";
@@ -380,7 +422,7 @@ export class ArenaRamReader {
         roundEnded = true;
         roundWinner = "p2";
         this.lastRoundEndAt = now;
-      } else if ((p1BarRaw === 0 && this.prevP1Bar > 0) || (p2BarRaw === 0 && this.prevP2Bar > 0)) {
+      } else if (this.prevInFight && ((p1BarRaw === 0 && this.prevP1Bar > 0) || (p2BarRaw === 0 && this.prevP2Bar > 0))) {
         roundEnded = true;
         roundWinner = p1BarRaw === 0 && p2BarRaw === 0 ? "draw" : p1BarRaw === 0 ? "p2" : "p1";
         this.lastRoundEndAt = now;
@@ -404,6 +446,10 @@ export class ArenaRamReader {
       matchMode,
       p1Human,
       p2Human,
+      winnerStays: screen === "CHAR_SELECT" || screen === "CONTINUE" || screen === "POST_MATCH_MENU"
+        ? this.lastMatchWinner
+        : null,
+      winnerFighter: this.lastWinnerFighter,
       p1Hp,
       p2Hp,
       p1BarRaw,
@@ -435,6 +481,121 @@ export class ArenaRamReader {
       roundEnded,
       roundWinner
     };
+    return this.lastSnapshot;
+  }
+
+  _sampleMdUmkt(heap, nostalgist) {
+    if (this.mdWramBase < 0 || this.mdWramBase + MD_WRAM_SIZE > heap.length) {
+      this._triggerMdSaveStateLocate(nostalgist);
+      this.lastSnapshot = { supported: false };
+      return this.lastSnapshot;
+    }
+
+    const base = this.mdWramBase;
+    const u16 = this.mdByteSwapped
+      ? (addr) => heap[base + (addr & 0xffff)] | (heap[base + ((addr + 1) & 0xffff)] << 8)
+      : (addr) => (heap[base + (addr & 0xffff)] << 8) | heap[base + ((addr + 1) & 0xffff)];
+    const u8 = this.mdByteSwapped
+      ? (addr) => heap[base + ((addr & 0xffff) ^ 1)]
+      : (addr) => heap[base + (addr & 0xffff)];
+
+    const rawHp1 = u16(0xf228);
+    const rawHp2 = u16(0xf39a);
+    const vBar1 = u16(0xee7a);
+    const vBar2 = u16(0xee92);
+    const p1CharRaw = u8(0x0224);
+    const p2CharRaw = u8(0x0225);
+    const gstate = u8(0x021e);
+    const p1FighterId = MD_UMKT_CHAR_IDS[p1CharRaw] || null;
+    const p2FighterId = MD_UMKT_CHAR_IDS[p2CharRaw] || null;
+
+    // Only treat HP values as active combat when within valid UMKT 0..166 range AND visual HUD bars agree
+    const validHp = rawHp1 <= 166 && rawHp2 <= 166 && vBar1 <= 166 && vBar2 <= 166;
+    const p1BarRaw = validHp ? rawHp1 : 0;
+    const p2BarRaw = validHp ? rawHp2 : 0;
+    const hasActiveBars = validHp && (p1BarRaw > 0 || p2BarRaw > 0) && (vBar1 > 0 || vBar2 > 0);
+    const inFight = hasActiveBars && p1BarRaw > 0 && p2BarRaw > 0;
+    const inMatch = hasActiveBars;
+    const p1Hp = inMatch ? Math.round((p1BarRaw / 166) * 100) : 100;
+    const p2Hp = inMatch ? Math.round((p2BarRaw / 166) * 100) : 100;
+    const screen = inFight ? "FIGHTING" : inMatch ? "ROUND_OVER" : "TITLE_OR_MENU";
+
+    const now = performance.now();
+    const roundReset =
+      inFight &&
+      ((!this.prevInFight && p1BarRaw >= 155 && p2BarRaw >= 155) ||
+        (p1BarRaw >= 160 && p2BarRaw >= 160 && (this.prevP1Bar < 110 || this.prevP2Bar < 110)));
+
+    let roundEnded = false;
+    let roundWinner = null;
+    if (inMatch && now - this.lastRoundEndAt > 2600) {
+      if ((p1BarRaw === 0 && this.prevP1Bar > 0) || (p2BarRaw === 0 && this.prevP2Bar > 0)) {
+        roundEnded = true;
+        roundWinner = p1BarRaw === 0 && p2BarRaw === 0 ? "draw" : p1BarRaw === 0 ? "p2" : "p1";
+        this.lastRoundEndAt = now;
+      }
+    }
+
+    this.prevInFight = inFight;
+    this.prevP1Bar = p1BarRaw;
+    this.prevP2Bar = p2BarRaw;
+
+    this.lastSnapshot = {
+      supported: true,
+      profile: this.profile,
+      gstate,
+      screen,
+      inMatch,
+      inFight,
+      phase: inMatch ? "IN_ROUND" : "OUT_OF_MATCH",
+      matchMode: "VERSUS_2P",
+      p1Human: true,
+      p2Human: true,
+      winnerStays: null,
+      p1Hp,
+      p2Hp,
+      p1BarRaw,
+      p2BarRaw,
+      p1Wins: 0,
+      p2Wins: 0,
+      p1FighterId,
+      p2FighterId,
+      p1CharRaw,
+      p2CharRaw,
+      p1X: 0,
+      p1Y: 0,
+      p2X: 0,
+      p2Y: 0,
+      p1NormX: 0.3,
+      p2NormX: 0.7,
+      dx: 110,
+      distance: "mid",
+      p2FacesLeft: true,
+      p1Airborne: false,
+      p1Action: 0,
+      p2Action: 0,
+      p1ActionInfo: null,
+      p2ActionInfo: null,
+      roundReset,
+      roundEnded,
+      roundWinner
+    };
+    return this.lastSnapshot;
+  }
+
+  sample(nostalgist) {
+    if (!this.profile) {
+      this.lastSnapshot = { supported: false };
+      return this.lastSnapshot;
+    }
+    const heap = this._getHeap(nostalgist);
+    if (!heap) {
+      this.lastSnapshot = { supported: false };
+      return this.lastSnapshot;
+    }
+    if (this.profile === "psx_mkt") return this._samplePsxMkt(heap);
+    if (this.profile === "md_umkt") return this._sampleMdUmkt(heap, nostalgist);
+    this.lastSnapshot = { supported: false };
     return this.lastSnapshot;
   }
 }

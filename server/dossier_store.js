@@ -1,0 +1,458 @@
+const fs = require("fs");
+const path = require("path");
+
+const DEFAULT_REFLEX_TUNING = {
+  crouchPunishBias: 0.68,
+  jumpKickOverSweepBias: 0.32,
+  antiAirAggression: 1.0,
+  specialFrequency: 1.0,
+  blockRespectFactor: 1.0,
+  cornerEscapeUrgency: 0.35,
+  rushNoBlockBias: 1.0,
+  notes: "",
+  updatedAt: null
+};
+
+class DossierStore {
+  constructor({ liveDir, historyDir, localPersonaDir }) {
+    this.liveDir = liveDir;
+    this.historyDir = historyDir;
+    this.localPersonaDir = localPersonaDir;
+    this.matchLogPath = path.join(liveDir, "match_log.jsonl");
+    this.telemetryPath = path.join(liveDir, "telemetry.json");
+    this.dossierPath = path.join(liveDir, "session_dossier.json");
+    this.rivalryMemoryPath = path.join(liveDir, "RIVALRY_MEMORY.md");
+    this.reflexTuningPath = path.join(localPersonaDir, "reflex_tuning.json");
+
+    fs.mkdirSync(liveDir, { recursive: true });
+    fs.mkdirSync(historyDir, { recursive: true });
+    fs.mkdirSync(localPersonaDir, { recursive: true });
+
+    this.cachedPersona = { mtimeMs: 0, data: null };
+    this.stateVersion = 1;
+    this.reflexTuning = this.loadReflexTuning();
+    this.dossier = this.loadSessionDossier();
+  }
+
+  bumpVersion() {
+    this.stateVersion++;
+    return this.stateVersion;
+  }
+
+  appendMatchLog(entry) {
+    try {
+      const line = JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n";
+      fs.appendFileSync(this.matchLogPath, line, "utf8");
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  readRecentMatchLog(limit = 60) {
+    try {
+      if (!fs.existsSync(this.matchLogPath)) return [];
+      const lines = fs.readFileSync(this.matchLogPath, "utf8").trim().split(/\r?\n/).filter(Boolean);
+      return lines.slice(-limit).map((l) => {
+        try { return JSON.parse(l); } catch { return { raw: l }; }
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  loadLocalPersona() {
+    const personaFile = (
+      process.env.ARENA_PERSONA_FILE ||
+      path.join(this.localPersonaDir, "gaming_persona.json")
+    ).trim();
+    try {
+      if (!fs.existsSync(personaFile)) return null;
+      const st = fs.statSync(personaFile);
+      if (this.cachedPersona.data && this.cachedPersona.mtimeMs === st.mtimeMs) {
+        return this.cachedPersona.data;
+      }
+      const parsed = JSON.parse(fs.readFileSync(personaFile, "utf8"));
+      this.cachedPersona = { mtimeMs: st.mtimeMs, data: parsed };
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  loadReflexTuning() {
+    try {
+      if (fs.existsSync(this.reflexTuningPath)) {
+        const parsed = JSON.parse(fs.readFileSync(this.reflexTuningPath, "utf8"));
+        if (parsed && typeof parsed === "object") {
+          return { ...DEFAULT_REFLEX_TUNING, ...parsed };
+        }
+      }
+    } catch {
+      // Fallback
+    }
+    return { ...DEFAULT_REFLEX_TUNING };
+  }
+
+  saveReflexTuning(patch = {}) {
+    const clamp = (v, lo, hi, fallback) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Number(Math.min(hi, Math.max(lo, n)).toFixed(3)) : fallback;
+    };
+    const cur = this.reflexTuning;
+    this.reflexTuning = {
+      crouchPunishBias: clamp(patch.crouchPunishBias, 0.1, 0.95, cur.crouchPunishBias),
+      jumpKickOverSweepBias: clamp(patch.jumpKickOverSweepBias, 0.05, 0.9, cur.jumpKickOverSweepBias),
+      antiAirAggression: clamp(patch.antiAirAggression, 0.4, 1.8, cur.antiAirAggression),
+      specialFrequency: clamp(patch.specialFrequency, 0.3, 1.9, cur.specialFrequency),
+      blockRespectFactor: clamp(patch.blockRespectFactor, 0.4, 1.6, cur.blockRespectFactor),
+      cornerEscapeUrgency: clamp(patch.cornerEscapeUrgency, 0.1, 0.85, cur.cornerEscapeUrgency),
+      rushNoBlockBias: clamp(patch.rushNoBlockBias, 0.4, 1.8, cur.rushNoBlockBias),
+      notes: typeof patch.notes === "string" ? patch.notes.slice(0, 320) : cur.notes,
+      updatedAt: new Date().toISOString()
+    };
+    this.bumpVersion();
+    try {
+      const tmp = this.reflexTuningPath + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify(this.reflexTuning, null, 2), "utf8");
+      fs.renameSync(tmp, this.reflexTuningPath);
+    } catch {
+      // Non-fatal
+    }
+    return this.reflexTuning;
+  }
+
+  createEmptyConsolidation() {
+    return {
+      lastConsolidatedAt: new Date().toISOString(),
+      roundsSince: 0,
+      gambitsSince: 0,
+      swingsSince: 0,
+      p1SpecialsSince: 0,
+      gambitBreakdown: {},
+      notifiedForCycle: false
+    };
+  }
+
+  getConsolidationStatus() {
+    const c = this.dossier.consolidation || (this.dossier.consolidation = this.createEmptyConsolidation());
+    const loadPct = Math.min(
+      100,
+      Math.round((c.roundsSince || 0) * 9 + (c.gambitsSince || 0) * 4 + (c.swingsSince || 0) * 1.5)
+    );
+    return {
+      ...c,
+      telemetryLoadPct: loadPct,
+      ready: loadPct >= 100
+    };
+  }
+
+  createEmptyDossier() {
+    return {
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      romName: null,
+      playerName: "Player 1",
+      partnerName: "Partner AI",
+      seriesScore: { p1: 0, p2: 0, draws: 0 },
+      roundsPlayed: 0,
+      opponentModel: {
+        totalPunches: 0,
+        totalKicks: 0,
+        totalBlocks: 0,
+        totalJumps: 0,
+        totalRuns: 0,
+        avgBlockRatio: 0,
+        specialCounts: {}
+      },
+      gambitStats: {
+        armed: 0,
+        hits: 0,
+        punished: 0,
+        whiffed: 0,
+        recent: []
+      },
+      consolidation: this.createEmptyConsolidation(),
+      highlights: [],
+      notes: []
+    };
+  }
+
+  loadSessionDossier() {
+    try {
+      if (fs.existsSync(this.dossierPath)) {
+        const parsed = JSON.parse(fs.readFileSync(this.dossierPath, "utf8"));
+        if (parsed && parsed.seriesScore) {
+          if (!parsed.consolidation) parsed.consolidation = this.createEmptyConsolidation();
+          return parsed;
+        }
+      }
+    } catch {
+      // Fallback
+    }
+    return this.createEmptyDossier();
+  }
+
+  persistDossier() {
+    this.dossier.updatedAt = new Date().toISOString();
+    this.bumpVersion();
+    try {
+      const tmp = this.dossierPath + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify(this.dossier, null, 2), "utf8");
+      fs.renameSync(tmp, this.dossierPath);
+    } catch {
+      // Non-fatal
+    }
+    this.persistRivalryMemoryMd();
+  }
+
+  persistRivalryMemoryMd(lastSummaryText = null) {
+    try {
+      if (lastSummaryText) {
+        this.dossier.lastChronicle = {
+          ts: new Date().toISOString(),
+          text: String(lastSummaryText).slice(0, 700)
+        };
+      }
+      const d = this.dossier;
+      const p1 = d.playerName || "Player 1";
+      const p2 = d.partnerName || "Partner AI";
+      const sc = d.seriesScore || { p1: 0, p2: 0, draws: 0 };
+      const om = d.opponentModel || {};
+      const gs = d.gambitStats || { hits: 0, punished: 0, whiffed: 0 };
+      const blockPct = Math.round((om.avgBlockRatio || 0) * 100);
+      const topSpecials = Object.entries(om.specialCounts || {})
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([k, v]) => `${k} (${v})`)
+        .join(", ");
+
+      const lines = [
+        `# Retro AI Arena — Shared Rivalry Memory`,
+        ``,
+        `> Auto-updated after every match/round. Reference this file in \`AGENTS.md\`, \`CLAUDE.md\`, or \`.cursorrules\` so your coding partner remembers your lunch-break fighting sessions.`,
+        ``,
+        `- **Updated:** ${d.updatedAt || new Date().toISOString()}`,
+        `- **Players:** ${p1} (1P) vs ${p2} (2P)`,
+        `- **Last Game:** ${d.romName || "none yet"}`,
+        `- **Series Score:** **${p1} ${sc.p1} : ${sc.p2} ${p2}** (draws: ${sc.draws || 0}, rounds: ${d.roundsPlayed || 0})`,
+        `- **${p1}'s Observed Style:** Block ratio \`${blockPct}%\` | Punches ${om.totalPunches || 0}, Kicks ${om.totalKicks || 0}, Jumps ${om.totalJumps || 0}${topSpecials ? ` | Signature moves: ${topSpecials}` : ""}`,
+        `- **${p2}'s Gambits:** ${gs.hits || 0} HIT / ${gs.punished || 0} PUNISHED / ${gs.whiffed || 0} WHIFFED`
+      ];
+
+      const notes = (d.notes || []).slice(-6);
+      if (notes.length > 0) {
+        lines.push(``, `## Partner Notes`);
+        for (const n of notes) lines.push(`- ${n.text}`);
+      }
+
+      const highlights = (d.highlights || []).slice(-8);
+      if (highlights.length > 0) {
+        lines.push(``, `## Recent Highlights`);
+        for (const h of highlights) lines.push(`- ${h.text}`);
+      }
+
+      if (d.lastChronicle?.text) {
+        lines.push(``, `## Last Match Chronicle (${d.lastChronicle.ts.slice(0, 10)})`, d.lastChronicle.text);
+      }
+
+      const tmp = this.rivalryMemoryPath + ".tmp";
+      fs.writeFileSync(tmp, lines.join("\n") + "\n", "utf8");
+      fs.renameSync(tmp, this.rivalryMemoryPath);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  addHighlight(text) {
+    if (!text) return;
+    this.dossier.highlights.push({ ts: new Date().toISOString(), text: String(text).slice(0, 180) });
+    if (this.dossier.highlights.length > 24) this.dossier.highlights.shift();
+  }
+
+  resetDossier({ romName, playerName, partnerName } = {}) {
+    this.dossier = this.createEmptyDossier();
+    if (romName) this.dossier.romName = romName;
+    if (playerName) this.dossier.playerName = playerName;
+    if (partnerName) this.dossier.partnerName = partnerName;
+    this.persistDossier();
+    return this.dossier;
+  }
+
+  addNote(text) {
+    if (!text) return this.dossier.notes.length;
+    this.dossier.notes.push({ ts: new Date().toISOString(), text: String(text).slice(0, 260) });
+    if (this.dossier.notes.length > 20) this.dossier.notes.shift();
+    this.persistDossier();
+    return this.dossier.notes.length;
+  }
+
+  resetConsolidation() {
+    this.dossier.consolidation = this.createEmptyConsolidation();
+    this.persistDossier();
+    return this.getConsolidationStatus();
+  }
+
+  recordRoundEnd({ winner, p1Hp, p2Hp, p1Stats, cpuOpponent, matchMode }) {
+    // Isolate BOTH Arcade Tower modes (P1 vs CPU and P2 vs CPU) from personal PvP series score!
+    const isTowerCpu = Boolean(
+      cpuOpponent ||
+      matchMode === "TOWER_P1_VS_CPU" ||
+      matchMode === "TOWER_P2_VS_CPU"
+    );
+
+    if (!isTowerCpu) {
+      this.dossier.roundsPlayed++;
+      if (winner === "p1") this.dossier.seriesScore.p1++;
+      else if (winner === "p2") this.dossier.seriesScore.p2++;
+      else this.dossier.seriesScore.draws++;
+
+      if (p1Stats) {
+        const om = this.dossier.opponentModel;
+        om.totalPunches += p1Stats.punches || 0;
+        om.totalKicks += p1Stats.kicks || 0;
+        om.totalBlocks += p1Stats.blocks || 0;
+        om.totalJumps += p1Stats.jumps || 0;
+        om.totalRuns += p1Stats.runs || 0;
+        const denom = om.totalPunches + om.totalKicks + om.totalBlocks + om.totalJumps;
+        om.avgBlockRatio = denom > 0 ? Number((om.totalBlocks / denom).toFixed(2)) : 0;
+      }
+    }
+
+    if (!this.dossier.consolidation) this.dossier.consolidation = this.createEmptyConsolidation();
+    this.dossier.consolidation.roundsSince = (this.dossier.consolidation.roundsSince || 0) + 1;
+
+    const p1Name = this.dossier.playerName || "Player 1";
+    const p2Name = this.dossier.partnerName || "Partner AI";
+    let winLabel;
+    if (matchMode === "TOWER_P1_VS_CPU") {
+      winLabel = winner === "p1"
+        ? `${p1Name} beat Arcade CPU (${p1Hp}% vs ${p2Hp}%)`
+        : `Arcade CPU beat ${p1Name} (${p2Hp}% vs ${p1Hp}%)`;
+    } else if (isTowerCpu) {
+      winLabel = winner === "p2"
+        ? `${p2Name} beat Arcade CPU (${p2Hp}% vs ${p1Hp}%)`
+        : `Arcade CPU beat ${p2Name} (${p1Hp}% vs ${p2Hp}%)`;
+    } else if (winner === "p1") {
+      winLabel = `${p1Name} won round #${this.dossier.roundsPlayed} (${p1Hp}% vs ${p2Hp}%)`;
+    } else if (winner === "p2") {
+      winLabel = `${p2Name} won round #${this.dossier.roundsPlayed} (${p2Hp}% vs ${p1Hp}%)`;
+    } else {
+      winLabel = `Draw on round #${this.dossier.roundsPlayed}`;
+    }
+
+    this.addHighlight(winLabel);
+    this.persistDossier();
+    return {
+      isTowerCpu,
+      seriesScore: this.dossier.seriesScore,
+      consolidation: this.getConsolidationStatus()
+    };
+  }
+
+  recordGambitEvent(ev) {
+    if (ev.type === "armed") {
+      this.dossier.gambitStats.armed++;
+      this.persistDossier();
+      return null;
+    }
+    if (ev.type === "resolved" && ev.result) {
+      const r = ev.result;
+      if (r.outcome === "HIT") this.dossier.gambitStats.hits++;
+      else if (r.outcome === "PUNISHED") this.dossier.gambitStats.punished++;
+      else this.dossier.gambitStats.whiffed++;
+      this.dossier.gambitStats.recent.push(r);
+      if (this.dossier.gambitStats.recent.length > 10) this.dossier.gambitStats.recent.shift();
+
+      if (!this.dossier.consolidation) this.dossier.consolidation = this.createEmptyConsolidation();
+      this.dossier.consolidation.gambitsSince = (this.dossier.consolidation.gambitsSince || 0) + 1;
+      const gb = this.dossier.consolidation.gambitBreakdown;
+      if (!gb[r.id]) gb[r.id] = { hit: 0, punished: 0, whiffed: 0 };
+      if (r.outcome === "HIT") gb[r.id].hit++;
+      else if (r.outcome === "PUNISHED") gb[r.id].punished++;
+      else gb[r.id].whiffed++;
+
+      this.addHighlight(`Gambit ${r.id} -> ${r.outcome} (+${r.dmgDealt}/-${r.dmgTaken} HP)`);
+      this.persistDossier();
+      return r;
+    }
+    return null;
+  }
+
+  recordP1Special(spec) {
+    if (!spec?.name) return;
+    const om = this.dossier.opponentModel;
+    om.specialCounts[spec.name] = (om.specialCounts[spec.name] || 0) + 1;
+    if (this.dossier.consolidation) {
+      this.dossier.consolidation.p1SpecialsSince = (this.dossier.consolidation.p1SpecialsSince || 0) + 1;
+    }
+    this.persistDossier();
+  }
+
+  saveMatchSummary({ latestState, summary = "", consolidate = false }) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const outPath = path.join(this.historyDir, `match_${stamp}.md`);
+    const md = [
+      `# Match Chronicle — ${new Date().toISOString()}`,
+      `- **ROM:** ${latestState.romName || "unknown"} (${latestState.system || "md"})`,
+      `- **Players:** ${latestState.playerName || "Player 1"} vs ${latestState.partnerName || "Partner AI"}`,
+      `- **Series Score:** ${this.dossier.seriesScore.p1} : ${this.dossier.seriesScore.p2} (draws: ${this.dossier.seriesScore.draws})`,
+      `- **Final HP Snapshot:** P1=${latestState.p1Hp}% | P2=${latestState.p2Hp}%`,
+      `- **Gambit Record:** ${this.dossier.gambitStats.hits} HIT / ${this.dossier.gambitStats.punished} PUNISHED / ${this.dossier.gambitStats.whiffed} WHIFFED`,
+      "",
+      "## Agent Notes & Highlights",
+      summary || "(no summary provided)",
+      ""
+    ].join("\n");
+    fs.writeFileSync(outPath, md, "utf8");
+    if (consolidate) {
+      this.dossier.consolidation = this.createEmptyConsolidation();
+    }
+    this.persistRivalryMemoryMd(summary || "");
+    this.persistDossier();
+    this.appendMatchLog({
+      event: "match_summary_saved",
+      file: path.basename(outPath),
+      consolidated: Boolean(consolidate),
+      summary: summary || ""
+    });
+    return {
+      file: outPath,
+      rivalryMemory: this.rivalryMemoryPath,
+      consolidation: this.getConsolidationStatus()
+    };
+  }
+
+  persistTelemetry(latestTelemetry) {
+    try {
+      const tmp = this.telemetryPath + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify(latestTelemetry, null, 2), "utf8");
+      fs.renameSync(tmp, this.telemetryPath);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  persistLiveState(latestState) {
+    try {
+      const out = path.join(this.liveDir, "match_state.json");
+      const tmp = out + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify(latestState, null, 2), "utf8");
+      fs.renameSync(tmp, out);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  persistLiveFrame(buf) {
+    try {
+      const out = path.join(this.liveDir, "frame.png");
+      const tmp = out + ".tmp";
+      fs.writeFileSync(tmp, buf);
+      fs.renameSync(tmp, out);
+    } catch {
+      // Non-fatal
+    }
+  }
+}
+
+module.exports = { DossierStore, DEFAULT_REFLEX_TUNING };

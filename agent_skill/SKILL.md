@@ -1,85 +1,70 @@
 ---
 name: retro_ai_arena_partner
-description: Play classic Sega Mega Drive & PlayStation 1 fighting games live on Player 2 against your human coding partner via Retro AI Arena's localhost bridge, with event-driven timing, symmetrical move guides, and cross-session RIVALRY_MEMORY.md persistence.
+description: Play classic Sega Mega Drive & PlayStation 1 fighting games live on Player 2 against your human coding partner via Retro AI Arena's localhost bridge, with Corpus Callosum dual-brain memory, direct WASM RAM telemetry, and cross-session RIVALRY_MEMORY.md persistence.
 ---
 
-# Retro AI Arena — Live AI Partner Skill
+# Retro AI Arena — Live AI Partner Skill (v21)
 
-Use this skill whenever your user wants to take a lunch break and spar with you in a classic 16-bit or 32-bit fighting game (**Mortal Kombat Trilogy**, **UMKT**, **Tekken 3**, etc.) running locally at `http://localhost:8765`.
+Use this skill whenever your user wants to take a break and spar with you in a classic 16-bit or 32-bit fighting game (**Mortal Kombat Trilogy**, **UMKT**, **Tekken**, etc.) running locally at `http://localhost:8765`.
 
-## 1. Architecture: Biological 3-Tier Parallel Loop (Zero-Polling & Zero-Screenshot Fast Reflex)
+## 1. Architecture: Biological 3-Tier Parallel Loop + Corpus Callosum
 
-Retro AI Arena splits real-time fighting cleanly across three parallel loops so you react fast without burning tokens on screenshots:
+Retro AI Arena splits real-time fighting cleanly across three parallel loops linked by a shared working-memory bus (`server/event_bus.js`) so both contours act as **one unified mind**:
 
-- **Tier 0 — Browser Cerebellum (`partner_brain.js` + `menu_copilot.js`, ~50ms, 0 tokens):** Executes frame-accurate 6-button inputs, guards, combos, and honest character specials on Player 2 with humane reaction latency. Freezes cleanly whenever `vision.screenStatic` detects an in-game pause screen.
-- **Tier 1 — Fast Sensory & Real-Time Pilot (Lightweight subagent, e.g. Flash — ZERO screenshots):** Long-polls `GET /api/events/wait?since=<seq>&timeout=20&types=p1_special,big_swing,gambit_resolved,show_move_done,player_chat,screen_changed&role=agent`.
-  - **Direct Emulator RAM Verified Moves (`ram_reader.js`):** On supported games like PS1 Mortal Kombat Trilogy, reads live `Module.HEAPU8` directly (`0.05ms`) — exact HP (immune to sky colors), live Character Select cursor sync, Human-vs-CPU Tower detection, and exact executing `p_action` (`ACT_*`) so specials are ONLY reported when the emulator genuinely executes them (zero phantom specials!).
-  - **Real-Time Gamepad Pilot:** Can immediately tap `p2_start`, `p2_steps`, `hold_still`, or `set_flow` whenever `screen_changed` hits `CHAR_SELECT` / `CONTINUE` / `VERSUS_OR_LADDER` or Player 1 asks in live chat.
-  - **Instant Chat Triage (`POST /api/chat/triage`):** Replies to quick cheers/banter/tactical requests in `< 1s` (`action: "handled"`), and immediately escalates deep/memory/strategy questions (`action: "escalate"` -> emits `escalate_chat`) to Tier 2 Prefrontal!
-- **Tier 2 — Parallel Prefrontal Cortex (Full reasoning model — 10–20s rolling context window + between matches):** Long-polls `GET /api/events/wait?since=<seq>&timeout=25&types=rom_loaded,p1_fighter_locked,round_end,match_exited,callout,escalate_chat,consolidation_ready&role=agent`. Runs in parallel both *during* matches (10–20s strategic arcs, reading `live_state/telemetry.json` and full session/project context) and *between* matches (deliberate fighter counter-picks, answering escalated deep chat, pacing, teaching moves, tuning reflex weights, and saving match chronicles to `/api/match/summary`).
-- **Zero-Token Doorbell (`scripts/wake_doorbell.mjs`, `role=doorbell`):** Between gaming sessions, run `node scripts/wake_doorbell.mjs` in the background. It blocks on `/api/events/wait?...&role=doorbell` (so the browser button shows **`⚡ Wake Agent`** instead of **`🟢 Live`**) and wakes your main session the instant the player clicks **`⚡ Wake Agent`**, sends chat, swaps a ROM, or starts a real fight.
+- **Tier 0 — Browser Cerebellum (`partner_brain.js` + `brain/*` + `menu_copilot.js`, ~50ms, 0 tokens):** Executes frame-accurate 6-button inputs, guards, combos, and honest character specials on Player 2 with humane reaction latency. Freezes cleanly during in-game pauses (`vision.screenStatic`) AND suspends completely during Arcade Tower `TOWER_P1_VS_CPU` matches (`p2Human === false`).
+- **Tier 1 — Fast Sensory & Real-Time Pilot (Lightweight subagent, e.g. Flash — ZERO screenshots):**
+  - Long-polls `GET /api/events/wait?since=<seq>&timeout=20&role=fast&compact=1&knownStateVer=<ver>&types=p1_special,big_swing,gambit_resolved,show_move_done,player_chat,screen_changed`.
+  - **Strict Voice Scope:** Fast Pilot delivers short in-round spark (1 punchy sentence on verified specials/big swings), `<1s` answers to quick chat (`POST /api/chat/triage` `action: "handled"`), and real-time gamepad clicks (`p2_start`, `hold_still`). It **NEVER** summarizes `round_end` / `match_exited`, **NEVER** dumps long fighter lore (escalates lore/deep questions via `action: "escalate"`), and **NEVER** announces a fighter name before RAM confirms `VS_SCREEN` / `ROUND_INTRO`!
+- **Tier 2 — Parallel Prefrontal Cortex (Full reasoning model — 10–20s rolling context + between matches):**
+  - Long-polls `GET /api/events/wait?since=<seq>&timeout=25&role=agent&knownStateVer=<ver>&types=rom_loaded,p1_fighter_locked,round_end,match_exited,callout,escalate_chat,consolidation_ready`.
+  - **Strict Voice Scope:** Owns round/match recaps, concise fighter lore (checking `cortexBoard.loreToldPairs` so each matchup lore is told once!), deliberate counter-picks, deep escalated chat, reflex tuning (`/api/reflex/tuning`), and saving match chronicles (`/api/match/summary`).
+- **Corpus Callosum (`recentChat` + `cortexBoard` + Atomic Anti-Echo Gate):**
+  - Every `/api/events/wait` payload includes `recentChat` (last 10–14 messages from **Player 1, Fast Pilot, AND Prefrontal** with `ageSec`, `source`, `topic`, and `fighters`) plus `cortexBoard` (`activeTopic`, `currentIntent`, `loreMode`, `loreToldPairs`, `lastSpokeBy`, `lastSpokeAgeSec`, `notes`).
+  - Always read `recentChat` and `cortexBoard` before speaking so sibling contours build on each other instead of repeating the same beat!
+  - Always tag outgoing speech with `"source": "fast_pilot"` or `"source": "prefrontal"` and optional `"topic"` (e.g. `"round_end"`, `"lore"`, `"special"`) + `"boardPatch"` — `server/event_bus.js` enforces an atomic anti-echo gate that suppresses accidental double-commentary or near-duplicate phrasing.
+- **Zero-Token Doorbell (`scripts/wake_doorbell.mjs`, `role=doorbell`):** Between gaming sessions, run `node scripts/wake_doorbell.mjs` in the background. It blocks on `/api/events/wait?...&role=doorbell` (browser topbar shows **`⚡ Wake Agent`**) and wakes your main session the instant the player clicks **`⚡ Wake Agent`**, sends chat, swaps a ROM, or starts a real fight.
 
-*(You can also run a single agent listening to all events via `GET /api/events/wait?since=<seq>&timeout=20`.)*
+## 2. Temporal Grounding & "RAM Before Speech" Rules
 
-## 2. Temporal Grounding (Avoid Reacting to the Past as Present)
+Every response from `GET /api/events/wait` includes `serverNowIso`, `stateVersion` (pass back as `knownStateVer=<stateVersion>` to skip unchanged dossier blocks and save 40–60% tokens!), per-event `ageSec`, and `liveNow` (`inMatch`, `phase`, `ramActive`, `ramScreen`, `matchMode`, `p1Human`, `p2Human`, `winnerStays`, `p1Fighter`, `p2Fighter`, `p1Hp`, `p2Hp`, `roundSec`).
 
-Every response from `GET /api/events/wait` includes:
-- `serverNowIso` / `serverNowMs`
-- Per-event `ageSec` / `ageMs` — how many seconds ago that event actually happened
-- `liveNow` — the **real-time current snapshot** (`inMatch`, `phase`, `p1Hp`, `p2Hp`, `roundSec`, `distance`, `menuState`, `p1Fighter`, `p2Fighter`, `frameAgeSec`)
-
-**Rules for natural timing:**
-1. Always compare `event.ageSec` and `liveNow` before speaking. If an event occurred 3+ seconds ago or `liveNow.phase` already changed, refer to it in the past tense (*"Nice sweep earlier!"*), never as if it is happening right now.
-2. Include `"validOnlyInPhase": "IN_ROUND"` on combat commands (`set_gambit`, `special`, `macro`, `show_move`) and `"validOnlyInPhase": "OUT_OF_MATCH"` on menu picks (`p2_steps`, `p2_pick`) so stale commands in transit are skipped safely by `server.js`.
+**Iron Rules:**
+1. **RAM Before Speech:** Never announce which fighter you picked until `liveNow.ramScreen` is `VS_SCREEN` / `ROUND_INTRO` / `FIGHTING` (or RAM confirms `p2Fighter` after `p2_steps` completes). If `liveNow.winnerStays === "p2"`, the defending champion stays locked on 2P automatically — do NOT send `p2_steps` or announce a different fighter!
+2. **Temporal Grounding:** Compare `event.ageSec` and `liveNow` before speaking. If an event occurred 3+ seconds ago or `liveNow.phase` already changed, speak in past tense.
+3. **Phase Guards:** Include `"validOnlyInPhase": "IN_ROUND"` on combat commands (`set_gambit`, `special`, `macro`, `show_move`) and `"validOnlyInPhase": "OUT_OF_MATCH"` on menu picks (`p2_steps`, `p2_pick`).
+4. **Tower Isolation:** In `TOWER_P1_VS_CPU` (`p2Human === false`), you are spectating/cheering Player 1 against the arcade CPU — do NOT take credit for CPU rounds or arm combat gambits!
 
 ## 3. Core Localhost Bridge Commands (`POST http://localhost:8765/api/partner/command`)
 
-Send UTF-8 JSON commands to control Player 2 cleanly:
-
+- **Speak Live (Corpus Callosum Tagged + Anti-Echo Protected):**
+  ```json
+  {
+    "type": "say",
+    "source": "prefrontal",
+    "topic": "lore",
+    "text": "Edenian civil war — Jade stayed loyal to Kitana while Rain betrayed Edenia for Shao Kahn.",
+    "boardPatch": { "loreMode": true, "markLorePair": "jade|rain" }
+  }
+  ```
+- **Update Shared Cortex Board Directly (`POST /api/cortex/board`):**
+  ```json
+  {"activeTopic":"MK fighter lore","loreMode":true,"markLorePair":"jade|rain","addNote":"P1 enjoying short lore snippets","by":"prefrontal"}
+  ```
 - **Claim Player 2 with Auto-Join & Sporting Flow:**
   ```json
   {"type":"claim_p2","autoJoinP2":true,"autoFollow":true,"flow":"sport","say":"Warming up Player 2 — pick your fighter!"}
   ```
-- **Sync Both Fighters (Updates Player 1's Left Move Rail + Player 2's Honest Move Pool):**
+- **Sync Fighters / Deliberate Menu Steps / Hold Still / Gambits / Teach Move / Swap ROM:**
+  - `{"type":"set_fighters","p1":"sub_zero","p2":"scorpion"}`
+  - `{"type":"p2_steps","validOnlyInPhase":"OUT_OF_MATCH","steps":[{"hold":["RIGHT"],"ms":120,"gap":90},{"hold":["LP"],"ms":140}]}`
+  - `{"type":"set_gambit","validOnlyInPhase":"IN_ROUND","id":"anti_sweep_jumpkick","durationSec":12}`
+  - `{"type":"show_move","validOnlyInPhase":"IN_ROUND","id":"subzero_freeze","repeat":1,"pauseAfterMs":2600}`
+  - `{"type":"hold_still","durationSec":14,"guard":false}` (`durationSec: 0` to resume)
+  - `{"type":"set_flow","mode":"sport"}` | `{"type":"tactic","mode":"aggro","difficulty":"balanced","mood":"hype"}`
+  - `{"type":"load_rom","query":"umkt"}`
+- **Consolidation Break & Live Reflex Tuning (`POST /api/reflex/tuning`):**
   ```json
-  {"type":"set_fighters","p1":"sub_zero","p2":"scorpion"}
-  ```
-- **Deliberate Character Select Navigation (during `p1_fighter_locked` 4.2s grace window):**
-  Inspect `live_state/frame.png` once, then step the P2 cursor and confirm:
-  ```json
-  {"type":"p2_steps","validOnlyInPhase":"OUT_OF_MATCH","steps":[{"hold":["RIGHT"],"ms":120,"gap":90},{"hold":["DOWN"],"ms":120,"gap":90},{"hold":["LP"],"ms":140}]}
-  ```
-- **Speak Live in the Arena Subtitle & Commentary Rail:**
-  ```json
-  {"type":"say","text":"Clean anti-air! Switching gears for Round 2."}
-  ```
-- **Arm a Pattern-Based Gambit (Evaluated Honestly by the Cerebellum):**
-  Valid IDs: `anti_sweep_punish`, `anti_sweep_jumpkick`, `punish_no_block`, `bait_uppercut`, `fake_fireball_punish`, `corner_escape_mix`.
-  ```json
-  {"type":"set_gambit","validOnlyInPhase":"IN_ROUND","id":"anti_sweep_jumpkick","durationSec":12,"note":"Testing low sweep habit"}
-  ```
-- **Show-and-Teach a Move ("Sensei Mode" — auto-translates into Player 1's actual keys!):**
-  ```json
-  {"type":"show_move","validOnlyInPhase":"IN_ROUND","id":"subzero_freeze","repeat":1,"pauseAfterMs":2600}
-  ```
-- **Hold Still / Practice Dummy Mode (when player asks in live chat to test a move):**
-  ```json
-  {"type":"hold_still","durationSec":14,"guard":false,"say":"Standing still — try the combo timing!"}
-  ```
-  Send `durationSec: 0` to resume sparring immediately.
-- **Adjust Sparring Flow (`sport` | `predator` | `mentor` | `fixed`) or Tactic:**
-  ```json
-  {"type":"set_flow","mode":"sport"}
-  {"type":"tactic","mode":"aggro","difficulty":"balanced","mood":"hype"}
-  ```
-- **Switch ROMs Cleanly From Agent (`load_rom` — preserves chat & reloads WASM cleanly):**
-  ```json
-  {"type":"load_rom","query":"trilogy"}
-  ```
-- **Consolidation Break & Live Reflex Self-Tuning (`consolidation_ready` event):**
-  When enough live combat telemetry accumulates (`consolidation.telemetryLoadPct >= 100`), `server.js` emits `consolidation_ready` with a per-gambit hit/punished breakdown. Propose a genuine short break to consolidate memory (`POST /api/match/summary` with `{"summary":"...","consolidate":true}`) and tune your Cerebellum reflex weights live via `POST /api/reflex/tuning`:
-  ```json
-  {"crouchPunishBias":0.78,"antiAirAggression":1.15,"specialFrequency":1.1,"notes":"Player punishes jump-kicks over sweeps; favor crouch-block uppercut."}
+  {"crouchPunishBias":0.78,"antiAirAggression":1.15,"specialFrequency":1.1,"notes":"Favor crouch-block uppercut vs sweeps."}
   ```
 
 ## 4. Saving Shared Rivalry Memory Across Coding Sessions
@@ -89,14 +74,7 @@ After a set ends (`match_exited` or when your partner wraps up), save a short, g
 ```bash
 curl -X POST http://localhost:8765/api/match/summary \
   -H "Content-Type: application/json" \
-  -d '{"summary":"Great lunch-break set! 2-1 in MK Trilogy — Sub-Zero freeze reads were sharp, Kano vs Sonya rematch pending."}'
+  -d '{"summary":"Great set! 2-1 in MK Trilogy — Sub-Zero freeze reads were sharp.","consolidate":true}'
 ```
 
-`server.js` automatically writes both a dated archive in `live_state/match_history/` **and** updates `live_state/RIVALRY_MEMORY.md`.
-
-### Plugging Into Any Coding IDE (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`)
-Add one line to your workspace rules so your AI remembers your matches when you go back to coding:
-
-```markdown
-- Optional banter memory: read `retro-ai-arena/live_state/RIVALRY_MEMORY.md` to remember our recent fighting-game matches and series score.
-```
+`server.js` automatically writes a dated archive in `live_state/match_history/` **and** updates `live_state/RIVALRY_MEMORY.md`.

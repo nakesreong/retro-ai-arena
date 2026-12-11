@@ -39,6 +39,7 @@ export class CombatTelemetry {
     this.lastP1DamagedAt = -Infinity;
     this.pendingSpecialCandidate = null;
     this.lastRamP1Action = 0;
+    this.lastAnyRamSpecialAt = -Infinity;
     this.resetRound();
   }
 
@@ -84,6 +85,7 @@ export class CombatTelemetry {
     this.hpHistory = []; // { t, p1Hp, p2Hp }
     this.pendingSpecialCandidate = null;
     this.lastRamP1Action = 0;
+    this.lastAnyRamSpecialAt = -Infinity;
     this.roundStartedAt = performance.now();
   }
 
@@ -243,21 +245,26 @@ export class CombatTelemetry {
       if (act !== this.lastRamP1Action) {
         this.lastRamP1Action = act;
         if (actInfo?.isSpecial || actInfo?.isFinisher) {
-          const cand = this.pendingSpecialCandidate;
-          if (cand && cand.key !== "sweep" && cand.key !== "uppercut") {
-            this._recordConfirmedSpecial(cand, now, "ram", act);
-            this.pendingSpecialCandidate = null;
-          } else {
-            const fName = this.p1FighterObj?.name || ram.p1FighterId || "P1";
-            const fRu = this.p1FighterObj?.ru || fName;
-            const labelEn = actInfo.isFinisher ? `Finisher (${fName})` : `${fName} Special`;
-            const labelRu = actInfo.isFinisher ? `Добивание (${fRu})` : `Спецприём (${fRu})`;
-            this._recordConfirmedSpecial(
-              { name: labelEn, nameRu: labelRu, key: `ram_act_${act.toString(16)}`, fighter: fName },
-              now,
-              "ram",
-              act
-            );
+          // Deduplicate multi-action burst within 420ms so one move doesn't emit both named + generic fallback
+          if (now - this.lastAnyRamSpecialAt >= 420) {
+            const cand = this.pendingSpecialCandidate;
+            let recorded = false;
+            if (cand && cand.key !== "sweep" && cand.key !== "uppercut") {
+              recorded = this._recordConfirmedSpecial(cand, now, "ram", act);
+              this.pendingSpecialCandidate = null;
+            } else {
+              const fName = this.p1FighterObj?.name || ram.p1FighterId || "P1";
+              const fRu = this.p1FighterObj?.ru || fName;
+              const labelEn = actInfo.isFinisher ? `Finisher (${fName})` : `${fName} Special`;
+              const labelRu = actInfo.isFinisher ? `Добивание (${fRu})` : `Спецприём (${fRu})`;
+              recorded = this._recordConfirmedSpecial(
+                { name: labelEn, nameRu: labelRu, key: `ram_act_${act.toString(16)}`, fighter: fName },
+                now,
+                "ram",
+                act
+              );
+            }
+            if (recorded) this.lastAnyRamSpecialAt = now;
           }
         } else if (actInfo?.isUppercut) {
           this._recordConfirmedSpecial({ name: "Uppercut", nameRu: "Апперкот", key: "uppercut" }, now, "ram", act);
