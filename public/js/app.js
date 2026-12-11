@@ -550,7 +550,11 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
 
     const tLabels = TACTIC_LABELS[prefs.lang] || TACTIC_LABELS.en;
     tacticBadgeEl.textContent = tLabels[partner.activeTactic] || "READY";
-    chatPanel.showPartnerLine(t().loadedWelcome(sys.name, prefs.partnerName), { speak: true, forceSpeak: true, pushFeed: true });
+    if (!agentActive) {
+      chatPanel.showPartnerLine(t().loadedWelcome(sys.name, prefs.partnerName), { speak: true, forceSpeak: true, pushFeed: true });
+    } else {
+      partnerQuipEl.textContent = `${sys.shortName} • ${romName}`;
+    }
 
     if (filesArr.length === 1) {
       saveRomToCache(romName, filesArr[0], sysId).then(() => romLoader.refreshRomLists()).catch(() => {});
