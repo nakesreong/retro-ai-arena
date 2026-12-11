@@ -69,13 +69,15 @@ export class ArenaVision {
   }
 
   // Matches classic arcade fighting health bars:
-  // Green (MK3/UMK3/Tekken 3), Royal Blue (MK Trilogy / UMKT), Yellow (Tekken/SF2/KOF) vs depleted Red
+  // Green (MK3/UMK3), Cyan (Tekken 3), Royal Blue (MK Trilogy / UMKT), Yellow (Tekken 1/SF2/KOF) vs depleted Red
   _isHealthFill(r, g, b) {
     const brightGreen = g >= 108 && g >= r * 0.92 && g > b * 1.3;
-    // Tightened royal-blue match so Waterfront/Portal blue arena backgrounds never freeze HP bars
-    const brightBlue = b >= 135 && b > r * 1.6 && b > g * 1.35;
+    // Tekken 3 glowing cyan/teal health bar (e.g. RGB 21,163,159 .. 77,253,249)
+    const brightCyan = g >= 135 && b >= 130 && g > r * 1.55 && b > r * 1.5;
+    // Deep royal-blue (MKT/UMKT) tightened so Jade's Desert / Waterfront pale sky never freezes HP at 100%
+    const brightBlue = b >= 135 && b > r * 1.75 && b > g * 1.42 && r < 95 && g < 118;
     const brightYellow = r >= 170 && g >= 155 && b < 85;
-    return brightGreen || brightBlue || brightYellow;
+    return brightGreen || brightCyan || brightBlue || brightYellow;
   }
 
   _isDamageEmpty(r, g, b) {
@@ -86,6 +88,8 @@ export class ArenaVision {
     let bestRowTotal = 0;
     let bestRowFill = 0;
     let bestRowGreen = 0;
+    let bestMaxRun = 0;
+    let bestSegments = 99;
     let bestY = yStart;
     const span = Math.max(1, xEnd - xStart);
 
@@ -93,30 +97,64 @@ export class ArenaVision {
       let fill = 0;
       let green = 0;
       let empty = 0;
+      let run = 0;
+      let maxRun = 0;
+      let gap = 0;
+      let segments = 0;
+      let inBar = false;
       const rowOffset = y * w * 4;
+
       for (let x = xStart; x < xEnd; x++) {
         const idx = rowOffset + x * 4;
         const r = data[idx];
         const g = data[idx + 1];
         const b = data[idx + 2];
-        if (this._isHealthFill(r, g, b)) {
-          fill++;
-          if (g >= 108 && g >= r * 0.92 && g > b * 1.3) green++;
-        } else if (this._isDamageEmpty(r, g, b)) empty++;
+        const isFill = this._isHealthFill(r, g, b);
+        const isEmpty = !isFill && this._isDamageEmpty(r, g, b);
+        if (isFill || isEmpty) {
+          if (isFill) {
+            fill++;
+            if (g >= 108 && g >= r * 0.92 && g > b * 1.3) green++;
+          } else {
+            empty++;
+          }
+          if (!inBar) {
+            inBar = true;
+            segments++;
+            run = 1;
+          } else {
+            run += gap + 1;
+          }
+          gap = 0;
+          if (run > maxRun) maxRun = run;
+        } else if (inBar) {
+          gap++;
+          // Allow a 1px anti-alias / text-stroke notch inside the bar without splitting it
+          if (gap > 1) {
+            inBar = false;
+            run = 0;
+            gap = 0;
+          }
+        }
       }
+
       const total = fill + empty;
-      if (total > bestRowTotal) {
+      // Prefer rows that have a real contiguous bar run (rejects fragmented fighter portrait grids!)
+      if (maxRun > bestMaxRun || (maxRun === bestMaxRun && total > bestRowTotal)) {
         bestRowTotal = total;
         bestRowFill = fill;
         bestRowGreen = green;
+        bestMaxRun = maxRun;
+        bestSegments = segments;
         bestY = y;
       }
     }
 
     const coverage = bestRowTotal / span;
-    const detected = coverage >= 0.38;
+    const runRatio = bestMaxRun / span;
+    const detected = coverage >= 0.38 && runRatio >= 0.32 && bestSegments <= 5;
     const hp = detected ? Math.round((bestRowFill / Math.max(1, bestRowTotal)) * 100) : null;
-    return { detected, hp, coverage, bestY, greenFill: bestRowGreen };
+    return { detected, hp, coverage, runRatio, segments: bestSegments, bestY, greenFill: bestRowGreen };
   }
 
   // Reject RetroArch RGUI green menu borders (continuous horizontal green line across the middle timer gap)
@@ -175,19 +213,34 @@ export class ArenaVision {
     const p1Bar = this._scanHealthBar(data, w, Math.floor(w * 0.04), Math.floor(w * 0.45), yTop, yBot);
     const p2Bar = this._scanHealthBar(data, w, Math.floor(w * 0.55), Math.floor(w * 0.96), yTop, yBot);
 
+    const barsAligned = Math.abs(p1Bar.bestY - p2Bar.bestY) <= 3;
     const barsPresent =
-      p1Bar.detected && p2Bar.detected && !this._isRetroArchRguiFrame(data, w, h, p1Bar, p2Bar);
+      p1Bar.detected &&
+      p2Bar.detected &&
+      barsAligned &&
+      !this._isRetroArchRguiFrame(data, w, h, p1Bar, p2Bar);
     let roundEnded = false;
     let roundWinner = null;
     let roundReset = false;
 
     if (barsPresent) {
-      this.inMatchFrames = Math.min(30, this.inMatchFrames + 1);
-      const pauseDuration = this.barsLostAt ? now - this.barsLostAt : 0;
-      this.lastBarsSeenAt = now;
-      this.barsLostAt = 0;
+      // Starting a brand-new round from OUT_OF_MATCH requires healthy starting bars (>= 35% each),
+      // permanently blocking red logos (namco/Midway) and portrait grids from triggering phantom rounds!
+      const validNewRoundEntry =
+        this.phase !== "OUT_OF_MATCH" || ((p1Bar.hp ?? 0) >= 35 && (p2Bar.hp ?? 0) >= 35);
 
-      if (this.phase === "OUT_OF_MATCH" && this.inMatchFrames >= 4) {
+      if (validNewRoundEntry) {
+        this.inMatchFrames = Math.min(30, this.inMatchFrames + 1);
+      } else {
+        this.inMatchFrames = Math.max(0, this.inMatchFrames - 1);
+      }
+      const pauseDuration = this.barsLostAt ? now - this.barsLostAt : 0;
+      if (validNewRoundEntry) {
+        this.lastBarsSeenAt = now;
+        this.barsLostAt = 0;
+      }
+
+      if (this.phase === "OUT_OF_MATCH" && validNewRoundEntry && this.inMatchFrames >= 4) {
         this.phase = "IN_ROUND";
         this.roundStartedAt = now;
         this.p1HpSmooth = p1Bar.hp ?? 100;
@@ -386,7 +439,7 @@ export class ArenaVision {
     return { ...this.state, p1DeltaHp, p2DeltaHp, roundEnded, roundWinner, roundReset };
   }
 
-  captureFrameDataUrl(maxWidth = 480) {
+  captureFrameDataUrl(maxWidth = 384) {
     if (!this.emuCanvas || this.emuCanvas.width === 0) return null;
     try {
       const ratio = this.emuCanvas.height / Math.max(1, this.emuCanvas.width);

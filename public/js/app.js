@@ -6,6 +6,8 @@ import {
   ACTIONS_ORDER,
   CONSOLES,
   KEY_PRESETS,
+  getActionToRetroPad,
+  getButtonSubLabels,
   buildRetroarchInputConfig,
   getKeyEventForRetroPad,
   getActiveP1KeyMap,
@@ -36,8 +38,40 @@ import { TouchPadController } from "./touchpad.js";
 
 const $ = (id) => document.getElementById(id);
 
-const emuCanvas = $("emu-canvas");
+// Track every WebAudio AudioContext created by Libretro/Emscripten cores so we can
+// forcibly silence & close stale PS1/MD audio streams on manual drag-and-drop ROM swaps.
+const trackedAudioContexts = [];
+(function installAudioContextTracker() {
+  const OrigAC = window.AudioContext || window.webkitAudioContext;
+  if (!OrigAC || OrigAC.__arenaTracked) return;
+  class TrackedAudioContext extends OrigAC {
+    constructor(...args) {
+      super(...args);
+      trackedAudioContexts.push(this);
+    }
+  }
+  TrackedAudioContext.__arenaTracked = true;
+  if (window.AudioContext) window.AudioContext = TrackedAudioContext;
+  if (window.webkitAudioContext) window.webkitAudioContext = TrackedAudioContext;
+})();
+
+async function closeAllTrackedAudioContexts() {
+  while (trackedAudioContexts.length > 0) {
+    const ctx = trackedAudioContexts.pop();
+    try {
+      if (ctx && ctx.state !== "closed") await ctx.close();
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+let emuCanvas = $("emu-canvas");
 const launcherOverlay = $("launcher-overlay");
+const romLoadingPanel = $("rom-loading-panel");
+const romLoadingLabel = $("rom-loading-label");
+const romLoadingPct = $("rom-loading-pct");
+const romLoadingFill = $("rom-loading-fill");
 const statusPill = $("status-pill");
 const dropArea = $("drop-area");
 const romFileInput = $("rom-file-input");
@@ -86,13 +120,21 @@ function loadCustomKeys() {
   }
 }
 
+// One-time v16 migration: default Russian partner label -> "Джемини"
+if (!localStorage.getItem("arena_partner_migrated_v16")) {
+  if (localStorage.getItem("arena_partner_name") === "Тигр") {
+    localStorage.setItem("arena_partner_name", "Джемини");
+  }
+  localStorage.setItem("arena_partner_migrated_v16", "1");
+}
+
 // Persisted Preferences
 const prefs = {
   lang: detectDefaultLang(),
   forcedConsole: "auto",
   playerName: localStorage.getItem("arena_player_name") || (detectDefaultLang() === "ru" ? "Искра" : "Player 1"),
-  partnerName: localStorage.getItem("arena_partner_name") || (detectDefaultLang() === "ru" ? "Тигр" : "Partner AI"),
-  persona: localStorage.getItem("arena_persona") || "playful",
+  partnerName: localStorage.getItem("arena_partner_name") || (detectDefaultLang() === "ru" ? "Джемини" : "Partner AI"),
+  persona: localStorage.getItem("arena_persona") || "rival",
   customPrompt: localStorage.getItem("arena_custom_prompt") || "",
   preset: localStorage.getItem("arena_key_preset_v2") || "wasd_arrows",
   customKeys: loadCustomKeys(),
@@ -114,6 +156,8 @@ let activeSystem = "md";
 let currentRomName = null;
 let currentRomFiles = null; // File | File[]
 let serverBiosFiles = [];
+let cachedServerRoms = [];
+let romLoadingBusy = false;
 let isPaused = false;
 let visionLoopId = null;
 let ws = null;
@@ -248,7 +292,7 @@ async function sendPlayerChat(rawText) {
 function sendVirtualPad(type, rpBtn, player) {
   if (!nostalgist) return;
   if (type === "keydown" && isPaused) return;
-  const evInit = getKeyEventForRetroPad(activeSystem, prefs.preset, player, rpBtn, prefs.customKeys);
+  const evInit = getKeyEventForRetroPad(activeSystem, prefs.preset, player, rpBtn, prefs.customKeys, currentRomName);
   if (evInit) {
     const ev = new KeyboardEvent(type, {
       code: evInit.code,
@@ -365,12 +409,16 @@ function syncPartnerConfig() {
   });
   updateHudFighterLabels();
   updatePartnerToggleUi();
+  if (arenaChatInput) {
+    const ph = t().chatPlaceholder;
+    arenaChatInput.placeholder = typeof ph === "function" ? ph(prefs.partnerName) : ph;
+  }
 }
 
 // Console-aware Quick Special Macros for Mobile Touch Pad (Player 1)
 async function runP1Macro(macroName) {
   if (!nostalgist || isPaused) return;
-  const map = (CONSOLES[activeSystem] || CONSOLES.md).actionToRetroPad;
+  const map = getActionToRetroPad(activeSystem, currentRomName);
   const facesRight = vision.state.p2FacesLeft;
   const fwd = facesRight ? "right" : "left";
   const back = facesRight ? "left" : "right";
@@ -420,7 +468,7 @@ function updatePartnerToggleUi() {
   const btn = $("btn-partner-toggle");
   const tr = t();
   btn.classList.toggle("active", partner.enabled);
-  btn.textContent = `🤖 ${prefs.partnerName} 2P: ${partner.enabled ? tr.partnerOn : tr.partnerOff}`;
+  btn.textContent = `🎮 ${prefs.partnerName} 2P: ${partner.enabled ? tr.partnerOn : tr.partnerOff}`;
 }
 
 function updateVoiceToggleUi() {
@@ -443,7 +491,10 @@ function applyLanguage() {
   $("feed-title").textContent = tr.feedTitle;
   const feedEmptyEl = $("feed-empty");
   if (feedEmptyEl) feedEmptyEl.textContent = tr.feedEmpty;
-  if (arenaChatInput) arenaChatInput.placeholder = tr.chatPlaceholder;
+  if (arenaChatInput) {
+    arenaChatInput.placeholder =
+      typeof tr.chatPlaceholder === "function" ? tr.chatPlaceholder(prefs.partnerName) : tr.chatPlaceholder;
+  }
   if (btnQuickStand) btnQuickStand.textContent = tr.chatQuickStand;
   if (btnQuickGo) btnQuickGo.textContent = tr.chatQuickGo;
   updateVoiceToggleUi();
@@ -601,16 +652,29 @@ function applyShader(mode) {
 
 function renderKeyLegends() {
   const L = getActiveP1Labels(prefs.preset, prefs.customKeys);
-  const sub = (CONSOLES[activeSystem] || CONSOLES.md).buttonSubLabels;
+  const sub = getButtonSubLabels(activeSystem, currentRomName);
+  const tekken = activeSystem === "psx" && isTekkenRom(currentRomName);
+  const isRu = prefs.lang === "ru";
   const tr = t();
+  const atkPills = tekken
+    ? [
+        `<span class="kbd-pill">${isRu ? "Л.Рука" : "L.Punch"}(${sub.HP}): <strong>${L.HP}</strong></span>`,
+        `<span class="kbd-pill">${isRu ? "П.Рука" : "R.Punch"}(${sub.LP}): <strong>${L.LP}</strong></span>`,
+        `<span class="kbd-pill">${isRu ? "П.Нога" : "R.Kick"}(${sub.HK}): <strong>${L.HK}</strong></span>`,
+        `<span class="kbd-pill">${isRu ? "Л.Нога" : "L.Kick"}(${sub.LK}): <strong>${L.LK}</strong></span>`,
+        `<span class="kbd-pill">${isRu ? "Блок" : "Block"}: <strong>${L.LEFT}/${L.RIGHT}</strong></span>`
+      ]
+    : [
+        `<span class="kbd-pill">HP(${sub.HP}): <strong>${L.HP}</strong></span>`,
+        `<span class="kbd-pill">LP(${sub.LP}): <strong>${L.LP}</strong></span>`,
+        `<span class="kbd-pill">HK(${sub.HK}): <strong>${L.HK}</strong></span>`,
+        `<span class="kbd-pill">LK(${sub.LK}): <strong>${L.LK}</strong></span>`,
+        `<span class="kbd-pill">BLK(${sub.BLK}): <strong>${L.BLK}</strong></span>`,
+        `<span class="kbd-pill">RUN(${sub.RUN}): <strong>${L.RUN}</strong></span>`
+      ];
   const html = [
     `<span class="kbd-pill">${tr.moveLabel}: <strong>${L.UP}${L.LEFT}${L.DOWN}${L.RIGHT}</strong></span>`,
-    `<span class="kbd-pill">HP(${sub.HP}): <strong>${L.HP}</strong></span>`,
-    `<span class="kbd-pill">LP(${sub.LP}): <strong>${L.LP}</strong></span>`,
-    `<span class="kbd-pill">HK(${sub.HK}): <strong>${L.HK}</strong></span>`,
-    `<span class="kbd-pill">LK(${sub.LK}): <strong>${L.LK}</strong></span>`,
-    `<span class="kbd-pill">BLK(${sub.BLK}): <strong>${L.BLK}</strong></span>`,
-    `<span class="kbd-pill">RUN(${sub.RUN}): <strong>${L.RUN}</strong></span>`,
+    ...atkPills,
     `<span class="kbd-pill">Start: <strong>${L.START}</strong></span>`
   ].join("");
   $("quick-legend").innerHTML = html;
@@ -742,6 +806,109 @@ function setRunningUi(running, romLabel = "", sysId = activeSystem) {
   statusPill.textContent = running ? `${sys.shortName} • ${romLabel}` : t().waitingRom;
 }
 
+function setRomLoadingProgress(visible, label = "", pct = 0) {
+  if (!romLoadingPanel) return;
+  romLoadingPanel.classList.toggle("hidden", !visible);
+  if (visible) {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    if (romLoadingLabel) romLoadingLabel.textContent = label;
+    if (romLoadingPct) romLoadingPct.textContent = `${clamped}%`;
+    if (romLoadingFill) romLoadingFill.style.width = `${clamped}%`;
+  }
+  document.querySelectorAll(".rom-chip").forEach((b) => {
+    b.disabled = visible;
+  });
+}
+
+function replaceEmuCanvas() {
+  if (!emuCanvas || !emuCanvas.parentElement) return;
+  const fresh = document.createElement("canvas");
+  fresh.id = "emu-canvas";
+  fresh.width = 640;
+  fresh.height = 480;
+  fresh.tabIndex = 0;
+  emuCanvas.replaceWith(fresh);
+  emuCanvas = fresh;
+  patchCanvasPreserveDrawingBuffer(emuCanvas);
+  vision.emuCanvas = emuCanvas;
+}
+
+function snapshotFeedItems() {
+  if (!feedListEl) return [];
+  return Array.from(feedListEl.querySelectorAll(".feed-item"))
+    .slice(-40)
+    .map((el) => ({
+      fromPlayer: el.classList.contains("from-player"),
+      name: el.querySelector(".feed-name")?.textContent || "",
+      meta: el.querySelector(".feed-meta")?.textContent || "",
+      text: el.querySelector(".feed-msg")?.textContent || ""
+    }))
+    .filter((x) => x.text);
+}
+
+function restoreFeedItems(items) {
+  if (!Array.isArray(items) || !items.length || !feedListEl) return;
+  const empty = feedListEl.querySelector(".feed-empty");
+  if (empty) empty.remove();
+  for (const item of items) {
+    const card = document.createElement("div");
+    card.className = item.fromPlayer ? "feed-item from-player" : "feed-item";
+    const head = document.createElement("div");
+    head.className = "feed-item-head";
+    const nameEl = document.createElement("span");
+    nameEl.className = "feed-name";
+    nameEl.textContent = item.name;
+    const metaEl = document.createElement("span");
+    metaEl.className = "feed-meta";
+    metaEl.textContent = item.meta;
+    head.append(nameEl, metaEl);
+    const msgEl = document.createElement("p");
+    msgEl.className = "feed-msg";
+    msgEl.textContent = item.text;
+    card.append(head, msgEl);
+    feedListEl.appendChild(card);
+  }
+  feedListEl.scrollTop = feedListEl.scrollHeight;
+}
+
+const HOTSWAP_KEY = "arena_hotswap_v16";
+
+// Cleanly tear down the running Emscripten WASM + AudioContext + 700MB MEMFS by reloading the tab
+// while preserving chat history, fighter tabs & server-side live agent session seamlessly!
+function triggerCleanRomReload({ romName, source, system }) {
+  try {
+    sessionStorage.setItem(
+      HOTSWAP_KEY,
+      JSON.stringify({
+        romName,
+        source,
+        system,
+        feed: snapshotFeedItems(),
+        p1FighterId,
+        p2FighterId,
+        difficulty: $("sel-difficulty")?.value || "kitten",
+        tactic: $("sel-tactic")?.value || "adaptive",
+        partnerEnabled: partner.enabled,
+        savedAt: Date.now()
+      })
+    );
+  } catch {
+    // Ignore quota errors
+  }
+  partner.releaseAll();
+  if (ws) {
+    ws.onclose = null;
+    try {
+      ws.close();
+    } catch {
+      // Ignore
+    }
+  }
+  closeAllTrackedAudioContexts().finally(() => {
+    window.location.reload();
+  });
+}
+
 // Launch Sega Mega Drive OR PlayStation 1 ROM via offline Nostalgist + Libretro WASM
 async function launchRom(romName, fileOrFiles, systemOverride = null) {
   const filesArr = Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles];
@@ -751,6 +918,7 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
 
   try {
     statusPill.textContent = `${sys.shortName}: ${romName}...`;
+    setRomLoadingProgress(true, `${prefs.lang === "ru" ? "Запуск" : "Booting"} ${romName}...`, 96);
     partner.releaseAll();
     touchPad.releaseAll();
     if (visionLoopId) {
@@ -765,9 +933,12 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
         // Ignore previous cleanup errors
       }
       nostalgist = null;
+      await closeAllTrackedAudioContexts();
+      replaceEmuCanvas();
     }
 
     activeSystem = sysId;
+    currentRomName = romName;
     touchPad.setSystem(sysId);
     syncPartnerConfig();
     renderKeyLegends();
@@ -791,7 +962,7 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
     codeToP1Action = buildCodeToP1ActionMap(prefs.preset, prefs.customKeys);
     telemetry.resetRound();
     telemetry.clearHeld();
-    const inputConfig = buildRetroarchInputConfig(sysId, prefs.preset, prefs.customKeys);
+    const inputConfig = buildRetroarchInputConfig(sysId, prefs.preset, prefs.customKeys, romName);
 
     nostalgist = await Nostalgist.launch({
       element: emuCanvas,
@@ -821,8 +992,11 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
     isPaused = false;
     p1ActiveInSession = false;
     $("btn-pause").textContent = "⏸";
+    setRomLoadingProgress(false);
     setRunningUi(true, romName, sysId);
     partner.onRomLoaded(sysId, romName);
+    renderKeyLegends();
+    renderMoveList();
 
     const tLabels = TACTIC_LABELS[prefs.lang] || TACTIC_LABELS.en;
     tacticBadgeEl.textContent = tLabels[partner.activeTactic] || "READY";
@@ -837,6 +1011,7 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
     emuCanvas.focus();
   } catch (err) {
     console.error("Failed to launch ROM:", err);
+    setRomLoadingProgress(false);
     statusPill.textContent = `Error: ${err.message}`;
     partnerQuipEl.textContent =
       prefs.lang === "ru"
@@ -929,7 +1104,7 @@ function onVisionTick() {
     const frameInterval = v.inMatch ? 2200 : 1800;
     if (prefs.streamFrames && now - lastFrameSentAt >= frameInterval) {
       lastFrameSentAt = now;
-      const dataUrl = vision.captureFrameDataUrl(480);
+      const dataUrl = vision.captureFrameDataUrl(384);
       if (dataUrl) ws.send(JSON.stringify({ kind: "frame", tabId, dataUrl }));
     }
   }
@@ -947,6 +1122,96 @@ async function handlePickedFileList(fileList) {
   await launchRom(files[0].name, files);
 }
 
+async function loadServerRom(rom, { allowCleanReload = true } = {}) {
+  if (!rom || romLoadingBusy) return;
+  if (nostalgist && allowCleanReload) {
+    triggerCleanRomReload({ romName: rom.name, source: "server", system: rom.system });
+    return;
+  }
+  romLoadingBusy = true;
+  launcherOverlay.classList.remove("hidden");
+  const totalMb = (rom.size || 0) / 1048576;
+  const list = rom.files || [{ name: rom.name, url: rom.url }];
+  const loadingWord = prefs.lang === "ru" ? "Загружаю" : "Loading";
+  statusPill.textContent = `${loadingWord} ${rom.name}...`;
+  setRomLoadingProgress(
+    true,
+    list.length > 1
+      ? `${loadingWord} ${rom.name} (0/${list.length} • ${totalMb.toFixed(0)} MB)...`
+      : `${loadingWord} ${rom.name} (${totalMb.toFixed(1)} MB)...`,
+    4
+  );
+
+  try {
+    const fetchedFiles = new Array(list.length);
+    let doneCount = 0;
+    let loadedBytes = 0;
+    const concurrency = Math.min(4, list.length);
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < list.length) {
+        const i = cursor++;
+        const f = list[i];
+        const res = await fetch(f.url);
+        if (!res.ok) throw new Error(`HTTP ${res.status} loading ${f.name}`);
+        const blob = await res.blob();
+        fetchedFiles[i] = new File([blob], f.name, { type: "application/octet-stream" });
+        doneCount++;
+        loadedBytes += blob.size || 0;
+        const pct = rom.size > 0 ? Math.min(94, (loadedBytes / rom.size) * 94) : (doneCount / list.length) * 94;
+        const loadedMb = (loadedBytes / 1048576).toFixed(0);
+        const label =
+          list.length > 1
+            ? `${loadingWord} ${rom.name} (${doneCount}/${list.length} • ${loadedMb}/${totalMb.toFixed(0)} MB)`
+            : `${loadingWord} ${rom.name} (${loadedMb} MB)`;
+        statusPill.textContent = label;
+        setRomLoadingProgress(true, label, pct);
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, worker));
+    const forced = prefs.forcedConsole === "auto" ? rom.system : prefs.forcedConsole;
+    await launchRom(rom.name, fetchedFiles, forced);
+  } catch (err) {
+    console.error("Failed to fetch server ROM:", err);
+    setRomLoadingProgress(false);
+    statusPill.textContent = `Error: ${err.message}`;
+  } finally {
+    romLoadingBusy = false;
+  }
+}
+
+async function loadCachedRomByName(name, { allowCleanReload = true } = {}) {
+  if (!name || romLoadingBusy) return;
+  const item = await getCachedRom(name);
+  if (!item?.blob) return;
+  if (nostalgist && allowCleanReload) {
+    triggerCleanRomReload({ romName: item.name, source: "cache", system: item.system || "md" });
+    return;
+  }
+  romLoadingBusy = true;
+  try {
+    const f = new File([item.blob], item.name, { type: "application/octet-stream" });
+    const forced = prefs.forcedConsole === "auto" ? item.system || "md" : prefs.forcedConsole;
+    await launchRom(item.name, [f], forced);
+  } finally {
+    romLoadingBusy = false;
+  }
+}
+
+async function handleRemoteLoadRom(query) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return;
+  if (!cachedServerRoms.length) {
+    await refreshRomLists();
+  }
+  const found =
+    cachedServerRoms.find((r) => r.name.toLowerCase() === q) ||
+    cachedServerRoms.find((r) => r.name.toLowerCase().includes(q));
+  if (found) {
+    await loadServerRom(found);
+  }
+}
+
 async function refreshRomLists() {
   const serverBlock = $("server-roms-block");
   const serverList = $("server-roms-list");
@@ -957,6 +1222,7 @@ async function refreshRomLists() {
     const resp = await fetch("/api/roms");
     if (resp.ok) {
       const { roms, bios } = await resp.json();
+      cachedServerRoms = roms || [];
       serverBiosFiles = bios || [];
       renderBiosStatus();
       if (roms && roms.length > 0) {
@@ -970,33 +1236,9 @@ async function refreshRomLists() {
           })
           .join("");
         serverList.querySelectorAll(".rom-chip").forEach((btn) => {
-          btn.addEventListener("click", async () => {
+          btn.addEventListener("click", () => {
             const rom = roms[Number(btn.dataset.idx)];
-            if (!rom) return;
-            statusPill.textContent = `Loading ${rom.name}...`;
-            const list = rom.files || [{ name: rom.name, url: rom.url }];
-            const fetchedFiles = new Array(list.length);
-            let doneCount = 0;
-            const concurrency = Math.min(4, list.length);
-            let cursor = 0;
-            const worker = async () => {
-              while (cursor < list.length) {
-                const i = cursor++;
-                const f = list[i];
-                const res = await fetch(f.url);
-                if (!res.ok) throw new Error(`HTTP ${res.status} loading ${f.name}`);
-                const blob = await res.blob();
-                fetchedFiles[i] = new File([blob], f.name, { type: "application/octet-stream" });
-                doneCount++;
-                statusPill.textContent =
-                  list.length > 1
-                    ? `Loading ${rom.name} (${doneCount}/${list.length})...`
-                    : `Loading ${rom.name}...`;
-              }
-            };
-            await Promise.all(Array.from({ length: concurrency }, worker));
-            const forced = prefs.forcedConsole === "auto" ? rom.system : prefs.forcedConsole;
-            await launchRom(rom.name, fetchedFiles, forced);
+            if (rom) loadServerRom(rom);
           });
         });
       } else {
@@ -1019,14 +1261,7 @@ async function refreshRomLists() {
         })
         .join("");
       cachedList.querySelectorAll(".rom-chip").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const item = await getCachedRom(btn.dataset.cacheName);
-          if (item?.blob) {
-            const f = new File([item.blob], item.name, { type: "application/octet-stream" });
-            const forced = prefs.forcedConsole === "auto" ? item.system || "md" : prefs.forcedConsole;
-            await launchRom(item.name, [f], forced);
-          }
-        });
+        btn.addEventListener("click", () => loadCachedRomByName(btn.dataset.cacheName));
       });
     } else {
       cachedBlock.classList.add("hidden");
@@ -1089,6 +1324,8 @@ function connectBridge() {
           } else if (msg.type === "set_flow" && msg.mode) {
             prefs.flowMode = partner.flowMode;
             $("sel-flow-mode").value = prefs.flowMode;
+          } else if (msg.type === "load_rom" && msg.query) {
+            handleRemoteLoadRom(msg.query);
           }
         } else if (msg.kind === "dossier" && msg.payload) {
           updateScoreBadge(msg.payload);
@@ -1433,9 +1670,9 @@ function bindUiEvents() {
 
   $("btn-preset-tiger").addEventListener("click", () => {
     prefs.playerName = prefs.lang === "ru" ? "Искра" : "Iskra";
-    prefs.partnerName = prefs.lang === "ru" ? "Тигр" : "Tiger";
-    prefs.persona = "playful";
-    prefs.customPrompt = "warm, witty, protective Tiger partner who teases gently and cheers for Kung Lao & Noob Saibot";
+    prefs.partnerName = prefs.lang === "ru" ? "Джемини" : "Gemini";
+    prefs.persona = "rival";
+    prefs.customPrompt = "sharp, grounded, competitive adult Gemini partner — dry wit, real tactical edge, no canned praise or mascot clichés";
     localStorage.setItem("arena_player_name", prefs.playerName);
     localStorage.setItem("arena_partner_name", prefs.partnerName);
     localStorage.setItem("arena_persona", prefs.persona);
@@ -1630,6 +1867,9 @@ function bindUiEvents() {
     } else if (e.code === "F8") {
       e.preventDefault();
       $("btn-load-state").click();
+    } else if (e.code === "Escape" && nostalgist && !launcherOverlay.classList.contains("hidden") && !romLoadingBusy) {
+      launcherOverlay.classList.add("hidden");
+      emuCanvas.focus();
     } else if (e.code === "KeyM") {
       $("btn-movelist").click();
     } else if (e.code === "KeyT" && settingsModal.classList.contains("hidden") && arenaChatInput) {
@@ -1655,9 +1895,9 @@ function bindUiEvents() {
 
   const releaseAllStuckInputs = () => {
     if (nostalgist && telemetry.heldActions.size > 0) {
-      const sys = CONSOLES[activeSystem] || CONSOLES.md;
+      const map = getActionToRetroPad(activeSystem, currentRomName);
       for (const act of Array.from(telemetry.heldActions)) {
-        const rp = sys.actionToRetroPad[act];
+        const rp = map[act];
         if (rp) sendVirtualPad("keyup", rp, 1);
       }
     }
@@ -1670,14 +1910,48 @@ function bindUiEvents() {
   });
 }
 
-function init() {
+async function maybeResumeCleanRomSwap() {
+  const raw = sessionStorage.getItem(HOTSWAP_KEY);
+  if (!raw) return;
+  sessionStorage.removeItem(HOTSWAP_KEY);
+  try {
+    const pending = JSON.parse(raw);
+    if (!pending || Date.now() - (pending.savedAt || 0) > 30000) return;
+    if (Array.isArray(pending.feed)) restoreFeedItems(pending.feed);
+    if (pending.p1FighterId) p1FighterId = pending.p1FighterId;
+    if (pending.p2FighterId) p2FighterId = pending.p2FighterId;
+    if (pending.difficulty) {
+      $("sel-difficulty").value = pending.difficulty;
+      partner.setDifficulty(pending.difficulty);
+    }
+    if (pending.tactic) {
+      $("sel-tactic").value = pending.tactic;
+      partner.setTactic(pending.tactic);
+    }
+    if (typeof pending.partnerEnabled === "boolean") {
+      partner.setEnabled(pending.partnerEnabled);
+      updatePartnerToggleUi();
+    }
+    if (pending.source === "server") {
+      const found = cachedServerRoms.find((r) => r.name === pending.romName);
+      if (found) await loadServerRom(found, { allowCleanReload: false });
+    } else if (pending.source === "cache") {
+      await loadCachedRomByName(pending.romName, { allowCleanReload: false });
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+async function init() {
   applyShader(prefs.shader);
   applyLanguage();
   syncSettingsInputs();
   bindUiEvents();
-  refreshRomLists();
+  await refreshRomLists();
   refreshServerInfo();
   connectBridge();
+  await maybeResumeCleanRomSwap();
 
   if (window.matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0) {
     touchOverlay.classList.remove("hidden");

@@ -764,6 +764,48 @@ body.shader-soft .crt-vignette {
   filter: brightness(1.18);
 }
 
+.rom-chip:disabled {
+  opacity: 0.45;
+  cursor: wait;
+  filter: none;
+}
+
+.rom-loading-panel {
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(251, 191, 36, 0.48);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+}
+
+.rom-loading-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #fde68a;
+}
+
+.rom-loading-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.rom-loading-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #f59e0b, #fbbf24, #34d399);
+  transition: width 0.16s ease-out;
+}
+
 .quick-legend, .kbd-strip {
   display: flex;
   flex-wrap: wrap;

@@ -2,7 +2,7 @@
 // Contour 1: Cerebellum (Reflex + 6-Button Combo Sequencer + Gambit Rules Engine with humane reaction latency)
 // Contour 2: Cortex (Adaptive Strategy + Live Agent Bridge + Optional Official Gemini 3.8 / Local Ollama)
 
-import { CONSOLES } from "./consoles.js";
+import { CONSOLES, getActionToRetroPad } from "./consoles.js";
 import {
   findFighterByQuery,
   findMoveByIdOrKey,
@@ -55,7 +55,7 @@ export const TACTIC_LABELS = {
   },
   ru: {
     adaptive: "АВТО-АДАПТАЦИЯ",
-    playful: "ИГРИВЫЙ",
+    playful: "АЗАРТНЫЙ",
     aggro: "ПРЕССИНГ",
     zoner: "ЗОНИНГ",
     anti_air: "ОХОТА НА ПРЫЖКИ",
@@ -65,15 +65,15 @@ export const TACTIC_LABELS = {
 
 export const MOOD_LABELS = {
   en: {
-    playful: "😼 Playful",
-    hunter: "🐯 Hunting",
-    hype: "🔥 Hyped",
+    playful: "🎯 Sharp",
+    hunter: "⚡ Hunting",
+    hype: "🔥 Locked In",
     tilt: "😤 Fired Up",
     respect: "👏 Respect"
   },
   ru: {
-    playful: "😼 Игривый",
-    hunter: "🐯 На охоте",
+    playful: "🎯 Азарт",
+    hunter: "⚡ Прессинг",
     hype: "🔥 Кураж",
     tilt: "😤 Заведён",
     respect: "👏 Уважение"
@@ -984,8 +984,8 @@ export class PartnerBrain {
   }
 
   _actionToRp(action) {
-    const sys = CONSOLES[this.system] || CONSOLES.md;
-    return sys.actionToRetroPad[action] || null;
+    const map = getActionToRetroPad(this.system, this.romName);
+    return map[action] || null;
   }
 
   _press(action) {

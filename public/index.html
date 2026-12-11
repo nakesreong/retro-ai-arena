@@ -27,17 +27,17 @@
         <button id="btn-load-rom" class="btn btn-accent">📀 Load Game</button>
 
         <div class="control-group">
-          <button id="btn-partner-toggle" class="btn btn-partner active">🤖 AI 2P: ON</button>
+          <button id="btn-partner-toggle" class="btn btn-partner active">🎮 AI 2P: ON</button>
           <button id="btn-p2-start" class="btn btn-ghost" disabled>2P Start</button>
           <button id="btn-p2-pick" class="btn btn-ghost" disabled>🎲 Pick 2P</button>
           <select id="sel-difficulty" class="select-compact">
-            <option value="kitten" selected>🐾 Chill</option>
+            <option value="kitten" selected>Chill</option>
             <option value="balanced">🔥 Balanced</option>
             <option value="fierce">⚡ Fierce</option>
           </select>
           <select id="sel-tactic" class="select-compact">
             <option value="adaptive" selected>🧠 Adaptive</option>
-            <option value="playful">😼 Playful</option>
+            <option value="playful">🎯 Loose</option>
             <option value="aggro">🥊 Pressure</option>
             <option value="zoner">🔥 Zoning</option>
             <option value="anti_air">⬆️ Anti-Air</option>
@@ -80,7 +80,7 @@
           <span id="console-badge" class="console-badge">SEGA MD / PS1</span>
           <span id="score-badge" class="score-badge" title="Series Score (1P : 2P)">0 : 0</span>
           <span id="tactic-badge" class="tactic-badge">READY</span>
-          <span id="mood-badge" class="mood-badge">😼 Playful</span>
+          <span id="mood-badge" class="mood-badge">🎯 Sharp</span>
           <span id="gambit-badge" class="gambit-badge hidden">🎯 TRAP</span>
           <span id="cortex-badge" class="cortex-badge">LOCAL CORTEX</span>
         </div>
@@ -121,7 +121,7 @@
 
           <!-- Floating In-Arena Live Subtitle -->
           <div class="arena-subtitle hidden" id="arena-subtitle" aria-live="polite">
-            <span class="sub-speaker" id="sub-speaker">ТИГР</span>
+            <span class="sub-speaker" id="sub-speaker">GEMINI</span>
             <span class="sub-text" id="sub-text"></span>
           </div>
 
@@ -142,6 +142,14 @@
                 <input type="file" id="rom-file-input" accept=".bin,.md,.gen,.smd,.zip,.chd,.pbp,.iso,.cue,.img" multiple hidden />
                 <button id="btn-pick-file" class="btn btn-accent btn-lg">Choose ROM / Disc File</button>
                 <p id="drop-hint" class="drop-hint">or drag & drop here</p>
+              </div>
+
+              <div id="rom-loading-panel" class="rom-loading-panel hidden">
+                <div class="rom-loading-head">
+                  <span id="rom-loading-label">Loading ROM...</span>
+                  <span id="rom-loading-pct">0%</span>
+                </div>
+                <div class="rom-loading-track"><div id="rom-loading-fill" class="rom-loading-fill" style="width: 0%"></div></div>
               </div>
 
               <div id="roms-lists" class="roms-lists">
@@ -244,7 +252,7 @@
           <label id="lbl-quick-presets">Identity Presets</label>
           <div class="preset-row">
             <button id="btn-preset-default" class="btn btn-ghost">Default (Player vs Partner AI)</button>
-            <button id="btn-preset-tiger" class="btn btn-partner active">🐯 Tiger & Iskra Preset</button>
+            <button id="btn-preset-tiger" class="btn btn-partner active">✦ Gemini &amp; Iskra Preset</button>
           </div>
         </div>
 

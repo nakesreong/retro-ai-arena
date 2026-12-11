@@ -627,8 +627,8 @@ export const MK_FIGHTERS = defineRoster([
 ], "mk");
 
 // Tekken 3 / Tekken 1 PS1 Roster
-// PS1 face-button mapping in consoles.js:
-// HP = □ (1 Left Punch), HK = △ (2 Right Punch), LP = ✕ (3 Left Kick), LK = ○ (4 Right Kick)
+// Tekken PS1 face-button mapping in consoles.js (hands & feet never cross!):
+// HP = □ (1 Left Punch), LP = △ (2 Right Punch), LK = ✕ (3 Left Kick), HK = ○ (4 Right Kick)
 export const TEKKEN_FIGHTERS = defineRoster([
   {
     id: "jin",
@@ -636,20 +636,20 @@ export const TEKKEN_FIGHTERS = defineRoster([
     ru: "Джин Казама",
     aliases: ["jin", "kazama", "джин"],
     pinned: true,
-    tipEn: "Tekken 3 buttons: □(1)=Left Punch, △(2)=Right Punch, ✕(3)=Left Kick, ○(4)=Right Kick. Hold ← to block!",
-    tipRu: "В Tekken блок — кнопка «Назад» (←)! Кнопки: □(Л.рука), △(П.рука), ✕(Л.нога), ○(П.нога).",
+    tipEn: "Tekken buttons: □(1)=Left Punch, △(2)=Right Punch, ✕(3)=Left Kick, ○(4)=Right Kick. Hold ← to block!",
+    tipRu: "В Tekken блок — «Назад» (←). Обе руки на ↑/← (□/△), обе ноги на ↓/→ (✕/○).",
     specials: [
-      { key: "jin_demon_paw", nameEn: "Demon Paw", nameRu: "Лапа демона", input: "→ → HK" },
-      { key: "jin_hellsweep", nameEn: "Spinning Demon", nameRu: "Нижний вихрь", input: "→ ↓ → LK" },
-      { key: "jin_laser_scraper", nameEn: "Laser Scraper", nameRu: "Серия с подбросом", input: "← → HK, HP, HK" },
-      { key: "jin_upper", nameEn: "Wind God Fist", nameRu: "Кулак бога ветра", input: "→ ↓ → HK" }
+      { key: "jin_demon_paw", nameEn: "Demon Paw", nameRu: "Лапа демона", input: "→ → LP" },
+      { key: "jin_hellsweep", nameEn: "Spinning Demon", nameRu: "Нижний вихрь", input: "→ ↓ → HK" },
+      { key: "jin_laser_scraper", nameEn: "Laser Scraper", nameRu: "Серия с подбросом", input: "← → LP, HP, LP" },
+      { key: "jin_upper", nameEn: "Wind God Fist", nameRu: "Кулак бога ветра", input: "→ ↓ → LP" }
     ],
     combos: [
-      { nameEn: "1-2-3 Starter", nameRu: "Базовая тройка", input: "HP, HK, LP" },
-      { nameEn: "Double Kick", nameRu: "Двойная нога", input: "LK, LK" }
+      { nameEn: "1-2-3 Starter", nameRu: "Базовая тройка", input: "HP, LP, LK" },
+      { nameEn: "Double Kick", nameRu: "Двойная нога", input: "HK, HK" }
     ],
     finishers: [
-      { nameEn: "Throw (Close)", nameRu: "Бросок (Вплотную)", input: "HP + LP" }
+      { nameEn: "Throw (Close)", nameRu: "Бросок (Вплотную)", input: "HP + LK" }
     ]
   },
   {
@@ -659,19 +659,19 @@ export const TEKKEN_FIGHTERS = defineRoster([
     aliases: ["eddy", "gordo", "эдди", "еди"],
     pinned: true,
     tipEn: "Capoeira chaos! Mixing ✕(3) and ○(4) keeps Eddy spinning low and high nonstop!",
-    tipRu: "Король капоэйры! Чередуй ноги (✕ и ○) с направлениями — закрутишь любого!",
+    tipRu: "Король капоэйры — чередуй обе ноги (✕ и ○) с направлениями.",
     specials: [
-      { key: "eddy_handstand", nameEn: "Handstand Stance", nameRu: "Стойка на руках", input: "HP + HK" },
-      { key: "eddy_relax", nameEn: "Negativa (Low Stance)", nameRu: "Нижняя стойка", input: "↓ + LP + LK" },
-      { key: "eddy_sweep", nameEn: "Capoeira Sweep", nameRu: "Подсечка капоэйры", input: "↓ + LK, LK" },
-      { key: "eddy_flip", nameEn: "Slippery Kick", nameRu: "Вихревой удар ногами", input: "→ → LP" }
+      { key: "eddy_handstand", nameEn: "Handstand Stance", nameRu: "Стойка на руках", input: "HP + LP" },
+      { key: "eddy_relax", nameEn: "Negativa (Low Stance)", nameRu: "Нижняя стойка", input: "↓ + LK + HK" },
+      { key: "eddy_sweep", nameEn: "Capoeira Sweep", nameRu: "Подсечка капоэйры", input: "↓ + HK, HK" },
+      { key: "eddy_flip", nameEn: "Slippery Kick", nameRu: "Вихревой удар ногами", input: "→ → LK" }
     ],
     combos: [
-      { nameEn: "Classic Capoeira", nameRu: "Классика Эдди", input: "LP, LK, LK" },
-      { nameEn: "Rodeo Spin", nameRu: "Вертушка", input: "LK, LP, LK" }
+      { nameEn: "Classic Capoeira", nameRu: "Классика Эдди", input: "LK, HK, HK" },
+      { nameEn: "Rodeo Spin", nameRu: "Вертушка", input: "HK, LK, HK" }
     ],
     finishers: [
-      { nameEn: "Capoeira Throw", nameRu: "Бросок", input: "HP + LP" }
+      { nameEn: "Capoeira Throw", nameRu: "Бросок", input: "HP + LK" }
     ]
   },
   {
@@ -681,18 +681,18 @@ export const TEKKEN_FIGHTERS = defineRoster([
     aliases: ["хворанг", "хвоаранг"],
     pinned: true,
     tipEn: "Taekwondo kick machine — chain ✕(3) and ○(4) strings with → to overwhelm guards!",
-    tipRu: "Машина тхэквондо — длинные серии ногами (✕ и ○) ломают любую защиту!",
+    tipRu: "Тхэквондо — длинные серии ногами (✕ и ○) продавливают любую защиту.",
     specials: [
-      { key: "hwo_flamingo", nameEn: "Sky Rocket Launcher", nameRu: "Подброс вверх", input: "→ ↓ → LK" },
-      { key: "hwo_hunting", nameEn: "Hunting Hawk", nameRu: "Ястребиная серия", input: "↑ + LP, LK, LP" },
-      { key: "hwo_backlash", nameEn: "Spinning Back Kick", nameRu: "Удар с разворота", input: "→ → LK" }
+      { key: "hwo_flamingo", nameEn: "Sky Rocket Launcher", nameRu: "Подброс вверх", input: "→ ↓ → HK" },
+      { key: "hwo_hunting", nameEn: "Hunting Hawk", nameRu: "Ястребиная серия", input: "↑ + LK, HK, LK" },
+      { key: "hwo_backlash", nameEn: "Spinning Back Kick", nameRu: "Удар с разворота", input: "→ → HK" }
     ],
     combos: [
-      { nameEn: "4-Kick Storm", nameRu: "Шторм ногами", input: "LP, LP, LP, LP" },
-      { nameEn: "Right Kick Chain", nameRu: "Правая нога", input: "LK, LK, LK" }
+      { nameEn: "4-Kick Storm", nameRu: "Шторм ногами", input: "LK, LK, LK, LK" },
+      { nameEn: "Right Kick Chain", nameRu: "Правая нога", input: "HK, HK, HK" }
     ],
     finishers: [
-      { nameEn: "Throw", nameRu: "Бросок", input: "HK + LK" }
+      { nameEn: "Throw", nameRu: "Бросок", input: "LP + HK" }
     ]
   },
   {
@@ -701,18 +701,18 @@ export const TEKKEN_FIGHTERS = defineRoster([
     ru: "Нина Уильямс",
     aliases: ["nina", "нина"],
     tipEn: "Fastest pokes and multi-throws in Tekken — rush in with □, △ chains!",
-    tipRu: "Молниеносные удары руками (□, △) и королевские захваты вплотную!",
+    tipRu: "Молниеносные удары руками (□, △) и захваты вплотную.",
     specials: [
-      { key: "nina_wipe", nameEn: "Wipe the Floor", nameRu: "Подсечка", input: "↓ + LK" },
-      { key: "nina_palm", nameEn: "Bad Habit", nameRu: "Удар ногой с разбега", input: "→ → LP" },
-      { key: "nina_slap", nameEn: "Blonde Bomb", nameRu: "Таран плечом", input: "→ + HP + HK" }
+      { key: "nina_wipe", nameEn: "Wipe the Floor", nameRu: "Подсечка", input: "↓ + HK" },
+      { key: "nina_palm", nameEn: "Bad Habit", nameRu: "Удар ногой с разбега", input: "→ → LK" },
+      { key: "nina_slap", nameEn: "Blonde Bomb", nameRu: "Таран плечом", input: "→ + HP + LP" }
     ],
     combos: [
-      { nameEn: "Assassin Chain", nameRu: "Серия ассасина", input: "HP, HK, HP, HK" },
-      { nameEn: "High-Low Mix", nameRu: "Верх-низ", input: "HP, HK, LK" }
+      { nameEn: "Assassin Chain", nameRu: "Серия ассасина", input: "HP, LP, HP, LP" },
+      { nameEn: "High-Low Mix", nameRu: "Верх-низ", input: "HP, LP, HK" }
     ],
     finishers: [
-      { nameEn: "Throw", nameRu: "Бросок", input: "HP + LP" }
+      { nameEn: "Throw", nameRu: "Бросок", input: "HP + LK" }
     ]
   },
   {
@@ -721,18 +721,18 @@ export const TEKKEN_FIGHTERS = defineRoster([
     ru: "Пол Феникс",
     aliases: ["paul", "пол"],
     tipEn: "Phoenix Smasher (↓ → △) deletes half a health bar in one punch!",
-    tipRu: "Кулак Феникса (↓ → △) сносит пол-полоски ХП с одного удара!",
+    tipRu: "Кулак Феникса (↓ → △) сносит пол-полоски HP с одного удара.",
     specials: [
-      { key: "paul_deathfist", nameEn: "Phoenix Smasher (Deathfist!)", nameRu: "Кулак Феникса", input: "↓ → HK" },
-      { key: "paul_demoman", nameEn: "Demolition Man", nameRu: "Подсечка + локоть", input: "↓ + LK, HK, HP" },
-      { key: "paul_shredder", nameEn: "Shredder Kicks", nameRu: "Двойной удар в прыжке", input: "↑ + LP, LK" }
+      { key: "paul_deathfist", nameEn: "Phoenix Smasher (Deathfist!)", nameRu: "Кулак Феникса", input: "↓ → LP" },
+      { key: "paul_demoman", nameEn: "Demolition Man", nameRu: "Подсечка + локоть", input: "↓ + HK, LP, HP" },
+      { key: "paul_shredder", nameEn: "Shredder Kicks", nameRu: "Двойной удар в прыжке", input: "↑ + LK, HK" }
     ],
     combos: [
-      { nameEn: "Heavy 1-2", nameRu: "Двойка", input: "HP, HK" },
-      { nameEn: "Hammer Rush", nameRu: "Молот", input: "→ → HK, HP" }
+      { nameEn: "Heavy 1-2", nameRu: "Двойка", input: "HP, LP" },
+      { nameEn: "Hammer Rush", nameRu: "Молот", input: "→ → LP, HP" }
     ],
     finishers: [
-      { nameEn: "Shoulder Throw", nameRu: "Бросок через плечо", input: "HP + LP" }
+      { nameEn: "Shoulder Throw", nameRu: "Бросок через плечо", input: "HP + LK" }
     ]
   },
   {
@@ -741,18 +741,18 @@ export const TEKKEN_FIGHTERS = defineRoster([
     ru: "Лоу",
     aliases: ["forest law", "marshall law", "лоу"],
     tipEn: "Somersault Flip Kick (↑ + ○) destroys jump-ins and looks straight out of a Bruce Lee movie!",
-    tipRu: "Сальто-удар (↑ + ○) и тройка кулаков в стиле Брюса Ли!",
+    tipRu: "Сальто-удар (↑ + ○) и тройка кулаков в стиле Брюса Ли.",
     specials: [
-      { key: "law_flip", nameEn: "Somersault Flip Kick", nameRu: "Сальто-удар", input: "↑ + LK" },
-      { key: "law_dragon", nameEn: "Dragon Tail Sweep", nameRu: "Хвост дракона", input: "↓ + LK" },
-      { key: "law_junkyard", nameEn: "Dragon Cannon", nameRu: "Пушка дракона", input: "→ → LP" }
+      { key: "law_flip", nameEn: "Somersault Flip Kick", nameRu: "Сальто-удар", input: "↑ + HK" },
+      { key: "law_dragon", nameEn: "Dragon Tail Sweep", nameRu: "Хвост дракона", input: "↓ + HK" },
+      { key: "law_junkyard", nameEn: "Dragon Cannon", nameRu: "Пушка дракона", input: "→ → LK" }
     ],
     combos: [
       { nameEn: "Fury Punches", nameRu: "Серия кулаков", input: "HP, HP, HP, HP" },
-      { nameEn: "Dragon Chain", nameRu: "Серия дракона", input: "HP, HK, LP" }
+      { nameEn: "Dragon Chain", nameRu: "Серия дракона", input: "HP, LP, LK" }
     ],
     finishers: [
-      { nameEn: "Throw", nameRu: "Бросок", input: "HP + LP" }
+      { nameEn: "Throw", nameRu: "Бросок", input: "HP + LK" }
     ]
   },
   {
@@ -761,18 +761,18 @@ export const TEKKEN_FIGHTERS = defineRoster([
     ru: "Кинг",
     aliases: ["кинг"],
     tipEn: "Lucha libre legend! Mix big drops with □+✕ and △+○ throws up close!",
-    tipRu: "Легендарный рестлер в маске ягуара — броски (□+✕ и △+○) решают всё!",
+    tipRu: "Рестлер в маске ягуара — броски (□+✕ и △+○) решают вплотную.",
     specials: [
-      { key: "king_dropkick", nameEn: "Exploder Dropkick", nameRu: "Дропкик", input: "→ → LP + LK" },
-      { key: "king_lariat", nameEn: "Jaguar Lariat", nameRu: "Лариат ягуара", input: "→ + HP + HK" },
-      { key: "king_ali", nameEn: "Ali Kicks", nameRu: "Серия нижних ударов", input: "↓ + LK, LK, LK" }
+      { key: "king_dropkick", nameEn: "Exploder Dropkick", nameRu: "Дропкик", input: "→ → LK + HK" },
+      { key: "king_lariat", nameEn: "Jaguar Lariat", nameRu: "Лариат ягуара", input: "→ + HP + LP" },
+      { key: "king_ali", nameEn: "Ali Kicks", nameRu: "Серия нижних ударов", input: "↓ + HK, HK, HK" }
     ],
     combos: [
-      { nameEn: "Heavy Brawl", nameRu: "Серия ударов", input: "HP, HK, HP" }
+      { nameEn: "Heavy Brawl", nameRu: "Серия ударов", input: "HP, LP, HP" }
     ],
     finishers: [
-      { nameEn: "Suplex Throw", nameRu: "Суплекс", input: "HP + LP" },
-      { nameEn: "Giant Swing", nameRu: "Раскрутка", input: "HK + LK" }
+      { nameEn: "Suplex Throw", nameRu: "Суплекс", input: "HP + LK" },
+      { nameEn: "Giant Swing", nameRu: "Раскрутка", input: "LP + HK" }
     ]
   },
   {
@@ -781,17 +781,17 @@ export const TEKKEN_FIGHTERS = defineRoster([
     ru: "Йошимицу",
     aliases: ["yoshi", "йошимицу", "ёшимицу"],
     tipEn: "Pure trickster chaos: sword slashes, helicopter pogo, and spinning escapes!",
-    tipRu: "Чистый хаос самурая: удары катаной, прыжки на мече и непредсказуемые обманки!",
+    tipRu: "Самурай-трикстер: катана, прыжки на мече и обманные развороты.",
     specials: [
       { key: "yoshi_sword", nameEn: "Sword Slash", nameRu: "Удар катаной", input: "← → HP" },
       { key: "yoshi_spin", nameEn: "Spinning Fist", nameRu: "Вертушка кулаком", input: "← + HP, HP" },
-      { key: "yoshi_flea", nameEn: "Flea Stance", nameRu: "Прыжок на катане", input: "HP + HK" }
+      { key: "yoshi_flea", nameEn: "Flea Stance", nameRu: "Прыжок на катане", input: "HP + LP" }
     ],
     combos: [
-      { nameEn: "Samurai Chain", nameRu: "Серия самурая", input: "LK, LK, LK" }
+      { nameEn: "Samurai Chain", nameRu: "Серия самурая", input: "HK, HK, HK" }
     ],
     finishers: [
-      { nameEn: "Throw", nameRu: "Бросок", input: "HP + LP" }
+      { nameEn: "Throw", nameRu: "Бросок", input: "HP + LK" }
     ]
   },
   {
@@ -800,17 +800,17 @@ export const TEKKEN_FIGHTERS = defineRoster([
     ru: "Сяоюй",
     aliases: ["ling", "xiaoyu", "сяоюй", "линг"],
     tipEn: "Art of Phoenix (↓ + □ + △) ducks right underneath high punches and launches!",
-    tipRu: "Стойка Феникса (↓ + □ + △) ныряет под верхние удары и наказывает снизу!",
+    tipRu: "Стойка Феникса (↓ + □ + △) ныряет под верхние удары и наказывает снизу.",
     specials: [
-      { key: "xiao_phoenix", nameEn: "Art of Phoenix", nameRu: "Стойка Феникса", input: "↓ + HP + HK" },
+      { key: "xiao_phoenix", nameEn: "Art of Phoenix", nameRu: "Стойка Феникса", input: "↓ + HP + LP" },
       { key: "xiao_storm", nameEn: "Storming Flower", nameRu: "Цветок бури", input: "↓ ← HP" },
-      { key: "xiao_cart", nameEn: "Cartwheel Kick", nameRu: "Колесо ногой", input: "→ → LP" }
+      { key: "xiao_cart", nameEn: "Cartwheel Kick", nameRu: "Колесо ногой", input: "→ → LK" }
     ],
     combos: [
-      { nameEn: "Quick Palms", nameRu: "Быстрые ладони", input: "HP, HK, HP" }
+      { nameEn: "Quick Palms", nameRu: "Быстрые ладони", input: "HP, LP, HP" }
     ],
     finishers: [
-      { nameEn: "Throw", nameRu: "Бросок", input: "HP + LP" }
+      { nameEn: "Throw", nameRu: "Бросок", input: "HP + LK" }
     ]
   },
   {
@@ -819,17 +819,17 @@ export const TEKKEN_FIGHTERS = defineRoster([
     ru: "Казуя / Хейхачи",
     aliases: ["kazuya", "heihachi", "mishima", "казуя", "хейхачи"],
     tipEn: "Mishima karate power: Wind God Fist (→ ↓ → △) and Spinning Demon sweep!",
-    tipRu: "Каратэ Мисима: удар-апперкот (→ ↓ → △) и жёсткая подсечка!",
+    tipRu: "Каратэ Мисима: удар-апперкот (→ ↓ → △) и жёсткая подсечка.",
     specials: [
-      { key: "mishima_wgf", nameEn: "Wind God Fist", nameRu: "Кулак бога ветра", input: "→ ↓ → HK" },
-      { key: "mishima_sweep", nameEn: "Spinning Demon", nameRu: "Нижний вихрь", input: "→ ↓ → LK" },
-      { key: "mishima_axe", nameEn: "Twin Pistons / Axe Kick", nameRu: "Удар пяткой сверху", input: "→ → LP" }
+      { key: "mishima_wgf", nameEn: "Wind God Fist", nameRu: "Кулак бога ветра", input: "→ ↓ → LP" },
+      { key: "mishima_sweep", nameEn: "Spinning Demon", nameRu: "Нижний вихрь", input: "→ ↓ → HK" },
+      { key: "mishima_axe", nameEn: "Twin Pistons / Axe Kick", nameRu: "Удар пяткой сверху", input: "→ → LK" }
     ],
     combos: [
-      { nameEn: "Flash Punch", nameRu: "Тройка Мисима", input: "HP, HP, HK" }
+      { nameEn: "Flash Punch", nameRu: "Тройка Мисима", input: "HP, HP, LP" }
     ],
     finishers: [
-      { nameEn: "Headbutt Throw", nameRu: "Бросок", input: "HP + LP" }
+      { nameEn: "Headbutt Throw", nameRu: "Бросок", input: "HP + LK" }
     ]
   }
 ], "tekken");
@@ -901,9 +901,9 @@ export function findMoveByIdOrKey(moveKey, fighterId = null, romName = "") {
 
 const TEKKEN_BTN_TAG = {
   HP: "□/1",
-  HK: "△/2",
-  LP: "✕/3",
-  LK: "○/4",
+  LP: "△/2",
+  LK: "✕/3",
+  HK: "○/4",
   BLK: "L1",
   RUN: "L2"
 };
@@ -916,9 +916,9 @@ export function formatMoveForPlayer(inputStr, p1Labels, { isP1 = true, gameMode 
     if (!isTekken) return inputStr;
     return String(inputStr)
       .replace(/\bHP\b/g, "□(1)")
-      .replace(/\bHK\b/g, "△(2)")
-      .replace(/\bLP\b/g, "✕(3)")
-      .replace(/\bLK\b/g, "○(4)");
+      .replace(/\bLP\b/g, "△(2)")
+      .replace(/\bLK\b/g, "✕(3)")
+      .replace(/\bHK\b/g, "○(4)");
   }
 
   // Translate BOTH directions (so WASD never clashes visually with Arrow strike keys!) AND attack buttons

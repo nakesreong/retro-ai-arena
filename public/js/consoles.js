@@ -70,10 +70,50 @@ export const CONSOLES = {
       pcsx_rearmed_drc: "enabled",
       pcsx_rearmed_pad1type: "standard",
       pcsx_rearmed_pad2type: "standard",
-      pcsx_rearmed_frameskip_type: "disabled"
+      pcsx_rearmed_frameskip_type: "auto",
+      pcsx_rearmed_frameskip_threshold: "33",
+      pcsx_rearmed_frameskip_interval: "1",
+      pcsx_rearmed_dithering: "disabled"
     }
   }
 };
+
+// Tekken PS1 uses □/△ for Left/Right Punch (1/2) and ✕/○ for Left/Right Kick (3/4).
+// Map both punches to HP/LP (↑/← on arrows) and both kicks to HK/LK (→/↓ on arrows) so hands & feet never cross!
+const TEKKEN_PSX_ACTION_TO_RETROPAD = {
+  UP: "up",
+  DOWN: "down",
+  LEFT: "left",
+  RIGHT: "right",
+  HP: "y",      // PS1 Square (1: Left Punch)
+  LP: "x",      // PS1 Triangle (2: Right Punch)
+  HK: "a",      // PS1 Circle (4: Right Kick)
+  LK: "b",      // PS1 Cross (3: Left Kick)
+  BLK: "l",     // PS1 L1
+  RUN: "l2",    // PS1 L2
+  START: "start",
+  MODE: "select"
+};
+
+const TEKKEN_PSX_SUB_LABELS = { HP: "□/1", LP: "△/2", HK: "○/4", LK: "✕/3", BLK: "L1", RUN: "L2" };
+
+export function isTekkenRomName(romName = "") {
+  return /tekken/i.test(String(romName || ""));
+}
+
+export function getActionToRetroPad(consoleId, romName = "") {
+  if (consoleId === "psx" && isTekkenRomName(romName)) {
+    return TEKKEN_PSX_ACTION_TO_RETROPAD;
+  }
+  return (CONSOLES[consoleId] || CONSOLES.md).actionToRetroPad;
+}
+
+export function getButtonSubLabels(consoleId, romName = "") {
+  if (consoleId === "psx" && isTekkenRomName(romName)) {
+    return TEKKEN_PSX_SUB_LABELS;
+  }
+  return (CONSOLES[consoleId] || CONSOLES.md).buttonSubLabels;
+}
 
 export const KEY_PRESETS = {
   wasd_arrows: {
@@ -258,8 +298,9 @@ const ALL_RETROPAD_BTNS = [
   "start", "select"
 ];
 
-export function buildRetroarchInputConfig(consoleId, presetId, customKeys = null) {
+export function buildRetroarchInputConfig(consoleId, presetId, customKeys = null, romName = "") {
   const sys = CONSOLES[consoleId] || CONSOLES.md;
+  const actionMap = getActionToRetroPad(consoleId, romName);
   const p1Map = getActiveP1KeyMap(presetId, customKeys);
   const p2Map = allocateP2KeyMap(p1Map);
   const cfg = { ...sys.extraRetroarchConfig };
@@ -271,7 +312,7 @@ export function buildRetroarchInputConfig(consoleId, presetId, customKeys = null
     cfg[`input_player2_${rpBtn}`] = "nul";
   }
 
-  for (const [action, rpBtn] of Object.entries(sys.actionToRetroPad)) {
+  for (const [action, rpBtn] of Object.entries(actionMap)) {
     if (p1Map[action]) cfg[`input_player1_${rpBtn}`] = p1Map[action];
     if (p2Map[action]) cfg[`input_player2_${rpBtn}`] = p2Map[action];
   }
@@ -279,8 +320,8 @@ export function buildRetroarchInputConfig(consoleId, presetId, customKeys = null
   return cfg;
 }
 
-export function getKeyEventForRetroPad(consoleId, presetId, player, rpBtn, customKeys = null) {
-  const cfg = buildRetroarchInputConfig(consoleId, presetId, customKeys);
+export function getKeyEventForRetroPad(consoleId, presetId, player, rpBtn, customKeys = null, romName = "") {
+  const cfg = buildRetroarchInputConfig(consoleId, presetId, customKeys, romName);
   const raKey = cfg[`input_player${player}_${rpBtn}`];
   return retroarchKeyToEventInit(raKey);
 }
