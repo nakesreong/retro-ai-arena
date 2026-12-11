@@ -91,11 +91,14 @@ export class MenuCopilot {
     this.p1MenuConfirms = 0;
 
     // Wait 6.5s so victory pose / round fade finishes and PRESS START TO KONTINUE is actually onscreen.
-    // Abort immediately if a new round resumed or P1 is already browsing Character Select.
+    // Abort immediately if a new round resumed, P1 is already browsing Character Select,
+    // or RAM is active and we are NOT genuinely on CONTINUE!
     this._continueTimer = setTimeout(async () => {
       this._continueTimer = null;
       if (!this.hooks.getEnabled() || !this.hooks.getAutoJoin()) return;
       if (this.hooks.getPhase() !== "OUT_OF_MATCH") return;
+      const ramScreen = this.hooks.getRamScreen?.();
+      if (ramScreen && ramScreen !== "CONTINUE" && ramScreen !== "CHAR_SELECT") return;
       if (performance.now() - this.lastInMatchAt < 6000) return;
       if (this.p1MenuDirs > 0 || this.state === "FOLLOW_PENDING" || this.state === "PICKED") return;
       await this.hooks.pressStartP2();

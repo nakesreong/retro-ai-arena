@@ -71,10 +71,12 @@ function findBytes(haystack, needle, start = 0) {
 function mapPsxMktGstate(gs) {
   switch (gs) {
     case 0x00: return "TITLE_OR_MENU";
+    case 0x02: return "FIGHTING";
     case 0x04: return "CHAR_SELECT";
     case 0x05: return "BONUS";
-    case 0x07: return "FIGHTING";
+    case 0x07: return "ROUND_INTRO";
     case 0x08: return "ROUND_OVER";
+    case 0x09: return "VS_SCREEN";
     case 0x0b: return "CONTINUE";
     case 0x0e: return "GAME_OVER";
     case 0x11: return "VERSUS_OR_LADDER";
@@ -320,8 +322,10 @@ export class ArenaRamReader {
       }
     }
 
-    const activeP1CharNum = hasObjs && gstate === 0x07 && p1ObjChar >= 0 && p1ObjChar <= 0x23 ? p1ObjChar : p1SelectChar;
-    const activeP2CharNum = hasObjs && gstate === 0x07 && p2ObjChar >= 0 && p2ObjChar <= 0x23 ? p2ObjChar : p2SelectChar;
+    const inFight = gstate === 0x02 && hasObjs;
+    const inMatch = (gstate === 0x02 || gstate === 0x07 || gstate === 0x08) && hasObjs;
+    const activeP1CharNum = hasObjs && inMatch && p1ObjChar >= 0 && p1ObjChar <= 0x23 ? p1ObjChar : p1SelectChar;
+    const activeP2CharNum = hasObjs && inMatch && p2ObjChar >= 0 && p2ObjChar <= 0x23 ? p2ObjChar : p2SelectChar;
     const p1FighterId = PSX_MKT_CHAR_IDS[activeP1CharNum] || null;
     const p2FighterId = PSX_MKT_CHAR_IDS[activeP2CharNum] || null;
 
@@ -332,8 +336,6 @@ export class ArenaRamReader {
     else if (!p1Human && p2Human) matchMode = "TOWER_P2_VS_CPU";
     else if (p1Human && !p2Human) matchMode = "TOWER_P1_VS_CPU";
 
-    const inFight = gstate === 0x07 && hasObjs;
-    const inMatch = (gstate === 0x07 || gstate === 0x08) && hasObjs;
     const p1Hp = Math.round((p1BarRaw / 166) * 100);
     const p2Hp = Math.round((p2BarRaw / 166) * 100);
 

@@ -550,6 +550,7 @@ export class PartnerBrain {
       getAutoJoin: () => this.autoJoinP2,
       getAutoFollow: () => this.autoFollowPick,
       getPhase: () => this.lastVision?.phase || "OUT_OF_MATCH",
+      getRamScreen: () => this.lastVision?.ramScreen || null,
       getCortexProvider: () => this.cortexProvider,
       pressStartP2: () => this.pressStartP2(),
       randomPickFighterP2: (opts) => this.randomPickFighterP2(opts),
