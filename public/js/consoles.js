@@ -275,14 +275,16 @@ export function getActiveP1Labels(presetId, customKeys = null) {
 const P2_CANDIDATE_POOL = [
   "i", "k", "j", "l",
   "u", "o", "h", "n",
-  "y", "b", "p", "period",
-  "comma", "semicolon", "quote", "leftbracket", "rightbracket", "minus", "equals", "slash",
+  "y", "b", "period", "comma",
+  "semicolon", "quote", "leftbracket", "rightbracket", "minus", "equals", "slash",
   "num7", "num8", "num9", "num0"
 ];
 
 export function allocateP2KeyMap(p1KeyMap) {
   const used = new Set(Object.values(p1KeyMap || {}));
-  used.add("m"); // Keep M hotkey free
+  used.add("m"); // Keep M (movelist) hotkey free
+  used.add("p"); // Keep P (pause) hotkey free — NEVER collide with P2 START!
+  used.add("t"); // Keep T (arena chat) hotkey free
   const free = P2_CANDIDATE_POOL.filter((k) => !used.has(k));
   const map = {};
   ACTIONS_ORDER.forEach((act, idx) => {

@@ -111,6 +111,8 @@ let p1ActiveInSession = false;
 let lastRamP1Hp = 100;
 let lastRamP2Hp = 100;
 let lastRamScreen = null;
+let lastPixVisionAt = 0;
+let lastPixVision = null;
 
 const t = () => I18N[prefs.lang] || I18N.en;
 
@@ -534,6 +536,8 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
     lastRamP1Hp = 100;
     lastRamP2Hp = 100;
     lastRamScreen = null;
+    lastPixVisionAt = 0;
+    lastPixVision = null;
 
     const romEntries = filesArr.map((f) => ({ fileName: f.name || romName, fileContent: f }));
     const romInput = romEntries.length === 1 ? romEntries[0] : romEntries;
@@ -596,10 +600,12 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
 
 function onVisionTick() {
   if (!nostalgist || isPaused) return;
-  const vPix = vision.sample();
+  const now = performance.now();
+  // v22.1 GPU-Safe Loop: read emulator WASM RAM FIRST (0 GPU cost!).
+  // When direct RAM is active (PS1 MKT), skip 20Hz WebGL readbacks completely to prevent GPU/TDR driver stress.
   const ram = ramReader.sample(nostalgist);
 
-  let v = vPix;
+  let v;
   if (ram.supported) {
     const p1DeltaHp = ram.roundReset ? 0 : ram.p1Hp - lastRamP1Hp;
     const p2DeltaHp = ram.roundReset ? 0 : ram.p2Hp - lastRamP2Hp;
@@ -607,7 +613,6 @@ function onVisionTick() {
     lastRamP2Hp = ram.p2Hp;
 
     v = {
-      ...vPix,
       inMatch: ram.inMatch,
       phase: ram.phase,
       p1Hp: ram.p1Hp,
@@ -619,6 +624,9 @@ function onVisionTick() {
       distance: ram.distance,
       p1Airborne: ram.p1Airborne,
       p2FacesLeft: ram.p2FacesLeft,
+      p1Motion: 0,
+      p2Motion: 0,
+      screenStatic: false,
       roundReset: ram.roundReset,
       roundEnded: ram.roundEnded,
       roundWinner: ram.roundWinner,
@@ -671,6 +679,18 @@ function onVisionTick() {
         });
       }
     }
+  } else {
+    // Pixel-only ROMs (Sega UMKT, Tekken, etc.): never do WebGL readback while tab is hidden,
+    // and throttle GPU readbacks to 10Hz (100ms) instead of 20Hz to keep RTX/WebGL drivers rock-solid.
+    if (document.hidden && lastPixVision) {
+      v = lastPixVision;
+    } else if (!lastPixVision || now - lastPixVisionAt >= 100) {
+      lastPixVisionAt = now;
+      lastPixVision = vision.sample();
+      v = lastPixVision;
+    } else {
+      v = { ...lastPixVision, p1DeltaHp: 0, p2DeltaHp: 0, roundReset: false, roundEnded: false, roundWinner: null };
+    }
   }
 
   hudP1Hp.style.width = `${v.p1Hp}%`;
@@ -682,8 +702,6 @@ function onVisionTick() {
   partner.tick(v, lastTelemetryPacket, activeSession);
   const telPacket = telemetry.update(v, partner, ram);
   lastTelemetryPacket = telPacket;
-
-  const now = performance.now();
   // Isolate BOTH Arcade Tower modes (P1 vs CPU AND P2 vs CPU) from PvP score & streaks!
   const cpuOpponent = Boolean(
     ram.supported && (ram.matchMode === "TOWER_P1_VS_CPU" || ram.matchMode === "TOWER_P2_VS_CPU")
@@ -761,7 +779,7 @@ function onVisionTick() {
       });
     }
 
-    const frameInterval = v.inMatch ? 2200 : 1800;
+    const frameInterval = ram.supported ? 4000 : (v.inMatch ? 2600 : 2200);
     if (prefs.streamFrames && now - lastFrameSentAt >= frameInterval) {
       lastFrameSentAt = now;
       const dataUrl = vision.captureFrameDataUrl(384);
@@ -1031,23 +1049,25 @@ function bindUiEvents() {
     ) {
       e.preventDefault();
     }
-    if (e.code === "F5") { e.preventDefault(); $("btn-save-state").click(); }
-    else if (e.code === "F8") { e.preventDefault(); $("btn-load-state").click(); }
-    else if (e.code === "Escape" && nostalgist && !launcherOverlay.classList.contains("hidden") && !romLoader.isBusy()) {
-      launcherOverlay.classList.add("hidden");
-      emuCanvas.focus();
-    } else if (e.code === "KeyM") { $("btn-movelist").click(); }
-    else if (e.code === "KeyP" && nostalgist && settingsModal.classList.contains("hidden")) {
-      e.preventDefault();
-      setPausedState(!isPaused);
-    }
-    else if (e.code === "KeyT" && settingsModal.classList.contains("hidden") && arenaChatInput) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      commentaryRail.classList.remove("hidden");
-      $("btn-feed-toggle").classList.add("active");
-      releaseAllStuckInputs();
-      arenaChatInput.focus();
+    if (e.isTrusted) {
+      if (e.code === "F5") { e.preventDefault(); $("btn-save-state").click(); }
+      else if (e.code === "F8") { e.preventDefault(); $("btn-load-state").click(); }
+      else if (e.code === "Escape" && nostalgist && !launcherOverlay.classList.contains("hidden") && !romLoader.isBusy()) {
+        launcherOverlay.classList.add("hidden");
+        emuCanvas.focus();
+      } else if (e.code === "KeyM") { $("btn-movelist").click(); }
+      else if (e.code === "KeyP" && nostalgist && settingsModal.classList.contains("hidden")) {
+        e.preventDefault();
+        setPausedState(!isPaused);
+      }
+      else if (e.code === "KeyT" && settingsModal.classList.contains("hidden") && arenaChatInput) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        commentaryRail.classList.remove("hidden");
+        $("btn-feed-toggle").classList.add("active");
+        releaseAllStuckInputs();
+        arenaChatInput.focus();
+      }
     }
   }, true);
 
