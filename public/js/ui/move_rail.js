@@ -17,6 +17,38 @@ export function createMoveRail({
 }) {
   let activeMovesSide = "p1";
 
+  const DEFAULT_SECTIONS = { specials: true, combos: true, finishers: false };
+  let sectionOpen = { ...DEFAULT_SECTIONS };
+  try {
+    const raw = localStorage.getItem("arena_move_sections_v1");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        sectionOpen = {
+          specials: parsed.specials !== false,
+          combos: parsed.combos !== false,
+          finishers: Boolean(parsed.finishers)
+        };
+      }
+    }
+  } catch {}
+
+  function saveSectionState() {
+    try {
+      localStorage.setItem("arena_move_sections_v1", JSON.stringify(sectionOpen));
+    } catch {}
+  }
+
+  const FINISHER_TAGS = {
+    fatality: { en: "FATALITY", ru: "FATALITY", cls: "tag-fatality" },
+    animality: { en: "ANIMALITY", ru: "ANIMALITY", cls: "tag-animality" },
+    friendship: { en: "FRIENDSHIP", ru: "FRIENDSHIP", cls: "tag-friendship" },
+    babality: { en: "BABALITY", ru: "BABALITY", cls: "tag-babality" },
+    stage: { en: "STAGE", ru: "STAGE", cls: "tag-stage" },
+    brutality: { en: "BRUTALITY", ru: "BRUTALITY", cls: "tag-brutality" },
+    throw: { en: "THROW", ru: "БРОСОК", cls: "tag-throw" }
+  };
+
   function updateHudFighterLabels() {
     const romName = getRomName();
     const { p1Id, p2Id } = getFighters();
@@ -113,16 +145,39 @@ export function createMoveRail({
 
     const isP1 = activeMovesSide === "p1";
     const tip = isRu ? fighter.tipRu : fighter.tipEn;
-    const renderRows = (items) =>
+    const renderRows = (items, groupId) =>
       `<div class="moves-grid">${(items || [])
-        .map(
-          (m) => `
-        <div class="move-row">
-          <span class="move-name">${isRu ? m.nameRu : m.nameEn}</span>
+        .map((m) => {
+          const tagMeta = groupId === "finishers" && m.kind ? FINISHER_TAGS[m.kind] : null;
+          const tagHtml = tagMeta
+            ? `<span class="finisher-tag ${tagMeta.cls}">${isRu ? tagMeta.ru : tagMeta.en}</span>`
+            : "";
+          return `
+        <div class="move-row${groupId === "finishers" ? " move-row-finisher" : ""}">
+          <div class="move-row-head">
+            <span class="move-name">${isRu ? m.nameRu : m.nameEn}</span>
+            ${tagHtml}
+          </div>
           <span class="move-input">${formatMoveForPlayer(m.input, labels, { isP1, gameMode })}</span>
-        </div>`
-        )
+        </div>`;
+        })
         .join("")}</div>`;
+
+    const renderGroup = (groupId, title, items) => {
+      if (!items || !items.length) return "";
+      const isOpen = sectionOpen[groupId] !== false;
+      return `
+      <section class="move-group" data-group="${groupId}">
+        <button type="button" class="move-group-toggle" data-group="${groupId}" aria-expanded="${isOpen}">
+          <span class="move-group-chevron">${isOpen ? "▾" : "▸"}</span>
+          <span class="move-group-label">${title}</span>
+          <span class="move-group-count">${items.length}</span>
+        </button>
+        <div class="move-group-body${isOpen ? "" : " collapsed"}">
+          ${renderRows(items, groupId)}
+        </div>
+      </section>`;
+    };
 
     const liveBadge = getLiveSynced()
       ? `<span class="fighter-live-pill${isP1 ? "" : " p2"}">${tr.movesLiveSync} ${isP1 ? "1P" : "2P"}</span>`
@@ -134,9 +189,9 @@ export function createMoveRail({
         ${liveBadge}
       </div>
       ${tip ? `<div class="fighter-tip">${tip}</div>` : ""}
-      ${fighter.specials?.length ? `<div class="move-group-title">${tr.specials}</div>${renderRows(fighter.specials)}` : ""}
-      ${fighter.combos?.length ? `<div class="move-group-title">${tr.combos}</div>${renderRows(fighter.combos)}` : ""}
-      ${fighter.finishers?.length ? `<div class="move-group-title">${tr.finishers}</div>${renderRows(fighter.finishers)}` : ""}
+      ${renderGroup("specials", tr.specials, fighter.specials)}
+      ${renderGroup("combos", tr.combos, fighter.combos)}
+      ${renderGroup("finishers", tr.finishers, fighter.finishers)}
     `;
   }
 
@@ -182,6 +237,22 @@ export function createMoveRail({
       const fid = e.target.value;
       if (fid) onManualFighterChange?.(activeMovesSide, fid);
       e.target.blur();
+      onFocusCanvas?.();
+    });
+    els.movelistBodyEl?.addEventListener("click", (e) => {
+      const btn = e.target.closest(".move-group-toggle");
+      if (!btn) return;
+      const group = btn.dataset.group;
+      if (!group) return;
+      sectionOpen[group] = !(sectionOpen[group] !== false);
+      saveSectionState();
+      const expanded = sectionOpen[group] !== false;
+      btn.setAttribute("aria-expanded", String(expanded));
+      const chev = btn.querySelector(".move-group-chevron");
+      if (chev) chev.textContent = expanded ? "▾" : "▸";
+      const body = btn.parentElement?.querySelector(".move-group-body");
+      if (body) body.classList.toggle("collapsed", !expanded);
+      btn.blur();
       onFocusCanvas?.();
     });
   }

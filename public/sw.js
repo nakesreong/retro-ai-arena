@@ -1,4 +1,4 @@
-const CACHE_NAME = "retro-ai-arena-v22-2";
+const CACHE_NAME = "retro-ai-arena-v23";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
@@ -21,6 +21,7 @@ const STATIC_ASSETS = [
   "/js/brain/partner_data.js",
   "/js/brain/gambit_engine.js",
   "/js/brain/combat_macros.js",
+  "/js/brain/finisher_engine.js",
   "/js/partner_brain.js",
   "/js/touchpad.js",
   "/js/ui/chat_panel.js",

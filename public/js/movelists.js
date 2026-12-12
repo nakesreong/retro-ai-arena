@@ -1,11 +1,14 @@
-// Honest Unified Fighter Move Catalog for Retro AI Arena (Sega MD & PlayStation 1)
-// Single source of truth for BOTH Player 1's dynamic Left Move Rail AND Player 2's AI repertoire.
+// Honest Unified Fighter Move Catalog for Retro AI Arena (v23 — Full Verified MK Trilogy & Tekken Catalog)
+// Single source of truth for:
+//   1) Player 1's dynamic collapsible Left Move Rail
+//   2) Player 2's honest AI special repertoire
+//   3) Player 2's Cerebellum Finishers Engine (Fatality / Animality / Friendship / Babality / Stage)
 // Factual gameplay reference — zero copyrighted media assets.
 
 // Parse standard arcade notation ("↓ → LP", "← + LP + BLK + LK", "HP, HP, ← + HK")
 // into executable multi-frame steps for Player 2's Cerebellum.
 export function parseMoveSteps(inputStr) {
-  if (!inputStr || /Air:|Hold|Tap|Close|Mid|Far|Sweep/i.test(inputStr)) return null;
+  if (!inputStr || /Air:|Hold|Tap|release|3s|Close|Mid|Far|Sweep/i.test(inputStr)) return null;
   const rawTokens = String(inputStr)
     .replace(/,/g, " ")
     .replace(/\s*\+\s*/g, "+")
@@ -37,6 +40,88 @@ export function parseMoveSteps(inputStr) {
   return steps.length > 0 ? steps : null;
 }
 
+// Parse MK Trilogy finisher notation into clean facing-aware steps.
+// Automatically buffers BLK across UP (↑) directional taps (classic tournament trick so P2 never jumps away!).
+export function parseFinisherSteps(inputStr) {
+  if (!inputStr || /Hold|Tap|Air:/i.test(inputStr)) return null;
+  const rawTokens = String(inputStr)
+    .replace(/,/g, " ")
+    .replace(/\s*\+\s*/g, "+")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const mapTok = (t) => {
+    if (t === "↓") return "DOWN";
+    if (t === "↑") return "UP";
+    if (t === "←") return "BACK";
+    if (t === "→") return "FWD";
+    if (["HP", "LP", "HK", "LK", "BLK", "RUN"].includes(t)) return t;
+    return null;
+  };
+
+  const parsed = [];
+  for (const tok of rawTokens) {
+    const parts = tok.split("+").map(mapTok).filter(Boolean);
+    if (!parts.length) return null;
+    parsed.push(parts);
+  }
+  if (!parsed.length) return null;
+
+  const isDirOnly = (parts) => parts.every((p) => ["UP", "DOWN", "FWD", "BACK"].includes(p));
+  const hasUpDir = parsed.some((p) => p.includes("UP"));
+  const usesExplicitBlk = parsed.some((p) => p.includes("BLK"));
+  const bufferBlkForUp = hasUpDir && !usesExplicitBlk;
+
+  const useBlk = parsed.map((parts) => bufferBlkForUp && isDirOnly(parts));
+
+  const steps = [];
+  for (let i = 0; i < parsed.length; i++) {
+    const parts = parsed[i];
+    const isLast = i === parsed.length - 1;
+    const prevBlk = i > 0 && useBlk[i - 1];
+    const curBlk = useBlk[i];
+    const nextBlk = i + 1 < parsed.length && useBlk[i + 1];
+
+    // Pre-hold BLK for 2 frames right before entering a BLK-buffered UP/directional block
+    if (curBlk && !prevBlk) {
+      steps.push({ hold: ["BLK"], keep: ["BLK"], ms: 36, gap: 0 });
+    }
+
+    const hold = curBlk ? ["BLK", ...parts] : parts;
+    const keepBlk = curBlk && nextBlk;
+    steps.push({
+      hold,
+      ...(keepBlk ? { keep: ["BLK"] } : {}),
+      ms: isLast ? 120 : 58,
+      ...(isLast ? {} : { gap: 38 })
+    });
+  }
+  return steps;
+}
+
+function inferFinisherMeta(m) {
+  const n = String(m.nameEn || "").toLowerCase();
+  let kind = m.kind || "fatality";
+  if (!m.kind) {
+    if (n.includes("animality")) kind = "animality";
+    else if (n.includes("friendship")) kind = "friendship";
+    else if (n.includes("babality")) kind = "babality";
+    else if (n.includes("stage")) kind = "stage";
+    else if (n.includes("brutality")) kind = "brutality";
+    else if (n.includes("throw") || n.includes("suplex") || n.includes("swing")) kind = "throw";
+  }
+  let range = m.range || "close";
+  if (!m.range) {
+    if (n.includes("far")) range = "far";
+    else if (n.includes("mid")) range = "mid";
+    else if (n.includes("sweep")) range = "sweep";
+    else if (n.includes("any") || kind === "friendship" || kind === "babality") range = "any";
+    else range = "close";
+  }
+  return { kind, range };
+}
+
 // Helper to enrich fighter moves with auto-parsed executable steps where applicable
 function defineRoster(list, gameMode) {
   return list.map((f) => ({
@@ -53,7 +138,16 @@ function defineRoster(list, gameMode) {
       key: m.key || `${f.id}_c${idx + 1}`,
       steps: m.steps || parseMoveSteps(m.input)
     })),
-    finishers: f.finishers || []
+    finishers: (f.finishers || []).map((m, idx) => {
+      const meta = inferFinisherMeta(m);
+      return {
+        ...m,
+        key: m.key || `${f.id}_f${idx + 1}`,
+        kind: meta.kind,
+        range: meta.range,
+        steps: m.steps || (gameMode === "mk" ? parseFinisherSteps(m.input) : parseMoveSteps(m.input))
+      };
+    })
   }));
 }
 
@@ -77,10 +171,12 @@ export const MK_FIGHTERS = defineRoster([
       { nameEn: "Classic 7-Hit", nameRu: "Фирменный (7 ударов)", input: "HP, LP, HP, LP, LK, LK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Fatality 1 (Close)", nameRu: "Fatality 1 (Вплотную)", input: "→ → ← ↓ HP" },
-      { nameEn: "Fatality 2 (Mid)", nameRu: "Fatality 2 (Средняя)", input: "RUN, BLK, RUN, BLK, ↓" },
-      { nameEn: "Friendship", nameRu: "Friendship", input: "RUN, LP, RUN, LK" },
-      { nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "↓ ↓ → → LK" }
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Hat Slice (Close)", nameRu: "Fatality 1 — Шляпа (Вплотную)", input: "→ → ← ↓ HP" },
+      { kind: "fatality", range: "any", nameEn: "Fatality 2 — Tornado Spin (Anywhere)", nameRu: "Fatality 2 — Вихрь (Везде)", input: "RUN, BLK, RUN, BLK, ↓" },
+      { kind: "animality", range: "close", nameEn: "Animality — Cheetah (Close)", nameRu: "Animality — Гепард (Вплотную)", input: "RUN, RUN, RUN, RUN, BLK" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Fetch", nameRu: "Friendship — Апорт", input: "RUN, LP, RUN, LK" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ → → HP" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "↓ ↓ → → LK" }
     ]
   },
   {
@@ -101,32 +197,63 @@ export const MK_FIGHTERS = defineRoster([
       { nameEn: "Kick Chain", nameRu: "Серия ногами", input: "LK, LK, LK, LK" }
     ],
     finishers: [
-      { nameEn: "Fatality 1 (Sweep)", nameRu: "Fatality 1 (Подсечка)", input: "← ← → → HK" },
-      { nameEn: "Fatality 2 (Close)", nameRu: "Fatality 2 (Вплотную)", input: "↓ ↓ ↑ RUN" },
-      { nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "→ ↓ → BLK" }
+      { kind: "fatality", range: "sweep", nameEn: "Fatality 1 — Shadow Spin (Sweep)", nameRu: "Fatality 1 — Вихрь тени (Подсечка)", input: "← ← → → HK" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Endless Slam (Close)", nameRu: "Fatality 2 — Броски (Вплотную)", input: "↓ ↓ ↑ RUN" },
+      { kind: "animality", range: "close", nameEn: "Animality — Anteater (Close)", nameRu: "Animality — Муравьед (Вплотную)", input: "← → ← → HK" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Bowling", nameRu: "Friendship — Боулинг", input: "→ → ← HP" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "→ → → LP" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "→ ↓ → BLK" }
     ]
   },
   {
     id: "sub_zero",
-    name: "Sub-Zero",
-    ru: "Саб-Зиро",
-    aliases: ["subzero", "classic sub-zero", "classic sub", "сабзиро", "саб-зиро"],
+    name: "Sub-Zero (MK3)",
+    ru: "Саб-Зиро (без маски)",
+    aliases: ["subzero", "unmasked sub-zero", "unmasked_sub_zero", "сабзиро", "саб-зиро"],
     pinned: true,
-    tipEn: "Ice Freeze (↓ → LP) stops rushdown cold; Slide catches standing foes across mid-screen!",
-    tipRu: "Заморозка (↓ → LP) останавливает прессинг, а Подкат ловит на средней дистанции!",
+    tipEn: "Ice Freeze + Ice Clone (↓ ← LP) shut down rushdown; Ice Shower traps jumpers!",
+    tipRu: "Заморозка и Ледяной клон (↓ ← LP) останавливают любой натиск!",
     specials: [
       { key: "subzero_freeze", nameEn: "Ice Freeze", nameRu: "Заморозка", input: "↓ → LP" },
-      { key: "subzero_slide", nameEn: "Ice Slide", nameRu: "Ледяной подкат", input: "← + LP + BLK + LK" },
-      { nameEn: "Ground Ice", nameRu: "Ледяной пол", input: "↓ ← LK" },
-      { nameEn: "Ice Clone", nameRu: "Ледяной клон", input: "↓ ← LP" }
+      { key: "subzero_clone", nameEn: "Ice Clone", nameRu: "Ледяной клон", input: "↓ ← LP" },
+      { key: "subzero_shower", nameEn: "Ice Shower", nameRu: "Ледяной дождь", input: "↓ → HP" },
+      { key: "subzero_slide", nameEn: "Ice Slide", nameRu: "Ледяной подкат", input: "← + LP + BLK + LK" }
     ],
     combos: [
-      { nameEn: "Classic Chain", nameRu: "Классика", input: "HP, HP, ↓ + LP, ↓ + HP" },
+      { nameEn: "Cryo 6-Hit", nameRu: "Крио-серия (6 ударов)", input: "HP, HP, LP, LK, HK, ← + HK" },
       { nameEn: "Kick Chain", nameRu: "Серия ногами", input: "HK, HK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Fatality 1 (Close)", nameRu: "Fatality 1 (Вплотную)", input: "↓ ↓ ↓ → HP" },
-      { nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "→ ↓ → → HP" }
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Overhead Snap (Close)", nameRu: "Fatality 1 — Перелом (Вплотную)", input: "BLK, BLK, RUN, BLK, RUN" },
+      { kind: "fatality", range: "sweep", nameEn: "Fatality 2 — Ice Breath (Sweep)", nameRu: "Fatality 2 — Ледяное дыхание (Подсечка)", input: "← ← ↓ ← RUN" },
+      { kind: "animality", range: "close", nameEn: "Animality — Polar Bear (Close)", nameRu: "Animality — Белый медведь (Вплотную)", input: "→ ↑ ↑" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Snowman", nameRu: "Friendship — Снеговик", input: "LK, RUN, RUN, ↑" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ ← ← HK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "← ↓ → → HK" }
+    ]
+  },
+  {
+    id: "classic_sub_zero",
+    name: "Classic Sub-Zero",
+    ru: "Классический Саб-Зиро",
+    aliases: ["sub_zero_classic", "classic sub", "классический саб-зиро", "классик саб"],
+    tipEn: "Ground Ice (↓ ← LK) slips rushing enemies; classic Slide catches standing foes!",
+    tipRu: "Ледяной пол (↓ ← LK) сбивает с ног, а Заморозка открывает классический апперкот!",
+    specials: [
+      { key: "csub_freeze", nameEn: "Ice Freeze", nameRu: "Заморозка", input: "↓ → LP" },
+      { key: "csub_ground", nameEn: "Ground Ice", nameRu: "Ледяной пол", input: "↓ ← LK" },
+      { key: "csub_slide", nameEn: "Ice Slide", nameRu: "Ледяной подкат", input: "← + LP + BLK + LK" }
+    ],
+    combos: [
+      { nameEn: "Classic 4-Hit", nameRu: "Классика (4 удара)", input: "HP, HP, ↓ + LP, ↓ + HP" },
+      { nameEn: "Kick Chain", nameRu: "Серия ногами", input: "LK, ← + HK, → + LK" }
+    ],
+    finishers: [
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Spine Rip (Close)", nameRu: "Fatality 1 — Позвоночник (Вплотную)", input: "↓ ↓ ↓ → HP" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Ice Spike (Close)", nameRu: "Fatality 2 — Ледяной шип (Вплотную)", input: "↓ → → → HP" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Jack-in-the-Box", nameRu: "Friendship — Сюрприз", input: "↓ ← ← → LK" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ ← ← HK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "→ ↓ → → HP" }
     ]
   },
   {
@@ -142,12 +269,17 @@ export const MK_FIGHTERS = defineRoster([
       { nameEn: "Air Throw", nameRu: "Воздушный бросок", input: "Air: BLK" }
     ],
     combos: [
-      { nameEn: "Core Chain", nameRu: "Базовый", input: "HP, HP, HK, ← + HK" },
+      { nameEn: "Core 4-Hit", nameRu: "Базовый (4 удара)", input: "HP, HP, HK, ← + HK" },
+      { nameEn: "Launcher Chain", nameRu: "С подбросом", input: "HP, HP, ↑ + LP" },
       { nameEn: "Kick Chain", nameRu: "Ноги", input: "HK, HK, LK, LK" }
     ],
     finishers: [
-      { nameEn: "Fatality 1 (Far)", nameRu: "Fatality 1 (Дальняя)", input: "↓ ↓ ↑ HK" },
-      { nameEn: "Fatality 2 (Close)", nameRu: "Fatality 2 (Вплотную)", input: "→ → ↓ ↑ RUN" }
+      { kind: "fatality", range: "mid", nameEn: "Fatality 1 — Toasty! (Mid)", nameRu: "Fatality 1 — Toasty! (Средняя)", input: "↓ ↓ ↑ HK" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Hell Hand (Close)", nameRu: "Fatality 2 — Рука из ада (Вплотную)", input: "→ → ↓ ↑ RUN" },
+      { kind: "animality", range: "close", nameEn: "Animality — Penguin (Close)", nameRu: "Animality — Пингвин (Вплотную)", input: "→ ↑ ↑ HK" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Skull Box", nameRu: "Friendship — Череп-сюрприз", input: "← → → ← LK" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ ← ← → HP" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "→ ↑ ↑ LP" }
     ]
   },
   {
@@ -160,14 +292,20 @@ export const MK_FIGHTERS = defineRoster([
     specials: [
       { key: "rayden_lightning", nameEn: "Lightning Bolt", nameRu: "Молния", input: "↓ → LP" },
       { key: "rayden_torpedo", nameEn: "Electric Fly (Torpedo)", nameRu: "Торпеда", input: "← ← →" },
-      { key: "rayden_teleport", nameEn: "Teleport", nameRu: "Телепорт", input: "↓ ↑" }
+      { key: "rayden_teleport", nameEn: "Teleport", nameRu: "Телепорт", input: "↓ ↑" },
+      { key: "rayden_reverse", nameEn: "Reverse Lightning", nameRu: "Обратная молния", input: "↓ ← LP" }
     ],
     combos: [
       { nameEn: "Thunder Chain", nameRu: "Громовая серия", input: "HP, HP, LP, HP" },
       { nameEn: "Kick Finisher", nameRu: "Серия ногами", input: "HK, HK, LK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Electrocution (Close)", nameRu: "Разряд (Вплотную)", input: "↓ ↑ ↑ ↑ HP" }
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Uppercut Pop (Close)", nameRu: "Fatality 1 — Разряд-апперкот (Вплотную)", input: "↓ ↑ ↑ ↑ HP" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Electrocution (Close)", nameRu: "Fatality 2 — Электрошок (Вплотную)", input: "← → → ← LP" },
+      { kind: "animality", range: "far", nameEn: "Animality — Electric Eel (Far)", nameRu: "Animality — Угорь (Дальняя)", input: "↓ → ↓ HK" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Kidd Thunder", nameRu: "Friendship — Мини-Рейден", input: "↓ ← → HK" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ ↓ ↑ HK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "↓ ↓ ↓ HP" }
     ]
   },
   {
@@ -180,15 +318,19 @@ export const MK_FIGHTERS = defineRoster([
     specials: [
       { key: "kitana_fan", nameEn: "Fan Throw", nameRu: "Бросок веера", input: "→ → HP + LP" },
       { key: "kitana_lift", nameEn: "Fan Lift", nameRu: "Подъём веером", input: "← ← ← HP" },
-      { nameEn: "Square Wave Punch", nameRu: "Удар в полёте", input: "↓ ← HP" }
+      { key: "kitana_wave", nameEn: "Square Wave Punch", nameRu: "Удар в полёте", input: "↓ ← HP" }
     ],
     combos: [
       { nameEn: "Punch Chain", nameRu: "Серия руками", input: "HP, HP, ← + LP, → + HP" },
       { nameEn: "Kick Chain", nameRu: "Серия ногами", input: "HK, HK, LK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Fatality 1 (Close)", nameRu: "Fatality 1 (Вплотную)", input: "RUN, RUN, BLK, BLK, LK" },
-      { nameEn: "Fatality 2 (Close)", nameRu: "Fatality 2 (Вплотную)", input: "← ↓ → → HK" }
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Kiss of Death (Close)", nameRu: "Fatality 1 — Поцелуй смерти (Вплотную)", input: "RUN, RUN, BLK, BLK, LK" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Fan Decap (Close)", nameRu: "Fatality 2 — Веер (Вплотную)", input: "← ↓ → → HK" },
+      { kind: "animality", range: "close", nameEn: "Animality — Killer Bunny (Close)", nameRu: "Animality — Кролик (Вплотную)", input: "↓ ↓ ↓ ↓ RUN" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Bubbles", nameRu: "Friendship — Пузыри", input: "↓ ← → → LP" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "→ → ↓ → HK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "→ ↓ ↓ LK" }
     ]
   },
   {
@@ -201,14 +343,19 @@ export const MK_FIGHTERS = defineRoster([
     specials: [
       { key: "mileena_sai", nameEn: "Sai Throw", nameRu: "Бросок саев", input: "← → HP" },
       { key: "mileena_roll", nameEn: "Rolling Thunder", nameRu: "Каток", input: "← ← ↓ HK" },
-      { nameEn: "Teleport Kick", nameRu: "Телепорт-удар", input: "→ → LK" }
+      { key: "mileena_tele", nameEn: "Teleport Kick", nameRu: "Телепорт-удар", input: "→ → LK" }
     ],
     combos: [
       { nameEn: "Frenzy Chain", nameRu: "Серия руками", input: "HP, HP, ↑ + LP, ↓ + LP" },
       { nameEn: "Kick Chain", nameRu: "Серия ногами", input: "HK, HK, ↑ + LK, ↑ + HK" }
     ],
     finishers: [
-      { nameEn: "Nail Spit (Far)", nameRu: "Гвозди (Дальняя)", input: "← ← ← → LK" }
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Man-Eater (Close)", nameRu: "Fatality 1 — Поглощение (Вплотную)", input: "↓ → ↓ → LP" },
+      { kind: "fatality", range: "far", nameEn: "Fatality 2 — Nail Spit (Far)", nameRu: "Fatality 2 — Гвозди (Дальняя)", input: "← ← ← → LK" },
+      { kind: "animality", range: "close", nameEn: "Animality — Skunk (Close)", nameRu: "Animality — Скунс (Вплотную)", input: "→ ↓ ↓ → HK" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Mirror", nameRu: "Friendship — Зеркало", input: "↓ ↓ ← → HP" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ ↓ → → HP" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "↓ ↓ ↓ LP" }
     ]
   },
   {
@@ -221,15 +368,21 @@ export const MK_FIGHTERS = defineRoster([
     specials: [
       { key: "jade_boomerang", nameEn: "Boomerang", nameRu: "Бумеранг", input: "← → LP" },
       { key: "jade_shadow_kick", nameEn: "Shadow Kick", nameRu: "Теневой удар", input: "↓ → LK" },
-      { nameEn: "Shadow Flash (No Projectiles)", nameRu: "Неуязвимость к снарядам", input: "← → HK" },
-      { nameEn: "High Boomerang", nameRu: "Верхний бумеранг", input: "← → HP" }
+      { key: "jade_flash", nameEn: "Shadow Flash (No Projectiles)", nameRu: "Неуязвимость к снарядам", input: "← → HK" },
+      { key: "jade_hi_boom", nameEn: "High Boomerang", nameRu: "Верхний бумеранг", input: "← → HP" },
+      { key: "jade_lo_boom", nameEn: "Low Boomerang", nameRu: "Нижний бумеранг", input: "← → LK" }
     ],
     combos: [
       { nameEn: "Staff Chain", nameRu: "Серия руками", input: "HP, HP, ↓ + LP, ↓ + HP" },
       { nameEn: "Kick Chain", nameRu: "Серия ногами", input: "HK, HK, LK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Staff Shake (Close)", nameRu: "Посох (Вплотную)", input: "↑ ↑ ↓ → HP" }
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Staff Shake (Close)", nameRu: "Fatality 1 — Посох-дрожь (Вплотную)", input: "↑ ↑ ↓ → HP" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Staff Impale (Close)", nameRu: "Fatality 2 — На посох (Вплотную)", input: "RUN, RUN, RUN, BLK, RUN" },
+      { kind: "animality", range: "close", nameEn: "Animality — Cat (Close)", nameRu: "Animality — Кошка (Вплотную)", input: "→ ↓ → → LK" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Pogo Stick", nameRu: "Friendship — Пого-стик", input: "← ↓ ← ← HK" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ ↓ → ↓ HK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "← → ↓ RUN" }
     ]
   },
   {
@@ -242,15 +395,20 @@ export const MK_FIGHTERS = defineRoster([
     specials: [
       { key: "sindel_scream", nameEn: "Banshee Scream", nameRu: "Крик баньши", input: "→ → → HP" },
       { key: "sindel_fireball", nameEn: "Fireball", nameRu: "Файербол", input: "→ → LP" },
-      { nameEn: "Double Fireball", nameRu: "Двойной файербол", input: "← ← → LP" },
-      { nameEn: "Levitate", nameRu: "Левитация", input: "← ← → HK" }
+      { key: "sindel_double", nameEn: "Double Fireball", nameRu: "Двойной файербол", input: "← ← → LP" },
+      { key: "sindel_levitate", nameEn: "Levitate", nameRu: "Левитация", input: "← ← → HK" }
     ],
     combos: [
       { nameEn: "Launcher Chain", nameRu: "Серия с подбросом", input: "HK, HP, HP, ↓ + HP" },
       { nameEn: "Kick Chain", nameRu: "Ноги", input: "HK, HK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Fatality 1 (Sweep)", nameRu: "Fatality 1 (Подсечка)", input: "RUN, RUN, BLK, RUN, BLK" }
+      { kind: "fatality", range: "sweep", nameEn: "Fatality 1 — Scream Skin (Sweep)", nameRu: "Fatality 1 — Крик (Подсечка)", input: "RUN, RUN, BLK, RUN, BLK" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Hair Spin (Close)", nameRu: "Fatality 2 — Вихрь волос (Вплотную)", input: "RUN, BLK, BLK, RUN + BLK" },
+      { kind: "animality", range: "any", nameEn: "Animality — Wasp (Anywhere)", nameRu: "Animality — Оса (Везде)", input: "→ → ↑ HP" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Football", nameRu: "Friendship — Футбол", input: "RUN, RUN, RUN, RUN, RUN, ↑" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "RUN, RUN, RUN, ↑" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "↓ ↓ ↓ LP" }
     ]
   },
   {
@@ -263,15 +421,20 @@ export const MK_FIGHTERS = defineRoster([
     specials: [
       { key: "sonya_rings", nameEn: "Energy Rings", nameRu: "Кольца энергии", input: "↓ → LP" },
       { key: "sonya_leggrab", nameEn: "Leg Grab", nameRu: "Захват ногами", input: "↓ + LP + BLK" },
-      { nameEn: "Square Wave Punch", nameRu: "Удар в прыжке", input: "→ ← HP" },
-      { nameEn: "Bicycle Kick", nameRu: "Велосипед вверх", input: "← ← ↓ HK" }
+      { key: "sonya_wave", nameEn: "Square Wave Punch", nameRu: "Удар в прыжке", input: "→ ← HP" },
+      { key: "sonya_bike", nameEn: "Upward Bicycle Kick", nameRu: "Велосипед вверх", input: "← ← ↓ HK" }
     ],
     combos: [
-      { nameEn: "Core 4-Hit", nameRu: "Базовая серия", input: "HK, HK, HP, HP, LP, ← + HP" },
+      { nameEn: "Core 6-Hit", nameRu: "Базовая (6 ударов)", input: "HK, HK, HP, HP, LP, ← + HP" },
       { nameEn: "Quick Kicks", nameRu: "Быстрые ноги", input: "HK, HK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Kiss of Death (Anywhere)", nameRu: "Поцелуй (Везде)", input: "← → ↓ ↓ RUN" }
+      { kind: "fatality", range: "any", nameEn: "Fatality 1 — Kiss of Death (Anywhere)", nameRu: "Fatality 1 — Поцелуй (Везде)", input: "← → ↓ ↓ RUN" },
+      { kind: "fatality", range: "far", nameEn: "Fatality 2 — Energy Bubble (Far)", nameRu: "Fatality 2 — Сфера (Дальняя)", input: "↑ ↑ ← ↓ RUN" },
+      { kind: "animality", range: "close", nameEn: "Animality — Hawk (Close)", nameRu: "Animality — Ястреб (Вплотную)", input: "← → ↓ → HP" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Flowers", nameRu: "Friendship — Цветы", input: "← → ← ↓ RUN" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ ↓ → LK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "→ → ↓ HP" }
     ]
   },
   {
@@ -285,14 +448,20 @@ export const MK_FIGHTERS = defineRoster([
       { key: "kano_knife", nameEn: "Knife Throw", nameRu: "Бросок ножа", input: "↓ ← HP" },
       { key: "kano_uppercut", nameEn: "Knife Uppercut", nameRu: "Апперкот ножом", input: "↓ → HP" },
       { key: "kano_choke", nameEn: "Chokehold", nameRu: "Удушение", input: "↓ → LP" },
-      { nameEn: "Upward Cannonball", nameRu: "Пушечный шар вверх", input: "→ ↓ → HK" }
+      { key: "kano_upball", nameEn: "Upward Cannonball", nameRu: "Пушечный шар вверх", input: "→ ↓ → HK" },
+      { nameEn: "Cannonball", nameRu: "Пушечный шар", input: "Hold LK 3s, release" }
     ],
     combos: [
       { nameEn: "Brutal Chain", nameRu: "Жёсткая серия", input: "HP, HP, ↓ + LP, ↓ + HP" },
       { nameEn: "Kick Chain", nameRu: "Ноги", input: "HK, HK, LK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Skeleton Rip (Close)", nameRu: "Скелет (Вплотную)", input: "LP, →, ↓, ↓, LP" }
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Skeleton Rip (Close)", nameRu: "Fatality 1 — Скелет (Вплотную)", input: "LP, →, ↓, ↓, LP" },
+      { kind: "fatality", range: "sweep", nameEn: "Fatality 2 — Eye Laser (Sweep)", nameRu: "Fatality 2 — Лазер (Подсечка)", input: "LP, BLK, BLK, HK" },
+      { kind: "animality", range: "close", nameEn: "Animality — Tarantula (Close)", nameRu: "Animality — Тарантул (Вплотную)", input: "HP, HP, HP, BLK" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Bubble Gum", nameRu: "Friendship — Жвачка", input: "LK, RUN, RUN, HK" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "→ → ↓ ↓ LK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "↑ ↑ ← LK" }
     ]
   },
   {
@@ -312,7 +481,12 @@ export const MK_FIGHTERS = defineRoster([
       { nameEn: "Kick Chain", nameRu: "Ноги", input: "LK, LK, HK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Scream Mask (Close)", nameRu: "Маска ужаса (Вплотную)", input: "RUN, BLK, BLK, BLK, HK" }
+      { kind: "fatality", range: "mid", nameEn: "Fatality 1 — Head Inflate (Mid)", nameRu: "Fatality 1 — Надувание (Средняя)", input: "↓ ↓ ← → BLK" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Scream Mask (Close)", nameRu: "Fatality 2 — Маска ужаса (Вплотную)", input: "RUN, BLK, BLK, BLK, HK" },
+      { kind: "animality", range: "close", nameEn: "Animality — Rhino (Close)", nameRu: "Animality — Носорог (Вплотную)", input: "HP, HP, → → HK" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Marshmallow", nameRu: "Friendship — Зефир", input: "RUN, LK, RUN, RUN, ↑" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "RUN, RUN, LK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "BLK, BLK, HK" }
     ]
   },
   {
@@ -332,7 +506,12 @@ export const MK_FIGHTERS = defineRoster([
       { nameEn: "Heavy Kicks", nameRu: "Мощные ноги", input: "HK, HK, LK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Hammer Pound (Close)", nameRu: "Забить в пол (Вплотную)", input: "→ ↓ ↓ → LP" }
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Hammer Pound (Close)", nameRu: "Fatality 1 — Забить в пол (Вплотную)", input: "→ ↓ ↓ → LP" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Skin Rip (Close)", nameRu: "Fatality 2 — Снять кожу (Вплотную)", input: "HK, ←, →, →, HK" },
+      { kind: "animality", range: "close", nameEn: "Animality — Scorpion (Close)", nameRu: "Animality — Скорпион (Вплотную)", input: "RUN, BLK, BLK, BLK, BLK" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Plate Spin", nameRu: "Friendship — Тарелки", input: "→ → ↓ → HP" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ ↓ ↓ ← HK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "↓ → ↓ → LP" }
     ]
   },
   {
@@ -346,14 +525,20 @@ export const MK_FIGHTERS = defineRoster([
       { key: "stryker_gun", nameEn: "Riot Gun", nameRu: "Пистолет", input: "← → HP" },
       { key: "stryker_grenade_hi", nameEn: "High Grenade", nameRu: "Верхняя граната", input: "↓ ← HP" },
       { key: "stryker_grenade_lo", nameEn: "Low Grenade", nameRu: "Нижняя граната", input: "↓ ← LP" },
-      { key: "stryker_trip", nameEn: "Baton Trip", nameRu: "Подножка дубинкой", input: "→ ← LP" }
+      { key: "stryker_trip", nameEn: "Baton Trip", nameRu: "Подножка дубинкой", input: "→ ← LP" },
+      { key: "stryker_toss", nameEn: "Baton Toss", nameRu: "Бросок через себя", input: "→ → HK" }
     ],
     combos: [
       { nameEn: "Riot Chain", nameRu: "Полицейская серия", input: "LK, HP, HP, LP" },
       { nameEn: "Kick Chain", nameRu: "Ноги", input: "HK, LK, ← + LP, ← + HK" }
     ],
     finishers: [
-      { nameEn: "C4 Bomb (Close)", nameRu: "Взрывчатка (Вплотную)", input: "↓ → ↓ → BLK" }
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — C4 Bomb (Close)", nameRu: "Fatality 1 — Взрывчатка (Вплотную)", input: "↓ → ↓ → BLK" },
+      { kind: "fatality", range: "far", nameEn: "Fatality 2 — Taser (Far)", nameRu: "Fatality 2 — Шокер (Дальняя)", input: "→ → → LK" },
+      { kind: "animality", range: "sweep", nameEn: "Animality — T-Rex (Sweep)", nameRu: "Animality — Тираннозавр (Подсечка)", input: "RUN, RUN, RUN, BLK" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Crossing Guard", nameRu: "Friendship — Регулировщик", input: "LP, RUN, RUN, LP" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ → → ← HP" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "→ ↑ ↑ HK" }
     ]
   },
   {
@@ -370,10 +555,16 @@ export const MK_FIGHTERS = defineRoster([
       { key: "shang_eruption", nameEn: "Volcanic Eruption", nameRu: "Извержение снизу", input: "→ ← ← LK" }
     ],
     combos: [
-      { nameEn: "Sorcerer Chain", nameRu: "Серия колдуна", input: "LK, HP, HP, LP, ← + HK" }
+      { nameEn: "Sorcerer 5-Hit", nameRu: "Серия колдуна (5 ударов)", input: "LK, HP, HP, LP, ← + HK" },
+      { nameEn: "Kick Chain", nameRu: "Ноги", input: "HK, HK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Soul Steal (Close)", nameRu: "Кража души (Вплотную)", input: "RUN, BLK, RUN, BLK" }
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Soul Steal (Close)", nameRu: "Fatality 1 — Кража души (Вплотную)", input: "RUN, BLK, RUN, BLK" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Bed of Spikes (Close)", nameRu: "Fatality 2 — Шипы (Вплотную)", input: "↓ → → ↓ LP" },
+      { kind: "animality", range: "sweep", nameEn: "Animality — Cobra (Sweep)", nameRu: "Animality — Кобра (Подсечка)", input: "RUN, RUN, RUN" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Joust Ostrich", nameRu: "Friendship — Страус", input: "LK, RUN, RUN, ↓" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "RUN, RUN, RUN, LK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "↑ ↑ ← LP" }
     ]
   },
   {
@@ -381,18 +572,26 @@ export const MK_FIGHTERS = defineRoster([
     name: "Liu Kang",
     ru: "Лю Канг",
     aliases: ["liukang", "liu", "лю канг", "лю"],
-    tipEn: "High & Low Fireballs mix up guards; Flying Kick closes distance in a blink!",
-    tipRu: "Верхний и нижний файербол + Удар в полёте (→ → HK) — классика на все времена!",
+    tipEn: "High/Low Fireballs mix up guards; Bicycle Kick (Hold LK 3s, release) melts close up!",
+    tipRu: "Файерболы + Удар дракона (→ → HK) + Велосипед (зажми LK на 3с и отпусти)!",
     specials: [
       { key: "liu_fire_hi", nameEn: "High Fireball", nameRu: "Верхний файербол", input: "→ → HP" },
       { key: "liu_fire_lo", nameEn: "Low Fireball", nameRu: "Нижний файербол", input: "→ → LP" },
-      { key: "liu_flying", nameEn: "Flying Dragon Kick", nameRu: "Удар дракона в полёте", input: "→ → HK" }
+      { key: "liu_flying", nameEn: "Flying Dragon Kick", nameRu: "Удар дракона в полёте", input: "→ → HK" },
+      { key: "liu_bicycle", nameEn: "Bicycle Kick", nameRu: "Велосипед", input: "Hold LK 3s, release" },
+      { nameEn: "Air Fireball", nameRu: "Файербол в прыжке", input: "Air: → → HP" }
     ],
     combos: [
-      { nameEn: "Dragon 7-Hit", nameRu: "Серия дракона", input: "HP, HP, BLK, LK, LK, HK, LK" }
+      { nameEn: "Dragon 7-Hit", nameRu: "Серия дракона (7 ударов)", input: "HP, HP, BLK, LK, LK, HK, LK" },
+      { nameEn: "Quick Kicks", nameRu: "Быстрые ноги", input: "LK, LK, HK, LK" }
     ],
     finishers: [
-      { nameEn: "Flame Transform (Anywhere)", nameRu: "Огонь (Везде)", input: "→ → ↓ ↓ LK" }
+      { kind: "fatality", range: "any", nameEn: "Fatality 1 — Flame Transform (Anywhere)", nameRu: "Fatality 1 — Огонь (Везде)", input: "→ → ↓ ↓ LK" },
+      { kind: "fatality", range: "any", nameEn: "Fatality 2 — Arcade Drop (Anywhere)", nameRu: "Fatality 2 — Автомат MK1 (Везде)", input: "↑ ↓ ↑ ↑ RUN + BLK" },
+      { kind: "animality", range: "sweep", nameEn: "Animality — Dragon (Sweep)", nameRu: "Animality — Дракон (Подсечка)", input: "↓ ↓ ↑" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Shadow Puppet", nameRu: "Friendship — Театр теней", input: "RUN, RUN, RUN, ↓ + RUN" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ ↓ ↓ HK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "RUN, BLK, BLK, LK" }
     ]
   },
   {
@@ -400,19 +599,26 @@ export const MK_FIGHTERS = defineRoster([
     name: "Johnny Cage",
     ru: "Джонни Кейдж",
     aliases: ["cage", "johnny", "кейдж", "джонни"],
-    tipEn: "Shadow Kick (← → LK) punishes jumps and mid-range pokes; Green Bolts control space.",
-    tipRu: "Теневой удар (← → LK) и Шпагат (← + LP + BLK) — стиль Голливуда!",
+    tipEn: "Shadow Kick (← → LK) punishes gaps; Shadow Uppercut (← ↓ ← HP) owns anti-air!",
+    tipRu: "Теневой удар (← → LK), Апперкот (← ↓ ← HP) и Шпагат (← + LP + BLK) — стиль Голливуда!",
     specials: [
       { key: "cage_shadow", nameEn: "Shadow Kick", nameRu: "Теневой удар", input: "← → LK" },
+      { key: "cage_upper", nameEn: "Shadow Uppercut", nameRu: "Теневой апперкот", input: "← ↓ ← HP" },
       { key: "cage_bolt_hi", nameEn: "High Green Bolt", nameRu: "Верхняя сфера", input: "→ ↓ ← HP" },
       { key: "cage_bolt_lo", nameEn: "Low Green Bolt", nameRu: "Нижняя сфера", input: "← ↓ → LP" },
       { key: "cage_split", nameEn: "Low Blow Split", nameRu: "Шпагат", input: "← + LP + BLK" }
     ],
     combos: [
-      { nameEn: "Hollywood Chain", nameRu: "Серия", input: "HP, HP, LP, ↓ + LP" }
+      { nameEn: "Hollywood 4-Hit", nameRu: "Серия руками", input: "HP, HP, LP, ↓ + LP" },
+      { nameEn: "Kick Chain", nameRu: "Ноги", input: "LK, LK, HK, LK, LK" }
     ],
     finishers: [
-      { nameEn: "Decap Uppercut (Close)", nameRu: "Апперкот (Вплотную)", input: "↓ ↓ → → LP" }
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Decap Uppercut (Close)", nameRu: "Fatality 1 — Апперкот (Вплотную)", input: "↓ ↓ → → LP" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Back Breaker (Close)", nameRu: "Fatality 2 — Хребет (Вплотную)", input: "↓ ↓ → → LK" },
+      { kind: "animality", range: "close", nameEn: "Animality — Kangaroo (Close)", nameRu: "Animality — Кенгуру (Вплотную)", input: "↓ → → HK" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Autograph", nameRu: "Friendship — Автограф", input: "↓ ↓ ↓ ↓ LK" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "→ ← ← HK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "↓ ← → → HK" }
     ]
   },
   {
@@ -425,13 +631,20 @@ export const MK_FIGHTERS = defineRoster([
     specials: [
       { key: "baraka_spark", nameEn: "Blade Spark", nameRu: "Искра лезвий", input: "↓ ← HP" },
       { key: "baraka_shred", nameEn: "Blade Fury", nameRu: "Мясорубка лезвий", input: "← ← ← LP" },
-      { key: "baraka_swipe", nameEn: "Blade Swipe", nameRu: "Размашистый удар", input: "← + HP" }
+      { key: "baraka_swipe", nameEn: "Blade Swipe", nameRu: "Размашистый удар", input: "← + HP" },
+      { key: "baraka_spin", nameEn: "Blade Spin", nameRu: "Вихрь лезвий", input: "→ ↓ → BLK" }
     ],
     combos: [
-      { nameEn: "Tarkatan Chain", nameRu: "Серия лезвиями", input: "HP, HP, ← + HP" }
+      { nameEn: "Tarkatan Chain", nameRu: "Серия лезвиями", input: "HP, HP, ← + HP" },
+      { nameEn: "Kick Chain", nameRu: "Ноги", input: "HK, HK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Blade Lift (Close)", nameRu: "На лезвия (Вплотную)", input: "← → ↓ → LP" }
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Blade Decap (Close)", nameRu: "Fatality 1 — Снос головы (Вплотную)", input: "← ← ← ← HP" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Blade Lift (Close)", nameRu: "Fatality 2 — На лезвия (Вплотную)", input: "← → ↓ → LP" },
+      { kind: "animality", range: "close", nameEn: "Animality — Vulture (Close)", nameRu: "Animality — Стервятник (Вплотную)", input: "HP, →, ←, ↓, →" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Gift Box", nameRu: "Friendship — Подарок", input: "↓ → → HK" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "→ → → HK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "LK, RUN, RUN, RUN, RUN" }
     ]
   },
   {
@@ -443,14 +656,22 @@ export const MK_FIGHTERS = defineRoster([
     tipRu: "Хватка (→ → LP) и Рывок-удар (→ → HK) сносят пол-полоски с грохотом!",
     specials: [
       { key: "jax_missile", nameEn: "Single Missile", nameRu: "Ракета", input: "← → HP" },
+      { key: "jax_double", nameEn: "Double Missile", nameRu: "Двойная ракета", input: "→ → ← ← HP" },
       { key: "jax_gotcha", nameEn: "Gotcha Grab", nameRu: "Хватка Джакса", input: "→ → LP" },
-      { key: "jax_dash", nameEn: "Dash Punch", nameRu: "Рывок-удар", input: "→ → HK" }
+      { key: "jax_dash", nameEn: "Dash Punch", nameRu: "Рывок-удар", input: "→ → HK" },
+      { nameEn: "Ground Pound", nameRu: "Удар по земле", input: "Hold LK 3s, release" }
     ],
     combos: [
-      { nameEn: "Heavy Chain", nameRu: "Тяжёлая серия", input: "HK, HK, ↓ + HP, HP, BLK, LP, ← + HP" }
+      { nameEn: "Heavy 7-Hit", nameRu: "Тяжёлая (7 ударов)", input: "HK, HK, ↓ + HP, HP, BLK, LP, ← + HP" },
+      { nameEn: "Quick 3-Hit", nameRu: "Быстрая тройка", input: "HP, HP, BLK, LP" }
     ],
     finishers: [
-      { nameEn: "Giant Stomp (Far)", nameRu: "Гигантский топот (Дальняя)", input: "RUN, BLK, RUN, RUN, LK" }
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Arm Slice (Close)", nameRu: "Fatality 1 — Лезвия (Вплотную)", input: "↑ ↓ → ↑ BLK" },
+      { kind: "fatality", range: "far", nameEn: "Fatality 2 — Giant Stomp (Far)", nameRu: "Fatality 2 — Гигант (Дальняя)", input: "RUN, BLK, RUN, RUN, LK" },
+      { kind: "animality", range: "close", nameEn: "Animality — Lion (Close)", nameRu: "Animality — Лев (Вплотную)", input: "LP, → → ↓ LP" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Jump Rope", nameRu: "Friendship — Скакалка", input: "LK, RUN, RUN, LK" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ ↓ ↓ LK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "↓ → ↓ LP" }
     ]
   },
   {
@@ -458,19 +679,27 @@ export const MK_FIGHTERS = defineRoster([
     name: "Reptile",
     ru: "Рептилия",
     aliases: ["рептилия"],
-    tipEn: "Slow Forceball + Dash traps opponents in a nasty juggle setup!",
+    tipEn: "Slow Forceball + Slide traps opponents in a nasty juggle setup!",
     tipRu: "Медленный шар + Подкат (← + LP + BLK + LK) загоняют врага в угол!",
     specials: [
       { key: "reptile_spit", nameEn: "Acid Spit", nameRu: "Плевок кислотой", input: "→ → HP" },
       { key: "reptile_fast", nameEn: "Fast Forceball", nameRu: "Быстрый шар", input: "→ → HP + LP" },
       { key: "reptile_slow", nameEn: "Slow Forceball", nameRu: "Медленный шар", input: "← ← HP + LP" },
-      { key: "reptile_slide", nameEn: "Slide", nameRu: "Подкат", input: "← + LP + BLK + LK" }
+      { key: "reptile_slide", nameEn: "Slide", nameRu: "Подкат", input: "← + LP + BLK + LK" },
+      { key: "reptile_elbow", nameEn: "Running Elbow", nameRu: "Рывок локтем", input: "← → LK" },
+      { key: "reptile_invis", nameEn: "Invisibility", nameRu: "Невидимость", input: "↑ ↓ HK" }
     ],
     combos: [
-      { nameEn: "Acid Chain", nameRu: "Серия руками", input: "HP, HP, ↓ + LP" }
+      { nameEn: "Acid Chain", nameRu: "Серия руками", input: "HP, HP, ↓ + LP" },
+      { nameEn: "Kick Chain", nameRu: "Ноги", input: "HK, HK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Acid Vomit (Mid)", nameRu: "Кислота (Средняя)", input: "→ → ↑ ↑ HK" }
+      { kind: "fatality", range: "mid", nameEn: "Fatality 1 — Tongue Eat (Mid)", nameRu: "Fatality 1 — Язык (Средняя)", input: "← → ↓ BLK" },
+      { kind: "fatality", range: "mid", nameEn: "Fatality 2 — Acid Vomit (Mid)", nameRu: "Fatality 2 — Кислота (Средняя)", input: "→ → ↑ ↑ HK" },
+      { kind: "animality", range: "close", nameEn: "Animality — Monkey (Close)", nameRu: "Animality — Обезьяна (Вплотную)", input: "↓ ↓ ↓ ↑ HK" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Snake Box", nameRu: "Friendship — Змейка", input: "↓ → → ← HK" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "→ → ← ↓ LK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "BLK, RUN, BLK, BLK" }
     ]
   },
   {
@@ -486,10 +715,16 @@ export const MK_FIGHTERS = defineRoster([
       { key: "ermac_teleport", nameEn: "Teleport Punch", nameRu: "Телепорт-удар", input: "↓ ← HP" }
     ],
     combos: [
-      { nameEn: "Soul Chain", nameRu: "Серия душ", input: "HP, HP, ← + LP, ↓ + ← + HK" }
+      { nameEn: "Soul Chain", nameRu: "Серия душ", input: "HP, HP, ← + LP, ↓ + ← + HK" },
+      { nameEn: "Kick Chain", nameRu: "Ноги", input: "HK, HK, LK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Tele-Slam Rip (Mid)", nameRu: "Телекинез-казнь", input: "RUN, BLK, RUN, RUN, HK" }
+      { kind: "fatality", range: "mid", nameEn: "Fatality 1 — Tele-Slam Rip (Mid)", nameRu: "Fatality 1 — Телекинез (Средняя)", input: "RUN, BLK, RUN, RUN, HK" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Uppercut Decap (Close)", nameRu: "Fatality 2 — Апперкот (Вплотную)", input: "↓ ↑ ↓ ↓ ↓ BLK" },
+      { kind: "animality", range: "close", nameEn: "Animality — Frog (Close)", nameRu: "Animality — Лягушка (Вплотную)", input: "← ← → → LK" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Magic Rabbit", nameRu: "Friendship — Фокус", input: "→ → → HP" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ ↓ ← → HP" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "RUN, RUN, RUN, RUN, LK" }
     ]
   },
   {
@@ -497,7 +732,7 @@ export const MK_FIGHTERS = defineRoster([
     name: "Rain",
     ru: "Рейн",
     aliases: ["рейн"],
-    tipEn: "Lightning (← ← HP) drops from the sky anywhere; Super Roundhouse wraps opponents around screen!",
+    tipEn: "Sky Lightning (← ← HP) strikes anywhere; Super Roundhouse kicks foes across the screen!",
     tipRu: "Молния с неба (← ← HP) достаёт где угодно, а Супер-вертушка выкидывает за край экрана!",
     specials: [
       { key: "rain_lightning", nameEn: "Sky Lightning", nameRu: "Молния с неба", input: "← ← HP" },
@@ -505,29 +740,67 @@ export const MK_FIGHTERS = defineRoster([
       { key: "rain_roundhouse", nameEn: "Super Roundhouse", nameRu: "Супер-вертушка", input: "← + HK" }
     ],
     combos: [
-      { nameEn: "Storm Chain", nameRu: "Штормовая серия", input: "HP, HP, LP, HP" }
+      { nameEn: "Storm Chain", nameRu: "Штормовая серия", input: "HP, HP, LP, HP" },
+      { nameEn: "Kick Chain", nameRu: "Ноги", input: "HK, HK, LK, HK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Upside Down (Close)", nameRu: "Апперкот-разряд", input: "→ → ↓ HP" }
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Upside Down (Close)", nameRu: "Fatality 1 — Разряд вверх (Вплотную)", input: "→ → ↓ HP" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Lightning Strike (Close)", nameRu: "Fatality 2 — Удар молнии (Вплотную)", input: "↓ ↓ ← → HK" },
+      { kind: "animality", range: "close", nameEn: "Animality — Elephant (Close)", nameRu: "Animality — Слон (Вплотную)", input: "BLK, BLK, RUN, RUN, BLK" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Purple Rain", nameRu: "Friendship — Дождь", input: "→ → → LP" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "→ ← ← HP" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "→ ↓ → LP" }
     ]
   },
   {
     id: "smoke",
-    name: "Smoke",
-    ru: "Смоук",
-    aliases: ["human smoke", "human_smoke", "cyber smoke", "cyber_smoke", "смоук"],
-    tipEn: "Spear (← ← LP) + Teleport Uppercut (→ → LK) give terrifying speed and mixups!",
+    name: "Cyber Smoke",
+    ru: "Кибер-Смоук",
+    aliases: ["cyber smoke", "cyber_smoke", "смоук", "кибер-смоук"],
+    tipEn: "Harpoon (← ← LP) + Teleport Uppercut (→ → LK) give relentless speed and pressure!",
     tipRu: "Гарпун (← ← LP) и Телепорт-апперкот (→ → LK) делают Смоука машиной прессинга!",
     specials: [
-      { key: "smoke_spear", nameEn: "Spear", nameRu: "Гарпун", input: "← ← LP" },
+      { key: "smoke_spear", nameEn: "Chest Harpoon", nameRu: "Гарпун", input: "← ← LP" },
       { key: "smoke_teleport", nameEn: "Teleport Uppercut", nameRu: "Телепорт-апперкот", input: "→ → LK" },
-      { key: "smoke_invis", nameEn: "Invisibility", nameRu: "Невидимость", input: "↑ ↑ RUN" }
+      { key: "smoke_invis", nameEn: "Invisibility", nameRu: "Невидимость", input: "↑ ↑ RUN" },
+      { nameEn: "Air Throw", nameRu: "Воздушный бросок", input: "Air: BLK" }
     ],
     combos: [
-      { nameEn: "Main Chain", nameRu: "Основная серия", input: "HP, HP, LK, HK, LP" }
+      { nameEn: "Cyborg 5-Hit", nameRu: "Серия киборга (5 ударов)", input: "HP, HP, LK, HK, LP" },
+      { nameEn: "Kick Chain", nameRu: "Ноги", input: "HK, HK, LP" }
     ],
     finishers: [
-      { nameEn: "Armageddon (Far)", nameRu: "Армагеддон", input: "↑ ↑ → ↓" }
+      { kind: "fatality", range: "far", nameEn: "Fatality 1 — Armageddon (Far)", nameRu: "Fatality 1 — Армагеддон (Дальняя)", input: "↑ ↑ → ↓" },
+      { kind: "fatality", range: "sweep", nameEn: "Fatality 2 — Bomb Eat (Sweep)", nameRu: "Fatality 2 — Бомба (Подсечка)", input: "RUN, BLK, RUN, RUN, HK" },
+      { kind: "animality", range: "far", nameEn: "Animality — Bull (Far)", nameRu: "Animality — Бык (Дальняя)", input: "↓ → → BLK" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Big Horn", nameRu: "Friendship — Клаксон", input: "RUN, RUN, RUN, HK" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ ↓ ← ← HK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "→ → ↓ LK" }
+    ]
+  },
+  {
+    id: "human_smoke",
+    name: "Human Smoke",
+    ru: "Человек-Смоук",
+    aliases: ["human smoke", "человек смоук", "хуман смоук"],
+    tipEn: "Ninja speed! Spear (← ← LP) + Teleport Punch (↓ ← HP) chain into blistering juggles.",
+    tipRu: "Скорость ниндзя: Гарпун (← ← LP) и Телепорт-удар (↓ ← HP) разрывают темп!",
+    specials: [
+      { key: "hsmoke_spear", nameEn: "Spear", nameRu: "Гарпун", input: "← ← LP" },
+      { key: "hsmoke_tele", nameEn: "Teleport Punch", nameRu: "Телепорт-удар", input: "↓ ← HP" },
+      { nameEn: "Air Throw", nameRu: "Воздушный бросок", input: "Air: BLK" }
+    ],
+    combos: [
+      { nameEn: "Ninja 4-Hit", nameRu: "Серия ниндзя", input: "HP, HP, HK, ← + HK" },
+      { nameEn: "Launcher", nameRu: "Подброс", input: "HP, HP, ↑ + LP" }
+    ],
+    finishers: [
+      { kind: "fatality", range: "sweep", nameEn: "Fatality 1 — Teleport Decap (Sweep)", nameRu: "Fatality 1 — Телепорт-казнь (Подсечка)", input: "RUN, BLK, RUN, RUN, HK" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Uppercut Launch (Close)", nameRu: "Fatality 2 — Вверх (Вплотную)", input: "→ → ← RUN" },
+      { kind: "animality", range: "mid", nameEn: "Animality — Porcupine (Mid)", nameRu: "Animality — Дикобраз (Средняя)", input: "→ → → ← HK" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — No Smoking", nameRu: "Friendship — Не курить!", input: "↓ → → → RUN" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ ← ← → HP" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "→ ↑ ↑ LP" }
     ]
   },
   {
@@ -541,13 +814,20 @@ export const MK_FIGHTERS = defineRoster([
       { key: "cyrax_net", nameEn: "Green Net", nameRu: "Зелёная сеть", input: "← ← LK" },
       { key: "cyrax_teleport", nameEn: "Teleport", nameRu: "Телепорт", input: "→ ↓ BLK" },
       { nameEn: "Close Bomb", nameRu: "Ближняя бомба", input: "Hold LK: ← ← HK" },
-      { nameEn: "Far Bomb", nameRu: "Дальняя бомба", input: "Hold LK: → → HK" }
+      { nameEn: "Far Bomb", nameRu: "Дальняя бомба", input: "Hold LK: → → HK" },
+      { nameEn: "Air Throw", nameRu: "Воздушный захват", input: "↓ → BLK, LP" }
     ],
     combos: [
-      { nameEn: "Main Chain", nameRu: "Основная серия", input: "HP, HP, HK, HP, HK, ← + HK" }
+      { nameEn: "Cyborg 6-Hit", nameRu: "Серия киборга (6 ударов)", input: "HP, HP, HK, HP, HK, ← + HK" },
+      { nameEn: "Kick Chain", nameRu: "Ноги", input: "HK, HK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Self-Destruct (Close)", nameRu: "Самоуничтожение", input: "↓ ↓ → ↑ RUN" }
+      { kind: "fatality", range: "any", nameEn: "Fatality 1 — Helicopter (Anywhere)", nameRu: "Fatality 1 — Вертолёт (Везде)", input: "↓ ↓ ↑ ↓ HP" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Self-Destruct (Close)", nameRu: "Fatality 2 — Самоподрыв (Вплотную)", input: "↓ ↓ → ↑ RUN" },
+      { kind: "animality", range: "close", nameEn: "Animality — Shark (Close)", nameRu: "Animality — Акула (Вплотную)", input: "↑ ↑ ↓ ↓" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Rave Dance", nameRu: "Friendship — Танец", input: "RUN, RUN, RUN, ↑" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "→ → ← HP" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "RUN, BLK, RUN" }
     ]
   },
   {
@@ -555,18 +835,25 @@ export const MK_FIGHTERS = defineRoster([
     name: "Sektor",
     ru: "Сектор",
     aliases: ["сектор"],
-    tipEn: "Straight Missile (→ → LP) and Teleport Uppercut (→ → LK) punish every careless jump!",
-    tipRu: "Ракета (→ → LP) и Телепорт-апперкот (→ → LK) наказывают любую ошибку!",
+    tipEn: "Straight Missile (→ → LP), Homing Missile (→ ↓ ← HP) & Teleport Uppercut own the screen!",
+    tipRu: "Ракета (→ → LP), Самонаводящаяся (→ ↓ ← HP) и Телепорт-апперкот (→ → LK)!",
     specials: [
       { key: "sektor_missile", nameEn: "Straight Missile", nameRu: "Прямая ракета", input: "→ → LP" },
-      { key: "sektor_teleport", nameEn: "Teleport Uppercut", nameRu: "Телепорт-апперкот", input: "→ → LK" },
-      { key: "sektor_homing", nameEn: "Homing Missile", nameRu: "Самонаводящаяся ракета", input: "↓ ← HP" }
+      { key: "sektor_homing", nameEn: "Homing Missile", nameRu: "Самонаводящаяся ракета", input: "→ ↓ ← HP" },
+      { key: "sektor_double", nameEn: "Double Missile", nameRu: "Двойная ракета", input: "→ → ← LP" },
+      { key: "sektor_teleport", nameEn: "Teleport Uppercut", nameRu: "Телепорт-апперкот", input: "→ → LK" }
     ],
     combos: [
-      { nameEn: "Cyborg Chain", nameRu: "Серия киборга", input: "HP, HP, HK, HK, ← + HK" }
+      { nameEn: "Cyborg 5-Hit", nameRu: "Серия киборга (5 ударов)", input: "HP, HP, HK, HK, ← + HK" },
+      { nameEn: "Quick Punch", nameRu: "Руки", input: "HP, HP, ↓ + LP" }
     ],
     finishers: [
-      { nameEn: "Compactor (Sweep)", nameRu: "Пресс (Подсечка)", input: "LP, RUN, RUN, BLK" }
+      { kind: "fatality", range: "sweep", nameEn: "Fatality 1 — Compactor (Sweep)", nameRu: "Fatality 1 — Пресс (Подсечка)", input: "LP, RUN, RUN, BLK" },
+      { kind: "fatality", range: "far", nameEn: "Fatality 2 — Flamethrower (Far)", nameRu: "Fatality 2 — Огнемёт (Дальняя)", input: "→ → → ← BLK" },
+      { kind: "animality", range: "close", nameEn: "Animality — Bat (Close)", nameRu: "Animality — Летучая мышь (Вплотную)", input: "→ → ↓ ↑" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Bell Ringer", nameRu: "Friendship — Силомер", input: "RUN, RUN, RUN, RUN, ↓" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "← ↓ ↓ ↓ HK" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "RUN, RUN, RUN, ↓" }
     ]
   },
   {
@@ -583,23 +870,68 @@ export const MK_FIGHTERS = defineRoster([
       { key: "nightwolf_reflect", nameEn: "Reflector", nameRu: "Отражение снарядов", input: "← ← ← HK" }
     ],
     combos: [
-      { nameEn: "Spirit Chain", nameRu: "Серия", input: "LK, HP, HP, LP, HK" }
+      { nameEn: "Spirit 5-Hit", nameRu: "Серия духов (5 ударов)", input: "LK, HP, HP, LP, HK" },
+      { nameEn: "Kick Chain", nameRu: "Ноги", input: "HK, HK, ← + HK" }
     ],
     finishers: [
-      { nameEn: "Spirit Beam (Close)", nameRu: "Луч света (Вплотную)", input: "↑ ↑ ← → BLK" }
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Spirit Beam (Close)", nameRu: "Fatality 1 — Луч света (Вплотную)", input: "↑ ↑ ← → BLK" },
+      { kind: "fatality", range: "mid", nameEn: "Fatality 2 — Lightning Axe (Mid)", nameRu: "Fatality 2 — Молния в топор (Средняя)", input: "← ← ↓ HP" },
+      { kind: "animality", range: "close", nameEn: "Animality — Wolf (Close)", nameRu: "Animality — Волк (Вплотную)", input: "→ → ↓ ↓" },
+      { kind: "friendship", range: "any", nameEn: "Friendship — Rayden Cosplay", nameRu: "Friendship — Косплей Рейдена", input: "RUN, RUN, RUN, ↓" },
+      { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "→ ← → ← LP" },
+      { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "RUN, RUN, BLK" }
     ]
+  },
+  {
+    id: "motaro",
+    name: "Motaro",
+    ru: "Мотаро",
+    aliases: ["мотаро"],
+    tipEn: "Centaur boss! Reflects projectiles automatically; Teleport (↓ ↑) + Tail Fireball dominate!",
+    tipRu: "Босс-кентавр! Сам отражает снаряды, а Телепорт (↓ ↑) и Огненный шар ломают оборону!",
+    specials: [
+      { key: "motaro_fire", nameEn: "Tail Fireball", nameRu: "Огненный шар хвостом", input: "→ ↓ ← HP" },
+      { key: "motaro_tele", nameEn: "Teleport", nameRu: "Телепорт", input: "↓ ↑" },
+      { key: "motaro_grab", nameEn: "Grab & Smack", nameRu: "Захват и удар", input: "→ → LP" }
+    ],
+    combos: [
+      { nameEn: "Centaur Sweep", nameRu: "Удар копытом", input: "← + LK" },
+      { nameEn: "Boss Smash", nameRu: "Серия босса", input: "HP, HP, ← + HK" }
+    ],
+    finishers: [
+      { kind: "fatality", range: "close", nameEn: "Fatality — Head Rip (Close)", nameRu: "Fatality — Отрыв головы (Вплотную)", input: "→ → → HK" }
+    ]
+  },
+  {
+    id: "goro",
+    name: "Goro",
+    ru: "Горо",
+    aliases: ["горо"],
+    tipEn: "Original 4-armed Shokan champion! Huge reach, Fireball, and Spinning Fists!",
+    tipRu: "Четырёхрукий чемпион Шокан — Огненный шар, Вихрь кулаков и Прыжок сверху!",
+    specials: [
+      { key: "goro_fire", nameEn: "Green Fireball", nameRu: "Зелёный шар", input: "← ← ← LP" },
+      { key: "goro_spin", nameEn: "Spinning Fists", nameRu: "Вихрь кулаков", input: "← ← → HK" },
+      { key: "goro_lunge", nameEn: "Chest Lunge", nameRu: "Таран грудью", input: "→ → HK" },
+      { key: "goro_stomp", nameEn: "Teleport Stomp", nameRu: "Прыжок сверху", input: "↓ ↑" }
+    ],
+    combos: [
+      { nameEn: "Shokan Smash", nameRu: "Удар Шокана", input: "HP, HP, ← + HK" }
+    ],
+    finishers: []
   },
   {
     id: "kintaro",
     name: "Kintaro",
     ru: "Кинтаро",
-    aliases: ["goro", "горо", "кинтаро"],
-    tipEn: "Boss power! Fireball + Teleport Stomp (↓ ↑) hit for massive chunk damage.",
-    tipRu: "Босс-сила! Огненный шар и Прыжок сверху (↓ ↑) сносят огромные куски ХП!",
+    aliases: ["кинтаро"],
+    tipEn: "Four-armed tiger boss! Fireball + Teleport Stomp (↓ ↑) hit for massive chunk damage.",
+    tipRu: "Четырёхрукий тигр-босс! Огненный шар и Прыжок сверху (↓ ↑) сносят огромные куски ХП!",
     specials: [
       { key: "kintaro_fire", nameEn: "Fireball", nameRu: "Огненный шар", input: "← ← → HP" },
       { key: "kintaro_stomp", nameEn: "Teleport Stomp", nameRu: "Прыжок сверху", input: "↓ ↑" },
-      { key: "kintaro_grab", nameEn: "Four-Arm Slam", nameRu: "Бросок четырьмя руками", input: "→ → HP" }
+      { key: "kintaro_grab", nameEn: "Four-Arm Slam", nameRu: "Бросок четырьмя руками", input: "→ → HP" },
+      { key: "kintaro_roar", nameEn: "Tiger Roar", nameRu: "Рык тигра", input: "↓ ↓ LK" }
     ],
     combos: [
       { nameEn: "Boss Smash", nameRu: "Удар босса", input: "HP, HP, ← + HK" }
@@ -610,17 +942,38 @@ export const MK_FIGHTERS = defineRoster([
     id: "shao_kahn",
     name: "Shao Kahn",
     ru: "Шао Кан",
-    aliases: ["kahn", "motaro", "шао кан", "мотаро"],
+    aliases: ["kahn", "шао кан"],
     tipEn: "Shoulder Charge (→ → LP) and Wrath Hammer (← → HP) turn the whole stage into a hazard!",
     tipRu: "Таран плечом (→ → LP) и Молот гнева (← → HP) — классика императора!",
     specials: [
-      { key: "kahn_shoulder", nameEn: "Shoulder Charge", nameRu: "Таран плечом", input: "→ → LP" },
       { key: "kahn_hammer", nameEn: "Wrath Hammer", nameRu: "Молот гнева", input: "← → HP" },
+      { key: "kahn_shoulder", nameEn: "Shoulder Charge", nameRu: "Таран плечом", input: "→ → LP" },
+      { key: "kahn_up_shoulder", nameEn: "Upward Shoulder", nameRu: "Таран вверх", input: "↓ → LP" },
       { key: "kahn_star", nameEn: "Light Spear", nameRu: "Копьё света", input: "← ← → LP" },
       { key: "kahn_taunt", nameEn: "Laugh / Taunt", nameRu: "Насмешка", input: "↓ ↓ LK" }
     ],
     combos: [
       { nameEn: "Emperor Crush", nameRu: "Серия императора", input: "HP, HP, ← + HK" }
+    ],
+    finishers: [
+      { kind: "fatality", range: "close", nameEn: "Fatality — Hammer Smash (Close)", nameRu: "Fatality — Молот (Вплотную)", input: "→ → ← HP" }
+    ]
+  },
+  {
+    id: "chameleon",
+    name: "Chameleon",
+    ru: "Хамелеон",
+    aliases: ["хамелеон"],
+    tipEn: "Cycles live between all 7 male ninjas (Scorpion, Sub-Zero, Reptile, Ermac, Rain, Noob, Smoke)!",
+    tipRu: "Меняет стиль всех 7 ниндзя прямо по ходу боя — следи за цветом костюма!",
+    specials: [
+      { key: "cham_spear", nameEn: "Spear (Scorpion/Smoke)", nameRu: "Гарпун (Скорпион/Смоук)", input: "← ← LP" },
+      { key: "cham_freeze", nameEn: "Freeze / Cloud (Sub/Noob)", nameRu: "Заморозка / Облако", input: "↓ → LP" },
+      { key: "cham_slam", nameEn: "Tele-Slam (Ermac)", nameRu: "Телекинез (Ермак)", input: "↓ ← HK" },
+      { key: "cham_lightning", nameEn: "Sky Lightning (Rain)", nameRu: "Молния (Рейн)", input: "← ← HP" }
+    ],
+    combos: [
+      { nameEn: "Ninja Chain", nameRu: "Серия ниндзя", input: "HP, HP, HK, ← + HK" }
     ],
     finishers: []
   }
@@ -649,7 +1002,7 @@ export const TEKKEN_FIGHTERS = defineRoster([
       { nameEn: "Double Kick", nameRu: "Двойная нога", input: "HK, HK" }
     ],
     finishers: [
-      { nameEn: "Throw (Close)", nameRu: "Бросок (Вплотную)", input: "HP + LK" }
+      { kind: "throw", range: "close", nameEn: "Throw (Close)", nameRu: "Бросок (Вплотную)", input: "HP + LK" }
     ]
   },
   {
@@ -671,7 +1024,7 @@ export const TEKKEN_FIGHTERS = defineRoster([
       { nameEn: "Rodeo Spin", nameRu: "Вертушка", input: "HK, LK, HK" }
     ],
     finishers: [
-      { nameEn: "Capoeira Throw", nameRu: "Бросок", input: "HP + LK" }
+      { kind: "throw", range: "close", nameEn: "Capoeira Throw", nameRu: "Бросок", input: "HP + LK" }
     ]
   },
   {
@@ -692,7 +1045,7 @@ export const TEKKEN_FIGHTERS = defineRoster([
       { nameEn: "Right Kick Chain", nameRu: "Правая нога", input: "HK, HK, HK" }
     ],
     finishers: [
-      { nameEn: "Throw", nameRu: "Бросок", input: "LP + HK" }
+      { kind: "throw", range: "close", nameEn: "Throw", nameRu: "Бросок", input: "LP + HK" }
     ]
   },
   {
@@ -712,7 +1065,7 @@ export const TEKKEN_FIGHTERS = defineRoster([
       { nameEn: "High-Low Mix", nameRu: "Верх-низ", input: "HP, LP, HK" }
     ],
     finishers: [
-      { nameEn: "Throw", nameRu: "Бросок", input: "HP + LK" }
+      { kind: "throw", range: "close", nameEn: "Throw", nameRu: "Бросок", input: "HP + LK" }
     ]
   },
   {
@@ -732,7 +1085,7 @@ export const TEKKEN_FIGHTERS = defineRoster([
       { nameEn: "Hammer Rush", nameRu: "Молот", input: "→ → LP, HP" }
     ],
     finishers: [
-      { nameEn: "Shoulder Throw", nameRu: "Бросок через плечо", input: "HP + LK" }
+      { kind: "throw", range: "close", nameEn: "Shoulder Throw", nameRu: "Бросок через плечо", input: "HP + LK" }
     ]
   },
   {
@@ -752,7 +1105,7 @@ export const TEKKEN_FIGHTERS = defineRoster([
       { nameEn: "Dragon Chain", nameRu: "Серия дракона", input: "HP, LP, LK" }
     ],
     finishers: [
-      { nameEn: "Throw", nameRu: "Бросок", input: "HP + LK" }
+      { kind: "throw", range: "close", nameEn: "Throw", nameRu: "Бросок", input: "HP + LK" }
     ]
   },
   {
@@ -771,8 +1124,8 @@ export const TEKKEN_FIGHTERS = defineRoster([
       { nameEn: "Heavy Brawl", nameRu: "Серия ударов", input: "HP, LP, HP" }
     ],
     finishers: [
-      { nameEn: "Suplex Throw", nameRu: "Суплекс", input: "HP + LK" },
-      { nameEn: "Giant Swing", nameRu: "Раскрутка", input: "LP + HK" }
+      { kind: "throw", range: "close", nameEn: "Suplex Throw", nameRu: "Суплекс", input: "HP + LK" },
+      { kind: "throw", range: "close", nameEn: "Giant Swing", nameRu: "Раскрутка", input: "LP + HK" }
     ]
   },
   {
@@ -791,7 +1144,7 @@ export const TEKKEN_FIGHTERS = defineRoster([
       { nameEn: "Samurai Chain", nameRu: "Серия самурая", input: "HK, HK, HK" }
     ],
     finishers: [
-      { nameEn: "Throw", nameRu: "Бросок", input: "HP + LK" }
+      { kind: "throw", range: "close", nameEn: "Throw", nameRu: "Бросок", input: "HP + LK" }
     ]
   },
   {
@@ -810,7 +1163,7 @@ export const TEKKEN_FIGHTERS = defineRoster([
       { nameEn: "Quick Palms", nameRu: "Быстрые ладони", input: "HP, LP, HP" }
     ],
     finishers: [
-      { nameEn: "Throw", nameRu: "Бросок", input: "HP + LK" }
+      { kind: "throw", range: "close", nameEn: "Throw", nameRu: "Бросок", input: "HP + LK" }
     ]
   },
   {
@@ -829,7 +1182,7 @@ export const TEKKEN_FIGHTERS = defineRoster([
       { nameEn: "Flash Punch", nameRu: "Тройка Мисима", input: "HP, HP, LP" }
     ],
     finishers: [
-      { nameEn: "Headbutt Throw", nameRu: "Бросок", input: "HP + LK" }
+      { kind: "throw", range: "close", nameEn: "Headbutt Throw", nameRu: "Бросок", input: "HP + LK" }
     ]
   }
 ], "tekken");
@@ -853,7 +1206,6 @@ export function findFighterByQuery(query, romName = "") {
   const secondary = primary === TEKKEN_FIGHTERS ? MK_FIGHTERS : TEKKEN_FIGHTERS;
 
   const search = (list) => {
-    // 1. Exact id / name / ru / alias match
     for (const f of list) {
       if (
         f.id === q ||
@@ -864,7 +1216,6 @@ export function findFighterByQuery(query, romName = "") {
         return f;
       }
     }
-    // 2. Partial substring match
     for (const f of list) {
       if (
         f.id.includes(q) ||
@@ -888,12 +1239,14 @@ export function findMoveByIdOrKey(moveKey, fighterId = null, romName = "") {
   if (fighterId) {
     const f = findFighterByQuery(fighterId, romName);
     if (f) {
-      const m = [...f.specials, ...f.combos].find((x) => x.key === q || x.nameEn.toLowerCase() === q);
+      const m = [...f.specials, ...f.combos, ...f.finishers].find(
+        (x) => x.key === q || x.nameEn.toLowerCase() === q
+      );
       if (m) return { fighter: f, move: m };
     }
   }
   for (const f of pools) {
-    const m = [...f.specials, ...f.combos].find((x) => x.key === q);
+    const m = [...f.specials, ...f.combos, ...f.finishers].find((x) => x.key === q);
     if (m) return { fighter: f, move: m };
   }
   return null;
@@ -921,7 +1274,6 @@ export function formatMoveForPlayer(inputStr, p1Labels, { isP1 = true, gameMode 
       .replace(/\bHK\b/g, "○(4)");
   }
 
-  // Translate BOTH directions (so WASD never clashes visually with Arrow strike keys!) AND attack buttons
   const dirMap = {
     "↑": p1Labels.UP || "W",
     "↓": p1Labels.DOWN || "S",

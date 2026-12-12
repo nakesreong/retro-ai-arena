@@ -3,7 +3,7 @@ name: retro_ai_arena_partner
 description: Play classic Sega Mega Drive & PlayStation 1 fighting games live on Player 2 against your human coding partner via Retro AI Arena's localhost bridge, with Corpus Callosum dual-brain memory, direct WASM RAM telemetry, and cross-session RIVALRY_MEMORY.md persistence.
 ---
 
-# Retro AI Arena — Live AI Partner Skill (v22)
+# Retro AI Arena — Live AI Partner Skill (v23)
 
 Use this skill whenever your user wants to take a break and spar with you in a classic 16-bit or 32-bit fighting game (**Mortal Kombat Trilogy**, **UMKT**, **Tekken**, etc.) running locally at `http://localhost:8765`.
 
@@ -11,9 +11,9 @@ Use this skill whenever your user wants to take a break and spar with you in a c
 
 Retro AI Arena splits real-time fighting cleanly across three parallel loops linked by a shared working-memory bus (`server/event_bus.js`) so both contours act as **one unified mind**:
 
-- **Tier 0 — Browser Cerebellum (`partner_brain.js` + `brain/*` + `menu_copilot.js`, ~50ms, 0 tokens):** Executes frame-accurate 6-button inputs, guards, combos, and honest character specials on Player 2 with humane reaction latency. Freezes cleanly during in-game pauses (`vision.screenStatic`) AND suspends completely during Arcade Tower `TOWER_P1_VS_CPU` matches (`p2Human === false`).
+- **Tier 0 — Browser Cerebellum (`partner_brain.js` + `brain/*` + `menu_copilot.js`, ~50ms, 0 tokens):** Executes frame-accurate 6-button inputs, guards, combos, honest character specials, and **live Fatalities / Friendships / Babalities / Animalities / Stage Fatalities** (`brain/finisher_engine.js`) on Player 2 with humane reaction latency. Runs in **Zero-GPU-Readback** mode on PS1 MK Trilogy, freezes cleanly during in-game pauses (`vision.screenStatic`), and suspends completely during Arcade Tower `TOWER_P1_VS_CPU` matches (`p2Human === false`).
 - **Tier 1 — Fast Sensory & Real-Time Pilot (Lightweight subagent, e.g. Flash — ZERO screenshots):**
-  - Long-polls `GET /api/events/wait?since=<seq>&timeout=20&role=fast&compact=1&knownStateVer=<ver>&types=p1_special,big_swing,gambit_resolved,show_move_done,player_chat,screen_changed`.
+  - Long-polls `GET /api/events/wait?since=<seq>&timeout=20&role=fast&compact=1&knownStateVer=<ver>&types=p1_special,big_swing,gambit_resolved,show_move_done,p2_finisher_attempt,player_chat,screen_changed`.
   - **Strict Voice Scope:** Fast Pilot delivers short in-round spark (1 punchy sentence on verified specials/big swings), `<2s` answers to quick combat pings (`POST /api/chat/triage` `action: "handled"`), and real-time gamepad clicks (`p2_start`, `hold_still`, `pause`). If a `player_chat` event already has `autoRoutedToPrefrontal: true`, the server ALREADY woke Prefrontal in `0ms` — do NOT double-escalate or answer over Prefrontal! It **NEVER** summarizes `round_end` / `match_exited`, **NEVER** dumps long lore, and **NEVER** announces a fighter before RAM confirms `VS_SCREEN` / `ROUND_INTRO`.
 - **Tier 2 — Parallel Prefrontal Cortex (Full reasoning model — 10–20s rolling context + between matches):**
   - Long-polls `GET /api/events/wait?since=<seq>&timeout=25&role=agent&knownStateVer=<ver>&types=rom_loaded,p1_fighter_locked,round_end,match_exited,callout,escalate_chat,consolidation_ready`.
@@ -57,6 +57,9 @@ Every response from `GET /api/events/wait` includes `serverNowIso`, `stateVersio
 - **RAM-Guided Exact Fighter Pick (PS1 MKT — zero screenshots, 0.8s closed-loop BFS!):**
   - `{"type":"pick_fighter","validOnlyInPhase":"OUT_OF_MATCH","fighter":"kung_lao"}`
   - Works with all 32 PS1 MKT slots (`kung_lao`, `scorpion`, `sub_zero`, `classic_sub_zero`, `human_smoke`, `rain`, `baraka`, `shang_tsung`, `shao_kahn`, `goro`, etc.) and confirms exact RAM `p2CharRaw` before pressing LP!
+- **Pro Cerebellum Finishers (`finisher`):**
+  - Cerebellum automatically attempts a fighter-specific Fatality / Friendship / Babality / Stage Fatality on ~62% of match-clinching `FINISH HIM` windows (skipped in `mentor` mode) using live RAM `dx` spacing + `BLK`-buffered `↑` taps, emitting `p2_finisher_attempt`.
+  - Prefrontal can explicitly trigger or queue one: `{"type":"finisher","kind":"fatality"|"friendship"|"babality"|"animality"|"stage"|"auto","say":"Watch this!"}`.
 - **Remote Pause / Resume (`pause`) & Manual Steps / Hold Still / Gambits / Teach Move / Swap ROM:**
   - `{"type":"pause","paused":true}` (`paused: false` to resume, `"toggle"` to toggle; keyboard hotkey: `P`)
   - `{"type":"set_fighters","p1":"sub_zero","p2":"scorpion"}`

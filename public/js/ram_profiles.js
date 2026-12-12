@@ -23,8 +23,8 @@ export const PSX_MKT_CHAR_IDS = {
   0x12: "scorpion",
   0x13: "reptile",
   0x14: "ermac",
-  0x15: "sub_zero",     // Classic Sub-Zero
-  0x16: "smoke",        // Human Smoke
+  0x15: "classic_sub_zero",
+  0x16: "human_smoke",
   0x17: "noob_saibot",
   0x18: "motaro",
   0x19: "shao_kahn",
@@ -64,8 +64,8 @@ export const MD_UMKT_CHAR_IDS = {
   0x12: "scorpion",
   0x13: "reptile",
   0x14: "ermac",
-  0x15: "sub_zero",     // Classic Sub-Zero
-  0x16: "smoke",        // Human Smoke
+  0x15: "classic_sub_zero",
+  0x16: "human_smoke",
   0x17: "noob_saibot",
   0x18: "rain",
   0x19: "chameleon",

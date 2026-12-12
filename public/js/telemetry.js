@@ -51,9 +51,11 @@ export class CombatTelemetry {
     if (!f || !Array.isArray(f.specials)) return;
 
     for (const sp of f.specials) {
-      const holdMatch = String(sp.input || "").match(/Hold\s+(HP|LP|HK|LK|BLK|RUN)\s*:/i);
+      const rawIn = String(sp.input || "");
+      if (/^Air:|release|3s|сек/i.test(rawIn)) continue;
+      const holdMatch = rawIn.match(/Hold\s+(HP|LP|HK|LK|BLK|RUN)\s*:/i);
       const holdRequired = holdMatch ? holdMatch[1].toUpperCase() : null;
-      const bodyStr = holdMatch ? String(sp.input).slice(holdMatch[0].length) : sp.input;
+      const bodyStr = holdMatch ? rawIn.slice(holdMatch[0].length) : rawIn;
       const tokens = parseMoveNotationTokens(bodyStr);
       if (tokens.length >= 2) {
         this.compiledSpecials.push({

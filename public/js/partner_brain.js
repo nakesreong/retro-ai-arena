@@ -24,6 +24,7 @@ import {
 } from "./brain/partner_data.js";
 import { GambitEngine } from "./brain/gambit_engine.js";
 import { buildMacroSteps } from "./brain/combat_macros.js";
+import { FinisherEngine, pickFinisherForFighter } from "./brain/finisher_engine.js";
 
 export { TACTIC_LABELS, MOOD_LABELS, GAMBIT_CATALOG, SPECIAL_MOVES, formatMoveInputForP1 };
 
@@ -111,6 +112,13 @@ export class PartnerBrain {
       onPushEvent: (ev) => this._pushEvent(ev),
       getReflexTuning: () => this.reflexTuning,
       getLastVision: () => this.lastVision
+    });
+
+    this.finisherEngine = new FinisherEngine({
+      getRamSnapshot: () => this.getRamSnapshot?.() || null,
+      runSequence: (steps) => this.runSequence(steps),
+      onArenaEvent: (type, payload) => this.onArenaEvent?.(type, payload),
+      onPushEvent: (ev) => this._pushEvent(ev)
     });
 
     this.cortexProvider = "agent";
@@ -253,6 +261,7 @@ export class PartnerBrain {
     this.romName = romName || "";
     this.menuCopilot.onRomLoaded();
     this.gambitEngine.clear();
+    this.finisherEngine.resetAll();
     this.p1WinStreak = 0;
     this.p2WinStreak = 0;
     this.p1ActiveInSession = false;
@@ -351,9 +360,12 @@ export class PartnerBrain {
       for (const step of steps) {
         if (token !== this.macroToken) return;
         const hold = step.hold || [];
+        const keepSet = new Set(step.keep || []);
         for (const a of hold) this._press(a);
         const ok = await this._wait(step.ms || 70, token);
-        for (const a of hold) this._release(a);
+        for (const a of hold) {
+          if (!keepSet.has(a)) this._release(a);
+        }
         if (!ok) return;
         if (step.gap) {
           const ok2 = await this._wait(step.gap, token);
@@ -361,7 +373,11 @@ export class PartnerBrain {
         }
       }
     } finally {
-      if (token === this.macroToken) this.macroBusy = false;
+      if (token === this.macroToken) {
+        for (const rp of Array.from(this.heldP2)) this.onReleaseP2(rp);
+        this.heldP2.clear();
+        this.macroBusy = false;
+      }
     }
   }
 
@@ -516,6 +532,7 @@ export class PartnerBrain {
       if (this.wasInMatch && vision.phase === "OUT_OF_MATCH") {
         this.wasInMatch = false;
         this.gambitEngine.clear();
+        this.finisherEngine.resetMatch();
         this.releaseAll();
         this.menuCopilot.onMatchExited();
       }
@@ -543,6 +560,7 @@ export class PartnerBrain {
 
     if (!this.wasInMatch || vision.roundReset) {
       this.wasInMatch = true;
+      this.finisherEngine.resetMatch();
       this.recentJumps = 0;
       this.consecutiveHitsTaken = 0;
       this.consecutiveHitsLanded = 0;
@@ -575,7 +593,19 @@ export class PartnerBrain {
       this._runCortex(vision);
     }
 
-    if (!this.enabled || this.macroBusy || now < this.nextThinkAt) return;
+    if (!this.enabled || this.macroBusy) return;
+    if (vision.p1Hp <= 0 || vision.p2Hp <= 0) {
+      if (vision.p1Hp === 0 && vision.p2Hp > 0 && !this.finisherEngine.inFlight) {
+        this.finisherEngine.maybeAttemptOnFinishHim(vision, {
+          fighterId: this.p2FighterId || this.p2Fighter,
+          romName: this.romName,
+          flowMode: this.flowMode,
+          enabled: this.enabled
+        });
+      }
+      return;
+    }
+    if (now < this.nextThinkAt) return;
     if (now < this.teachingPauseUntil) return;
     if (now < this.holdStillUntil) {
       if (this.holdStillGuard) this._press("BLK");
@@ -585,7 +615,6 @@ export class PartnerBrain {
       this.holdStillGuard = false;
       this._release("BLK");
     }
-    if (vision.p1Hp <= 0 || vision.p2Hp <= 0) return;
 
     const baseProf = DIFFICULTY_PROFILES[this.difficulty] || DIFFICULTY_PROFILES.kitten;
     let prof = baseProf;
@@ -948,6 +977,23 @@ export class PartnerBrain {
           });
         }
         break;
+      case "finisher": {
+        const kind = cmd.kind || "auto";
+        if (cmd.say) this._say(String(cmd.say), true);
+        if (this.lastVision && this.finisherEngine.isFinishWindowActive(this.lastVision)) {
+          const fighterObj = findFighterByQuery(this.p2FighterId || this.p2Fighter, this.romName);
+          const fin = pickFinisherForFighter(fighterObj, kind, {
+            allowAnimality: kind === "animality" || (this.lastVision.p1Wins || 0) >= 1
+          });
+          if (fin) {
+            this.finisherEngine.attemptedForMatch = true;
+            await this.finisherEngine.executeFinisher(fin, fighterObj, this.lastVision);
+            break;
+          }
+        }
+        this.finisherEngine.queueFinisher(kind);
+        break;
+      }
     }
   }
 }

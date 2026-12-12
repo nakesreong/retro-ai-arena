@@ -52,7 +52,7 @@ export const I18N = {
     movesWaitingP2: "Waiting for AI partner to lock a fighter (or pick any from the list above).",
     specials: "Special Moves",
     combos: "Combos",
-    finishers: "Finishers",
+    finishers: "Finishers (Fatality / Animality / Friendship)",
     settingsTitle: "⚙️ Arena & AI Partner Settings",
     lblPlayerName: "Player 1 Name",
     lblPartnerName: "AI Partner Name",
@@ -156,7 +156,7 @@ export const I18N = {
     movesWaitingP2: "Жду выбора бойца партнёра (или выбери любого из списка выше, чтобы подсмотреть его приёмы).",
     specials: "Спецприёмы",
     combos: "Комбо",
-    finishers: "Добивания (Fatality / Friendship)",
+    finishers: "Добивания (Fatality / Animality / Friendship)",
     settingsTitle: "⚙️ Настройки Арены и ИИ-партнёра",
     lblPlayerName: "Имя Игрока 1",
     lblPartnerName: "Имя ИИ-партнёра (2P)",
@@ -212,8 +212,9 @@ export const I18N = {
 };
 
 export function detectDefaultLang() {
-  const saved = localStorage.getItem("arena_lang");
-  if (saved === "en" || saved === "ru") return saved;
-  const nav = (navigator.language || "en").toLowerCase();
-  return nav.startsWith("ru") || nav.startsWith("uk") ? "ru" : "en";
+  try {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem("arena_lang") : null;
+    if (saved === "en" || saved === "ru") return saved;
+  } catch {}
+  return "en";
 }
