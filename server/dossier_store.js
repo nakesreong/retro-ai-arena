@@ -467,7 +467,7 @@ class DossierStore {
       summary || "(no summary provided)",
       ""
     ].join("\n");
-    fs.writeFileSync(outPath, md, "utf8");
+    writeAtomicSynced(outPath, md, false);
     if (consolidate) {
       this.dossier.consolidation = this.createEmptyConsolidation();
     }
