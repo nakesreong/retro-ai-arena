@@ -271,7 +271,7 @@ const server = http.createServer(async (req, res) => {
     const agentStatus = eventBus.getAgentStatus();
     return sendJson(res, 200, {
       name: "Retro AI Arena",
-      version: "22.1",
+      version: "22.2",
       port: PORT,
       lanIps: getLanIps(),
       wsClients: wsClients.size,
@@ -927,7 +927,7 @@ server.listen(PORT, HOST, () => {
   dossierStore.persistRivalryMemoryMd();
   const ips = getLanIps();
   const cores = getInstalledCores(CORES_DIR);
-  console.log(`\n🕹️  RETRO AI ARENA v22.1 ONLINE!`);
+  console.log(`\n🕹️  RETRO AI ARENA v22.2 ONLINE!`);
   console.log(`   PC:    http://localhost:${PORT}`);
   for (const { iface, ip } of ips) {
     console.log(`   Phone: http://${ip}:${PORT}  (${iface})`);

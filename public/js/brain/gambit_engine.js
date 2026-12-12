@@ -80,8 +80,8 @@ export class GambitEngine {
           fire = (v.p1Airborne && v.distance !== "far") || (v.distance === "close" && v.p1Motion > 0.25);
           break;
         case "fake_fireball_punish":
-          // Narrowed from telemetry (34/45 whiffs): only bait at mid range or when P1 is moving at far range
-          fire = v.distance === "mid" || (v.distance === "far" && v.p1Motion > 0.18);
+          // v22.2 telemetry retune (Cyrax punished 3x at mid): only bait from far range vs non-rushdown grounded P1
+          fire = v.distance === "far" && !v.p1Airborne && (tel?.p1Stats?.blockRatio ?? 0.25) >= 0.12;
           break;
         case "corner_escape_mix":
           fire = p2Cornered && v.distance !== "far";
@@ -147,7 +147,7 @@ export class GambitEngine {
       this.arm("bait_uppercut", { durationSec: 10, source: "auto" }, currentMood);
     } else if (totalAttacks >= 10 && blockRatio < 0.14 * (rt.rushNoBlockBias || 0.85)) {
       this.arm("punish_no_block", { durationSec: 10, source: "auto" }, currentMood);
-    } else if (v.distance === "mid") {
+    } else if (v.distance === "far" && blockRatio >= 0.12) {
       this.arm("fake_fireball_punish", { durationSec: 8, source: "auto" }, currentMood);
     }
   }

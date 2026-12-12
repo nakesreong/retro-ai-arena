@@ -103,6 +103,11 @@ export class ArenaRamReader {
     }
   }
 
+  // Returns true when this ROM has a deterministic 100% native RAM profile (zero WebGL readback needed!).
+  usesZeroGpuRamMode() {
+    return this.profile === "psx_mkt";
+  }
+
   _getHeap(nostalgist) {
     if (!nostalgist) return null;
     try {

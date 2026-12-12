@@ -116,7 +116,6 @@ let lastPixVision = null;
 
 const t = () => I18N[prefs.lang] || I18N.en;
 
-patchCanvasPreserveDrawingBuffer(emuCanvas);
 const vision = new ArenaVision(emuCanvas);
 const ramReader = new ArenaRamReader();
 const telemetry = new CombatTelemetry();
@@ -497,7 +496,6 @@ function replaceEmuCanvas() {
   fresh.tabIndex = 0;
   emuCanvas.replaceWith(fresh);
   emuCanvas = fresh;
-  patchCanvasPreserveDrawingBuffer(emuCanvas);
   vision.emuCanvas = emuCanvas;
 }
 
@@ -530,9 +528,13 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
     syncPartnerConfig();
     moveRail.renderKeyLegends();
 
-    patchCanvasPreserveDrawingBuffer(emuCanvas);
     vision.reset();
     ramReader.configure(sysId, romName);
+    // v22.2 Zero-GPU-Readback Mode: only patch preserveDrawingBuffer:true on pixel-vision ROMs.
+    // Native RAM ROMs (PS1 MKT) keep clean D3D11/WebGL flip-model swapchain (0 backbuffer copies/sec!).
+    if (!ramReader.usesZeroGpuRamMode()) {
+      patchCanvasPreserveDrawingBuffer(emuCanvas);
+    }
     lastRamP1Hp = 100;
     lastRamP2Hp = 100;
     lastRamScreen = null;
@@ -779,8 +781,9 @@ function onVisionTick() {
       });
     }
 
-    const frameInterval = ram.supported ? 4000 : (v.inMatch ? 2600 : 2200);
-    if (prefs.streamFrames && now - lastFrameSentAt >= frameInterval) {
+    // v22.2: Never stall WebGL with periodic toDataURL GPU readbacks while native RAM reader is active!
+    const frameInterval = v.inMatch ? 2800 : 2400;
+    if (prefs.streamFrames && !ram.supported && !ramReader.usesZeroGpuRamMode() && now - lastFrameSentAt >= frameInterval) {
       lastFrameSentAt = now;
       const dataUrl = vision.captureFrameDataUrl(384);
       if (dataUrl) bridge.send({ kind: "frame", tabId, dataUrl });
