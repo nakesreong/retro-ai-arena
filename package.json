@@ -1,7 +1,7 @@
 {
   "name": "retro-ai-arena",
-  "version": "1.0.0",
-  "description": "Bring-Your-Own-ROM web & mobile retro fighting emulator (Sega Mega Drive / Genesis + PlayStation 1) with a customizable 2-contour AI partner and Local Agent Bridge.",
+  "version": "23.1.0",
+  "description": "Bring-Your-Own-ROM web & mobile retro fighting emulator (Sega Mega Drive / Genesis + PlayStation 1) with a 3-tier cascaded AI partner architecture, direct WASM RAM telemetry, and Local Agent Bridge.",
   "main": "server.js",
   "license": "MIT",
   "scripts": {

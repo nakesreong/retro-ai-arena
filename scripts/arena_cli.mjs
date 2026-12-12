@@ -1,0 +1,257 @@
+#!/usr/bin/env node
+// Cross-platform CLI helper for Retro AI Arena's Local Agent Bridge.
+// Eliminates curl / PowerShell / bash UTF-8 quoting issues so any IDE agent
+// (Antigravity, Claude Code, Codex, Cursor) can run the 3-tier cascade cleanly.
+
+const BASE_URL = (process.env.ARENA_URL || "http://localhost:8765").replace(/\/+$/, "");
+
+const STREAM_PROFILES = {
+  fast: {
+    role: "fast",
+    compact: "1",
+    timeout: 20,
+    types: "p1_special,big_swing,gambit_resolved,show_move_done,p2_finisher_attempt,player_chat,screen_changed"
+  },
+  prefrontal: {
+    role: "agent",
+    compact: "0",
+    timeout: 25,
+    types: "rom_loaded,p1_fighter_locked,round_end,match_exited,callout,escalate_chat,consolidation_ready"
+  },
+  all: {
+    role: "agent",
+    compact: "0",
+    timeout: 20,
+    types: ""
+  }
+};
+
+function parseFlags(argv) {
+  const positional = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      const key = a.slice(2);
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith("--")) {
+        flags[key] = next;
+        i++;
+      } else {
+        flags[key] = true;
+      }
+    } else {
+      positional.push(a);
+    }
+  }
+  return { positional, flags };
+}
+
+async function readStdin() {
+  const chunks = [];
+  for await (const c of process.stdin) chunks.push(c);
+  return Buffer.concat(chunks).toString("utf8").trim();
+}
+
+async function httpJson(method, path, body = undefined) {
+  const res = await fetch(`${BASE_URL}${path}`, {
+    method,
+    headers: body !== undefined ? { "Content-Type": "application/json; charset=utf-8" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined
+  });
+  const text = await res.text();
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = { raw: text };
+  }
+  if (!res.ok) {
+    console.error(JSON.stringify({ ok: false, status: res.status, path, error: parsed }, null, 2));
+    process.exit(1);
+  }
+  return parsed;
+}
+
+function printUsage() {
+  console.log(`Retro AI Arena CLI (${BASE_URL})
+
+Usage:
+  node scripts/arena_cli.mjs status
+  node scripts/arena_cli.mjs poll <fast|prefrontal|all> [--since <seq>] [--ver <stateVer>] [--timeout <sec>]
+  node scripts/arena_cli.mjs say --source <fast_pilot|prefrontal> --text "<message>" [--topic <topic>] [--reply-to <seq>] [--force] [--board '<json>']
+  node scripts/arena_cli.mjs cmd '<json>'                 (or pass - to read JSON from stdin)
+  node scripts/arena_cli.mjs pick <fighter> [--say "<msg>"]
+  node scripts/arena_cli.mjs finisher [kind=auto] [--say "<msg>"]
+  node scripts/arena_cli.mjs triage --seq <seq> --action <handled|escalate> [--text "<msg>"] [--reason "<reason>"]
+  node scripts/arena_cli.mjs board '<json>'
+  node scripts/arena_cli.mjs tune '<json>'
+  node scripts/arena_cli.mjs summary "<chronicle>" [--consolidate]
+`);
+}
+
+async function main() {
+  const [subcmd, ...rest] = process.argv.slice(2);
+  if (!subcmd || subcmd === "-h" || subcmd === "--help") {
+    printUsage();
+    process.exit(0);
+  }
+
+  const { positional, flags } = parseFlags(rest);
+
+  if (subcmd === "status") {
+    const [info, state, dossier] = await Promise.all([
+      httpJson("GET", "/api/info"),
+      httpJson("GET", "/api/state"),
+      httpJson("GET", "/api/dossier")
+    ]);
+    console.log(
+      JSON.stringify(
+        {
+          version: info.version,
+          wsClients: info.wsClients,
+          agentActive: info.agentActive,
+          eventSeq: state.eventSeq,
+          stateVersion: state.stateVersion,
+          liveNow: state.liveNow,
+          seriesScore: dossier.seriesScore || null,
+          roundsPlayed: dossier.roundsPlayed || 0
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  if (subcmd === "poll") {
+    const profileKey = (positional[0] || "all").toLowerCase();
+    const prof = STREAM_PROFILES[profileKey];
+    if (!prof) {
+      console.error(`Unknown poll stream "${profileKey}". Use: fast | prefrontal | all`);
+      process.exit(2);
+    }
+    let since = flags.since !== undefined ? Number(flags.since) : null;
+    if (since === null || !Number.isFinite(since)) {
+      const st = await httpJson("GET", "/api/state");
+      since = Number(st.eventSeq || 0);
+    }
+    const ver = flags.ver !== undefined ? Number(flags.ver) : 0;
+    const timeout = flags.timeout !== undefined ? Number(flags.timeout) : prof.timeout;
+    const qs = new URLSearchParams({
+      since: String(Math.max(0, since)),
+      timeout: String(Math.min(45, Math.max(1, timeout))),
+      role: prof.role,
+      compact: prof.compact
+    });
+    if (ver > 0) qs.set("knownStateVer", String(ver));
+    if (prof.types) qs.set("types", prof.types);
+
+    const data = await httpJson("GET", `/api/events/wait?${qs.toString()}`);
+    console.log(JSON.stringify(data));
+    return;
+  }
+
+  if (subcmd === "say") {
+    const text = flags.text !== undefined ? String(flags.text) : positional.join(" ");
+    if (!text.trim()) {
+      console.error("Missing --text for say command.");
+      process.exit(2);
+    }
+    const payload = {
+      type: "say",
+      source: String(flags.source || "agent"),
+      text: text.trim()
+    };
+    if (flags.topic) payload.topic = String(flags.topic);
+    if (flags["reply-to"]) payload.replyToSeq = Number(flags["reply-to"]);
+    if (flags.force) payload.force = true;
+    if (flags.board) payload.boardPatch = JSON.parse(String(flags.board));
+
+    const resp = await httpJson("POST", "/api/partner/command", payload);
+    console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "cmd") {
+    const raw = positional[0] === "-" || !positional[0] ? await readStdin() : positional[0];
+    if (!raw) {
+      console.error("Missing JSON payload for cmd.");
+      process.exit(2);
+    }
+    const body = JSON.parse(raw);
+    const resp = await httpJson("POST", "/api/partner/command", body);
+    console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "pick") {
+    const fighter = positional[0];
+    if (!fighter) {
+      console.error("Usage: node scripts/arena_cli.mjs pick <fighter> [--say \"...\"]");
+      process.exit(2);
+    }
+    const body = { type: "pick_fighter", validOnlyInPhase: "OUT_OF_MATCH", fighter };
+    if (flags.say) body.say = String(flags.say);
+    const resp = await httpJson("POST", "/api/partner/command", body);
+    console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "finisher") {
+    const kind = positional[0] || "auto";
+    const body = { type: "finisher", kind };
+    if (flags.say) body.say = String(flags.say);
+    const resp = await httpJson("POST", "/api/partner/command", body);
+    console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "triage") {
+    const body = {
+      seq: Number(flags.seq || 0),
+      action: String(flags.action || "escalate")
+    };
+    if (flags.text) body.text = String(flags.text);
+    if (flags.reason) body.reason = String(flags.reason);
+    const resp = await httpJson("POST", "/api/chat/triage", body);
+    console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "board") {
+    const raw = positional[0] === "-" || !positional[0] ? await readStdin() : positional[0];
+    const resp = await httpJson("POST", "/api/cortex/board", JSON.parse(raw));
+    console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "tune") {
+    const raw = positional[0] === "-" || !positional[0] ? await readStdin() : positional[0];
+    const resp = await httpJson("POST", "/api/reflex/tuning", JSON.parse(raw));
+    console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "summary") {
+    const summary = flags.text !== undefined ? String(flags.text) : positional.join(" ");
+    if (!summary.trim()) {
+      console.error("Missing summary text.");
+      process.exit(2);
+    }
+    const resp = await httpJson("POST", "/api/match/summary", {
+      summary: summary.trim(),
+      consolidate: Boolean(flags.consolidate)
+    });
+    console.log(JSON.stringify(resp));
+    return;
+  }
+
+  console.error(`Unknown subcommand "${subcmd}". Run with --help for usage.`);
+  process.exit(2);
+}
+
+main().catch((err) => {
+  console.error(JSON.stringify({ ok: false, error: err.message }));
+  process.exit(1);
+});
