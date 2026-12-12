@@ -13,6 +13,37 @@ const DEFAULT_REFLEX_TUNING = {
   updatedAt: null
 };
 
+function writeAtomicSynced(filePath, content, keepBackup = false) {
+  const tmp = filePath + ".tmp";
+  const fd = fs.openSync(tmp, "w");
+  try {
+    fs.writeSync(fd, content, 0, "utf8");
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (keepBackup && fs.existsSync(filePath)) {
+    try {
+      const existing = fs.readFileSync(filePath, "utf8");
+      if (existing && !existing.includes("\u0000")) {
+        JSON.parse(existing);
+        const bakTmp = filePath + ".bak.tmp";
+        const bfd = fs.openSync(bakTmp, "w");
+        try {
+          fs.writeSync(bfd, existing, 0, "utf8");
+          fs.fsyncSync(bfd);
+        } finally {
+          fs.closeSync(bfd);
+        }
+        fs.renameSync(bakTmp, filePath + ".bak");
+      }
+    } catch {
+      // Existing primary corrupted; do not overwrite good .bak
+    }
+  }
+  fs.renameSync(tmp, filePath);
+}
+
 class DossierStore {
   constructor({ liveDir, historyDir, localPersonaDir }) {
     this.liveDir = liveDir;
@@ -112,9 +143,7 @@ class DossierStore {
     };
     this.bumpVersion();
     try {
-      const tmp = this.reflexTuningPath + ".tmp";
-      fs.writeFileSync(tmp, JSON.stringify(this.reflexTuning, null, 2), "utf8");
-      fs.renameSync(tmp, this.reflexTuningPath);
+      writeAtomicSynced(this.reflexTuningPath, JSON.stringify(this.reflexTuning, null, 2), true);
     } catch {
       // Non-fatal
     }
@@ -179,9 +208,12 @@ class DossierStore {
   }
 
   loadSessionDossier() {
-    try {
-      if (fs.existsSync(this.dossierPath)) {
-        const parsed = JSON.parse(fs.readFileSync(this.dossierPath, "utf8"));
+    for (const candidate of [this.dossierPath, this.dossierPath + ".bak"]) {
+      try {
+        if (!fs.existsSync(candidate)) continue;
+        const raw = fs.readFileSync(candidate, "utf8");
+        if (!raw || raw.includes("\u0000")) continue;
+        const parsed = JSON.parse(raw);
         if (parsed && parsed.seriesScore) {
           if (!parsed.consolidation) parsed.consolidation = this.createEmptyConsolidation();
           if (!parsed.fighterStats) parsed.fighterStats = { p1: {}, p2: {} };
@@ -189,9 +221,9 @@ class DossierStore {
           if (!parsed.fighterStats.p2) parsed.fighterStats.p2 = {};
           return parsed;
         }
+      } catch {
+        // Try next candidate
       }
-    } catch {
-      // Fallback
     }
     return this.createEmptyDossier();
   }
@@ -200,9 +232,7 @@ class DossierStore {
     this.dossier.updatedAt = new Date().toISOString();
     this.bumpVersion();
     try {
-      const tmp = this.dossierPath + ".tmp";
-      fs.writeFileSync(tmp, JSON.stringify(this.dossier, null, 2), "utf8");
-      fs.renameSync(tmp, this.dossierPath);
+      writeAtomicSynced(this.dossierPath, JSON.stringify(this.dossier, null, 2), true);
     } catch {
       // Non-fatal
     }
