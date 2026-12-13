@@ -10,7 +10,7 @@ export class PartnerVoice {
     this.lang = "en";
     this.provider = localStorage.getItem("arena_tts_provider") || "gemini"; // "gemini" | "browser"
     this.ttsModel = localStorage.getItem("arena_tts_model") || "gemini-3.8-flash-lite-tts";
-    this.ttsVoice = localStorage.getItem("arena_tts_voice") || "Charon";
+    this.ttsVoice = localStorage.getItem("arena_tts_voice") || "Fenrir";
     this.apiKey = "";
 
     this.voices = [];

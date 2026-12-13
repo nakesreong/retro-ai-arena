@@ -13,10 +13,10 @@ const ALLOWED_TTS_MODELS = new Set([
 ]);
 
 const ALLOWED_TTS_VOICES = new Set([
-  "Charon",
   "Fenrir",
-  "Orus",
   "Alnilam",
+  "Charon",
+  "Orus",
   "Enceladus",
   "Puck",
   "Umbriel",
@@ -118,7 +118,7 @@ class VoiceBridge {
       sttError: this.workerError,
       ttsGeminiConfigured: Boolean(this.getTtsKey()),
       ttsDefaultModel: process.env.GEMINI_TTS_MODEL || "gemini-3.8-flash-lite-tts",
-      ttsDefaultVoice: process.env.GEMINI_TTS_VOICE || "Charon",
+      ttsDefaultVoice: process.env.GEMINI_TTS_VOICE || "Fenrir",
       ttsVoices: Array.from(ALLOWED_TTS_VOICES)
     };
   }
@@ -329,7 +329,7 @@ class VoiceBridge {
       : (ALLOWED_TTS_MODELS.has(process.env.GEMINI_TTS_MODEL) ? process.env.GEMINI_TTS_MODEL : "gemini-3.8-flash-lite-tts");
     const chosenVoice = ALLOWED_TTS_VOICES.has(voice)
       ? voice
-      : (ALLOWED_TTS_VOICES.has(process.env.GEMINI_TTS_VOICE) ? process.env.GEMINI_TTS_VOICE : "Charon");
+      : (ALLOWED_TTS_VOICES.has(process.env.GEMINI_TTS_VOICE) ? process.env.GEMINI_TTS_VOICE : "Fenrir");
 
     const isRu = lang === "ru" || /[а-яё]/i.test(cleanText);
     const defaultStyle = isRu

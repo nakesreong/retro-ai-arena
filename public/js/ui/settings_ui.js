@@ -145,7 +145,7 @@ export function createSettingsUi({
     if ($("sel-stt-lang")) $("sel-stt-lang").value = prefs.sttLang || "auto";
     if ($("sel-tts-provider")) $("sel-tts-provider").value = prefs.ttsProvider || "gemini";
     if ($("sel-tts-model")) $("sel-tts-model").value = prefs.ttsModel || "gemini-3.8-flash-lite-tts";
-    if ($("sel-tts-voice")) $("sel-tts-voice").value = prefs.ttsVoice || "Charon";
+    if ($("sel-tts-voice")) $("sel-tts-voice").value = prefs.ttsVoice || "Fenrir";
     syncCloudFieldsUi();
   }
 

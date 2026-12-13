@@ -93,7 +93,7 @@ const prefs = {
   sttLang: localStorage.getItem("arena_stt_lang") || "auto",
   ttsProvider: localStorage.getItem("arena_tts_provider") || "gemini",
   ttsModel: localStorage.getItem("arena_tts_model") || "gemini-3.8-flash-lite-tts",
-  ttsVoice: localStorage.getItem("arena_tts_voice") || "Charon"
+  ttsVoice: localStorage.getItem("arena_tts_voice") || "Fenrir"
 };
 
 let nostalgist = null;
