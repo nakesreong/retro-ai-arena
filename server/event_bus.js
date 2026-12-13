@@ -46,6 +46,7 @@ class ArenaEventBus {
       lastSpokeMs: 0,
       lastSpokeTopic: null,
       pendingEscalationSeq: null,
+      activePolicy: null,
       notes: [],
       updatedAt: new Date().toISOString()
     };
@@ -211,6 +212,7 @@ class ArenaEventBus {
       if (b.notes.length > 6) b.notes.shift();
     }
     if (patch.clearNotes) b.notes = [];
+    if (patch.activePolicy !== undefined) b.activePolicy = patch.activePolicy;
     b.updatedAt = new Date().toISOString();
     return this.getCortexBoardSnapshot();
   }

@@ -12,7 +12,7 @@ export class MenuCopilot {
     this.lastMatchEndedAt = 0;
     this.p1MenuDirs = 0;
     this.p1MenuConfirms = 0;
-    this.lastP1MenuConfirmAt = 0;
+    this.lastP1MenuConfirmAt = -Infinity;
     this.p2AutoJoinedAt = 0;
     this.agentOverridePickAt = 0;
     this.agentPickedInCurrentSelect = false;
@@ -56,7 +56,7 @@ export class MenuCopilot {
     this.state = "WAIT_P1_BROWSE";
     this.p1MenuDirs = 0;
     this.p1MenuConfirms = 0;
-    this.lastP1MenuConfirmAt = 0;
+    this.lastP1MenuConfirmAt = -Infinity;
     this.p2AutoJoinedAt = 0;
     this.agentPickedInCurrentSelect = false;
     this.pickInFlight = false;
@@ -399,13 +399,15 @@ export class MenuCopilot {
     this.p1MenuConfirms++;
 
     if (this.p1MenuDirs < 1) return;
-    if (!this.hooks.getAutoFollow() || this.state === "FOLLOW_PENDING") return;
+    if (this.state === "FOLLOW_PENDING") return;
 
     const winnerStays = this.hooks.getWinnerStays?.();
     const lockedAt = now;
     const dirsSnapshot = this.p1MenuDirs;
     this.p1MenuDirs = 0;
 
+    // ALWAYS emit p1_fighter_locked so Prefrontal knows immediately what P1 picked,
+    // even when autoFollowPick is OFF (Freehand mode)!
     this.hooks.onEvent?.("p1_fighter_locked", {
       p1MenuDirs: dirsSnapshot,
       p1MenuConfirms: this.p1MenuConfirms,
@@ -423,6 +425,9 @@ export class MenuCopilot {
       this.schedulePendingPick(200);
       return;
     }
+
+    // In Freehand Live Agent mode (autoFollow OFF by default), Prefrontal owns the pick completely!
+    if (!this.hooks.getAutoFollow()) return;
 
     // In Live Agent mode, give Prefrontal a generous 14s window to counter-pick deliberately before any fallback!
     const followDelayMs = this.hooks.getCortexProvider() === "agent" ? 14000 : 2800;

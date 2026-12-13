@@ -16,7 +16,7 @@ const STREAM_PROFILES = {
     role: "agent",
     compact: "0",
     timeout: 25,
-    types: "rom_loaded,p1_fighter_locked,round_end,match_exited,callout,escalate_chat,consolidation_ready"
+    types: "rom_loaded,char_select_entered,p1_fighter_locked,round_end,match_exited,callout,escalate_chat,consolidation_ready,policy_loaded"
   },
   all: {
     role: "agent",
@@ -85,6 +85,8 @@ Usage:
   node scripts/arena_cli.mjs finisher [kind=auto] [--say "<msg>"]
   node scripts/arena_cli.mjs triage --seq <seq> --action <handled|escalate> [--text "<msg>"] [--reason "<reason>"]
   node scripts/arena_cli.mjs board '<json>'
+  node scripts/arena_cli.mjs policy [--file <path> | --code '<js>' | -] [--name "<name>"] [--intent "<secret>"] [--fighter <id>] [--secret true|false] [--ttl <rounds>]
+  node scripts/arena_cli.mjs policy --clear | --status
   node scripts/arena_cli.mjs tune '<json>'
   node scripts/arena_cli.mjs summary "<chronicle>" [--consolidate]
 `);
@@ -226,6 +228,48 @@ async function main() {
   if (subcmd === "board") {
     const raw = positional[0] === "-" || !positional[0] ? await readStdin() : positional[0];
     const resp = await httpJson("POST", "/api/cortex/board", JSON.parse(raw));
+    console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "policy") {
+    if (flags.status) {
+      const data = await httpJson("GET", "/api/policy");
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    if (flags.clear) {
+      const data = await httpJson("DELETE", "/api/policy");
+      console.log(JSON.stringify(data));
+      return;
+    }
+    let code = "";
+    if (flags.file) {
+      const fs = await import("fs");
+      code = fs.readFileSync(String(flags.file), "utf8");
+    } else if (flags.code === "-" || (!flags.code && positional[0] === "-")) {
+      code = await readStdin();
+    } else if (flags.code !== undefined) {
+      code = String(flags.code);
+    } else if (positional[0]) {
+      const fs = await import("fs");
+      if (fs.existsSync(positional[0])) code = fs.readFileSync(positional[0], "utf8");
+      else code = positional.join(" ");
+    } else {
+      code = await readStdin();
+    }
+    if (!code || !code.trim()) {
+      console.error("Missing policy code. Pass --file <path>, --code <js>, or pipe stdin.");
+      process.exit(2);
+    }
+    const payload = { code: code.trim() };
+    if (flags.name) payload.name = String(flags.name);
+    if (flags.intent) payload.intent = String(flags.intent);
+    if (flags.fighter) payload.fighter = String(flags.fighter);
+    if (flags.secret !== undefined) payload.secret = String(flags.secret) !== "false";
+    if (flags.ttl !== undefined) payload.ttlRounds = Number(flags.ttl);
+    if (flags.say) payload.say = String(flags.say);
+    const resp = await httpJson("POST", "/api/policy", payload);
     console.log(JSON.stringify(resp));
     return;
   }

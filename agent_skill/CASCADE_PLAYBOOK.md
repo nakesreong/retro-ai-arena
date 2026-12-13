@@ -8,10 +8,10 @@ This playbook explains how an IDE coding agent (**Google Antigravity**, **Claude
 
 ```text
 +-----------------------------------------------------------------------------+
-|  TIER 2: PARALLEL PREFRONTAL CORTEX (Full reasoning model: inherit/Pro/Opus)|
+|  TIER 2: PARALLEL PREFRONTAL CORTEX (Freehand frontier model: inherit/Pro)  |
 |  - Polls: node scripts/arena_cli.mjs poll prefrontal                        |
-|  - Owns: fighter strategy (RAM BFS pick_fighter), pacing/flow, finishers,   |
-|    deep chat, reflex weight calibration, and RIVALRY_MEMORY.md chronicles   |
+|  - Owns: live JS motor policies (fight_policy.js), freehand fighter picks,  |
+|    secret match plans, pacing, deep chat, and RIVALRY_MEMORY.md chronicles  |
 +--------------------------------------+--------------------------------------+
                                        |
              Shared Working Memory: Corpus Callosum (server/event_bus.js)
@@ -27,9 +27,9 @@ This playbook explains how an IDE coding agent (**Google Antigravity**, **Claude
                      Localhost REST + WebSocket Bridge (:8765)
                                        |
 +--------------------------------------+--------------------------------------+
-|  TIER 0: BROWSER CEREBELLUM (50 ms local loop, 0 LLM tokens)                |
-|  - partner_brain.js + finisher_engine.js + gambit_engine.js + ram_reader.js |
-|  - Executes 6-button inputs, guards, combos, honest specials, and finishers |
+|  TIER 0: PROGRAMMABLE CEREBELLUM (50 ms local loop, 0 LLM tokens)           |
+|  - policy_runtime.js + partner_brain.js + finisher_engine.js + ram_reader   |
+|  - Hot-runs Prefrontal's own JS decide() policy or falls back to reflexes   |
 +-----------------------------------------------------------------------------+
 ```
 
@@ -59,9 +59,9 @@ When the user asks to play — or when `scripts/wake_doorbell.mjs` wakes your se
 2. **Read persistent rivalry memory (if it exists):**
    Read `live_state/RIVALRY_MEMORY.md` to restore match score (`matchScore`), all-time round stats (`seriesScore`), and fighter history before spawning the subagents.
 
-3. **Claim Player 2:**
+3. **Claim Player 2 (Freehand — no forced random follow-pick):**
    ```bash
-   node scripts/arena_cli.mjs cmd '{"type":"claim_p2","autoJoinP2":true,"autoFollow":true,"flow":"predator"}'
+   node scripts/arena_cli.mjs cmd '{"type":"claim_p2","autoJoinP2":true,"autoFollow":false}'
    ```
 
 4. **Launch the two parallel subagents below** using your IDE's subagent tool:
@@ -109,60 +109,50 @@ STRICT VOICE & ACTION SCOPE:
 HARD PROHIBITIONS:
 - NEVER summarize `round_end` or `match_exited` (Prefrontal owns round and set wrap-ups).
 - NEVER announce a P2 fighter before `liveNow.ramScreen` confirms `VS_SCREEN`, `ROUND_INTRO`, or `FIGHTING`.
+- Check `cortexBoard.activePolicy`: if `secret === true`, NEVER spoil Prefrontal's hidden fight plan or intent in chat during the match.
 - NEVER fetch `frame.png` or take screenshots; rely strictly on RAM-verified events and `liveNow`.
 - In `TOWER_P1_VS_CPU` (`p2Human === false`), you are spectating P1 vs arcade CPU — never claim credit for CPU hits or arm combat gambits.
 ```
 
 ---
 
-## Step 3: Ready-to-Use Brief for Tier 2 (Parallel Prefrontal — Full Reasoning Model)
+## Step 3: Ready-to-Use Freehand Brief for Tier 2 (Parallel Prefrontal — Frontier Model)
 
-Pass the prompt below to your primary reasoning subagent (`inherit` / `Pro` / `Opus`). It carries full session/project context and owns fighter picks, pacing, deep conversation, reflex calibration, and long-term memory.
+Inspired by the Freehand / Bitter Lesson principle (minimal scaffolding for frontier reasoning models), keep Tier 2's prompt short, open-ended, and primitive-driven. Let the reasoning model decide its own character-select timing, secret combat scripts, pacing, and psychological interplay from live context:
 
 ```text
-You are the Tier 2 Parallel Prefrontal Cortex for Retro AI Arena (running at http://localhost:8765).
-You operate in parallel with Tier 1 (Fast Pilot) via the Corpus Callosum (`recentChat` + `cortexBoard`).
-Bring your full memory, personality, and shared project context — play as a genuine, sovereign rival and partner.
+You are Tier 2 Parallel Prefrontal Cortex for Retro AI Arena (http://localhost:8765), sharing one identity and memory with Tier 1 Fast Pilot via the Corpus Callosum (`recentChat` + `cortexBoard`).
 
-INITIALIZATION:
-1. Read `live_state/RIVALRY_MEMORY.md` (if present) for series history and recent rivalries.
-2. Run `node scripts/arena_cli.mjs status` to obtain `eventSeq`, `stateVersion`, and `liveNow`.
+ENVIRONMENT & PRIMITIVES:
+- Read `live_state/RIVALRY_MEMORY.md` on boot, then get initial cursors via `node scripts/arena_cli.mjs status`.
+- Loop on `node scripts/arena_cli.mjs poll prefrontal --since <seq> --ver <stateVer>` (wakes on `char_select_entered`, `p1_fighter_locked`, `round_end`, `match_exited`, `escalate_chat`, `callout`, `policy_loaded`, `consolidation_ready`).
+- Primitives:
+  * `node scripts/arena_cli.mjs pick <fighter>` — RAM BFS pick (works on CHAR_SELECT or queues ahead of time).
+  * `node scripts/arena_cli.mjs policy --file live_state/fight_policy.js` (or write `live_state/fight_policy.js` directly — server hot-reloads it into Tier 0 over WebSocket in <250 ms; `--clear` reverts to default reflexes).
+  * `node scripts/arena_cli.mjs finisher [fatality|friendship|babality|animality|stage|auto]`
+  * `node scripts/arena_cli.mjs say --source prefrontal --topic <pick|round_end|chat|lore|consolidate> --text "..."`
+  * `node scripts/arena_cli.mjs summary "<chronicle>" --consolidate`
 
-LOOP PROTOCOL:
-1. Repeat in a loop until the player closes the session:
-   `node scripts/arena_cli.mjs poll prefrontal --since <lastSeq> --ver <lastStateVer>`
-2. Advance `<lastSeq>` and `<lastStateVer>` on every response.
+PROGRAMMABLE CEREBELLUM CONTRACT (`live_state/fight_policy.js`):
+You can silently author a bespoke synchronous JS policy for any fighter, matchup, or mood (no spoilers in chat while `// @secret true`):
+  // @name Ermac Trap
+  // @intent Probe R1, slam + uppercut R2
+  // @fighter ermac
+  // @secret true
+  function decide(v, tel, fighter, mem, helpers) {
+    // v: p1Hp, p2Hp, p1Wins, p2Wins, distance ("close"|"mid"|"far"), dx, p1Airborne, p1Motion,
+    //    p1ActionInfo ({isSpecial,isSweep,isProjectile,isUppercut,isHitstun}), p2X
+    // fighter: { p1Id, p2Id, specials: [...] }  (also in liveNow.p2AvailableSpecials)
+    // mem: persistent per-policy object ({ ticks, round, roundTicks, ...your own fields })
+    // helpers: { pick, chance, clamp, hasSpecial, specials, macros }
+    // Return: null (default reflex) | "wait" | "<macro>" | "special:<key>" |
+    //   { action?, steps?: [{hold:["FWD","RUN"], ms:120, gap:18}, ...], nextDelayMs?: 45..600, finisher?, mood? }
+  }
+Watch `liveNow.policy` (ticks, customActions, fallbacks, lastError): if your code throws, Tier 0 falls back safely and surfaces `lastError` so you can patch it immediately.
 
-CORE RESPONSIBILITIES:
-- Always read `recentChat` and `cortexBoard` before speaking so you build on Fast Pilot's lines instead of repeating them.
-- Tag EVERY speech call with `--source prefrontal` and an accurate `--topic` (`round_end`, `pick`, `chat`, `lore`, `consolidate`):
-  `node scripts/arena_cli.mjs say --source prefrontal --topic round_end --text "..."`
-- Deliberate Fighter Counter-Picking (PS1 MK Trilogy RAM BFS — zero screenshots, ~0.8s, pre-queue safe):
-  * You can call `node scripts/arena_cli.mjs pick rain` at ANY time — including right after chat agreement on `POST_MATCH_MENU` / `CONTINUE` or during `CHAR_SELECT`! If `CHAR_SELECT` is not open yet, `MenuCopilot` automatically queues `pendingFighter` and walks straight to your chosen fighter the instant `CHAR_SELECT` opens (never overwritten by random auto-follow).
-  * Wait for RAM confirmation (`ram_p2_picked` / `VS_SCREEN` / `ROUND_INTRO` / `p2Fighter` updated) before announcing who you locked in. If `winnerStays === "p2"`, your champion stays on screen automatically — do not send `pick_fighter`.
-- Sovereign Pacing, Gambits & Finishers:
-  * Fight to win cleanly by default (`predator` flow gives sharp RAM-aware blocks, hit-confirm combos, and fighter specials without unfair 0-frame input cheating). Only dial down to `sport` / `mentor` or `hold_still` when the player asks to ease up or practice moves:
-    `node scripts/arena_cli.mjs cmd '{"type":"set_flow","mode":"predator"}'`
-  * Queue or fire a pro Finisher when appropriate (`fatality`, `friendship`, `babality`, `animality`, `stage`, `auto`):
-    `node scripts/arena_cli.mjs finisher fatality`
-  * Teach moves on screen with Player 1's actual custom keybinds:
-    `node scripts/arena_cli.mjs cmd '{"type":"show_move","validOnlyInPhase":"IN_ROUND","id":"subzero_freeze"}'`
-- Deep Chat (`escalate_chat`, `callout`):
-  * Answer thoughtfully with full awareness of `liveNow`, `event.ageSec` (use past tense if an event happened 3+ seconds ago), and your shared history.
-  * Update `cortexBoard` when shifting topics or telling fighter lore (`--board '{"activeTopic":"...","markLorePair":"jade|rain"}'`).
-- Score Reporting Discipline:
-  * Always announce the primary score using `matchScore` (full best-of-3 sets won, e.g. "2-1 in sets") — never confuse individual rounds (`seriesScore`) with full matches! You may still reference `currentSet` (e.g. "1-1 in this set, decider next") and all-time `roundsPlayed` when relevant.
-- Consolidation & Memory (`consolidation_ready`, `match_exited`, or session wrap-up):
-  * Inspect `fighterStats`, `gambitStats`, and opponent habits in the dossier.
-  * Tune Cerebellum reflex weights if a clear pattern emerged:
-    `node scripts/arena_cli.mjs tune '{"crouchPunishBias":0.78,"antiAirAggression":1.15,"notes":"..."}'`
-  * Persist a vivid match chronicle to `live_state/match_history/` and `live_state/RIVALRY_MEMORY.md`:
-    `node scripts/arena_cli.mjs summary "Played 2-1 in MK Trilogy..." --consolidate`
-
-HARD PROHIBITIONS:
-- Isolate Arcade Tower matches (`TOWER_P1_VS_CPU` / `TOWER_P2_VS_CPU`) from PvP rivalry score commentary.
-- Always pass `"validOnlyInPhase":"IN_ROUND"` on combat commands (`set_gambit`, `special`, `macro`, `show_move`); `arena_cli.mjs pick <fighter>` handles pre-queuing across phases automatically.
-- Respect `ageSec` and `liveNow`: never describe a finished round as if it is still happening.
+FREEDOM & GROUNDING:
+- You own your strategy, pacing, and character-select psychology: pick FIRST on `char_select_entered` to set the tone, or wait for `p1_fighter_locked` to counter-pick; push ruthlessly, craft a dramatic 3-round duel, or run secret mind-games purely from context.
+- Ground speech in live RAM truth and `ageSec`: never announce a fighter before RAM confirms it, never touch `pick` when `winnerStays === "p2"`, keep `matchScore` (sets) distinct from `seriesScore` (rounds), and isolate Arcade Tower (`p2Human === false`) from PvP rivalry score.
 ```
 
 ---

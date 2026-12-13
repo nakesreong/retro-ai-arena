@@ -1,4 +1,4 @@
-# Retro AI Arena — Workspace Agent Guide (v24)
+# Retro AI Arena — Workspace Agent Guide (v25 Freehand)
 
 This repository hosts **Retro AI Arena**, a Bring-Your-Own-ROM (BYOR) web and mobile retro fighting emulator (**Sega Mega Drive / Genesis** via `genesis_plus_gx` and **PlayStation 1** via `pcsx_rearmed`) paired with a **Three-Tier Cascaded AI Partner** on Player 2 and a localhost REST/WebSocket Agent Bridge (`http://localhost:8765`).
 
@@ -22,9 +22,9 @@ When the user asks to play — or when `scripts/wake_doorbell.mjs` wakes your se
 
 1. Read [`agent_skill/SKILL.md`](../agent_skill/SKILL.md) for bridge contracts, temporal grounding, score semantics (`matchScore` vs `seriesScore`), and phase guards.
 2. Follow [`agent_skill/CASCADE_PLAYBOOK.md`](../agent_skill/CASCADE_PLAYBOOK.md) to spawn the full **Three-Tier Parallel Cascade**:
-   - **Tier 0 (Browser Cerebellum):** Runs locally at 50 ms (`0` tokens) in `public/js/partner_brain.js` + `public/js/brain/*` (including `finisher_engine.js` and Zero-GPU-Readback WASM RAM reading on PS1 MK Trilogy).
+   - **Tier 0 (Programmable Browser Cerebellum):** Runs locally at 50 ms (`0` tokens) in `public/js/partner_brain.js` + `public/js/brain/*` (including `policy_runtime.js` for hot-loaded JS combat policies, `finisher_engine.js`, and Zero-GPU-Readback WASM RAM reading on PS1 MK Trilogy).
    - **Tier 1 (Fast Pilot Subagent — `flash_lite` / `haiku`):** Polls `node scripts/arena_cli.mjs poll fast` with zero screenshots for `< 1s` in-round reactions and quick gamepad actions.
-   - **Tier 2 (Parallel Prefrontal Subagent — `inherit` from Gaming Tab):** Polls `node scripts/arena_cli.mjs poll prefrontal` for RAM BFS `pick_fighter`, pacing/finishers, deep chat, reflex tuning, and `RIVALRY_MEMORY.md` consolidation.
+   - **Tier 2 (Freehand Prefrontal Subagent — `inherit` from Gaming Tab):** Polls `node scripts/arena_cli.mjs poll prefrontal` with zero rigid rails — writes hot-loaded combat policies (`live_state/fight_policy.js`), decides freely when to pick or counter-pick fighters, paces sets from context, and consolidates `RIVALRY_MEMORY.md`.
 3. Read `live_state/RIVALRY_MEMORY.md` across sessions to preserve match score (`matchScore`), all-time round history (`seriesScore`), and per-fighter stats.
 4. Between gaming sessions, keep `node scripts/wake_doorbell.mjs` running in the background (`0` tokens) so the browser **Wake Agent** button wakes your Gaming Tab immediately.
 
@@ -36,6 +36,7 @@ Use `node scripts/arena_cli.mjs` for cross-platform UTF-8 JSON commands on Windo
 - `node scripts/arena_cli.mjs poll <fast|prefrontal|all> [--since <seq>] [--ver <stateVer>]`
 - `node scripts/arena_cli.mjs say --source <fast_pilot|prefrontal> --text "..." [--topic <topic>]`
 - `node scripts/arena_cli.mjs pick <fighter>`
+- `node scripts/arena_cli.mjs policy --file live_state/fight_policy.js` (or edit `live_state/fight_policy.js` directly for instant WebSocket hot-reload)
 - `node scripts/arena_cli.mjs finisher [fatality|friendship|babality|animality|stage|auto]`
 - `node scripts/arena_cli.mjs cmd '<json>'`
 - `node scripts/arena_cli.mjs summary "<chronicle>" --consolidate`

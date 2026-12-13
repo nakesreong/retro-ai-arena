@@ -131,6 +131,129 @@ let activeTabId = null;
 let activeTabUpdatedAt = 0;
 let lastEmittedSpecialKey = "";
 let lastEmittedSpecialMs = 0;
+let activePolicyPayload = null;
+const POLICY_JS_FILE = path.join(LIVE_DIR, "fight_policy.js");
+const POLICY_JSON_FILE = path.join(LIVE_DIR, "fight_policy.json");
+
+function parsePolicySourceMetadata(rawCode, overrides = {}) {
+  const code = String(rawCode || "").trim();
+  const meta = {
+    name: overrides.name || "",
+    intent: overrides.intent || "",
+    fighter: overrides.fighter || null,
+    secret: overrides.secret !== undefined ? Boolean(overrides.secret) : true,
+    ttlRounds: overrides.ttlRounds !== undefined ? Number(overrides.ttlRounds) : null
+  };
+  const headerLines = code.split(/\r?\n/).slice(0, 12);
+  for (const line of headerLines) {
+    const m = line.match(/^\s*\/\/\s*@(\w+)\s+(.+?)\s*$/);
+    if (!m) continue;
+    const key = m[1].toLowerCase();
+    const val = m[2].trim();
+    if (key === "name" && !meta.name) meta.name = val;
+    else if (key === "intent" && !meta.intent) meta.intent = val;
+    else if (key === "fighter" && !meta.fighter) meta.fighter = val.toLowerCase();
+    else if (key === "secret" && overrides.secret === undefined) meta.secret = val.toLowerCase() !== "false";
+    else if ((key === "ttl" || key === "ttlrounds") && meta.ttlRounds === null) {
+      const n = Number(val);
+      if (Number.isFinite(n) && n > 0) meta.ttlRounds = n;
+    }
+  }
+  return {
+    id: overrides.id || `pol_${Date.now()}`,
+    name: (meta.name || "Freehand Policy").slice(0, 80),
+    intent: (meta.intent || "").slice(0, 320),
+    fighter: meta.fighter || null,
+    secret: Boolean(meta.secret),
+    ttlRounds: Number.isFinite(meta.ttlRounds) && meta.ttlRounds > 0 ? Math.round(meta.ttlRounds) : null,
+    code,
+    updatedAt: new Date().toISOString()
+  };
+}
+
+function applyActivePolicy(spec, { say = "" } = {}) {
+  if (!spec || !spec.code || !String(spec.code).trim()) {
+    return clearActivePolicy({ say });
+  }
+  activePolicyPayload = parsePolicySourceMetadata(spec.code, spec);
+  eventBus.updateCortexBoard({
+    activePolicy: {
+      active: true,
+      id: activePolicyPayload.id,
+      name: activePolicyPayload.name,
+      intent: activePolicyPayload.intent || null,
+      fighter: activePolicyPayload.fighter,
+      secret: activePolicyPayload.secret,
+      ttlRounds: activePolicyPayload.ttlRounds,
+      updatedAt: activePolicyPayload.updatedAt
+    }
+  });
+  const cmd = { type: "set_policy", ...activePolicyPayload };
+  if (say) cmd.say = String(say);
+  const delivered = broadcastCommand(cmd);
+  dossierStore.appendMatchLog({
+    event: "policy_armed",
+    id: activePolicyPayload.id,
+    name: activePolicyPayload.name,
+    fighter: activePolicyPayload.fighter,
+    secret: activePolicyPayload.secret
+  });
+  return { ok: true, delivered, policy: activePolicyPayload };
+}
+
+function clearActivePolicy({ say = "" } = {}) {
+  activePolicyPayload = null;
+  eventBus.updateCortexBoard({ activePolicy: null });
+  const cmd = { type: "clear_policy" };
+  if (say) cmd.say = String(say);
+  const delivered = broadcastCommand(cmd);
+  dossierStore.appendMatchLog({ event: "policy_cleared" });
+  return { ok: true, delivered, policy: null };
+}
+
+function loadPolicyFromDiskFile(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) {
+      if (activePolicyPayload?.sourceFile === filePath) clearActivePolicy();
+      return;
+    }
+    const raw = fs.readFileSync(filePath, "utf8").trim();
+    if (!raw) {
+      if (activePolicyPayload?.sourceFile === filePath) clearActivePolicy();
+      return;
+    }
+    let spec;
+    if (filePath.endsWith(".json")) {
+      spec = JSON.parse(raw);
+    } else {
+      spec = { code: raw };
+    }
+    spec.sourceFile = filePath;
+    if (activePolicyPayload && activePolicyPayload.code === String(spec.code || "").trim()) return;
+    applyActivePolicy(spec);
+    if (activePolicyPayload) activePolicyPayload.sourceFile = filePath;
+  } catch (err) {
+    dossierStore.appendMatchLog({ event: "policy_file_error", file: path.basename(filePath), error: err.message });
+  }
+}
+
+let policyWatchDebounce = null;
+try {
+  fs.mkdirSync(LIVE_DIR, { recursive: true });
+  fs.watch(LIVE_DIR, (evType, filename) => {
+    if (!filename) return;
+    const low = String(filename).toLowerCase();
+    if (low !== "fight_policy.js" && low !== "fight_policy.json") return;
+    const full = path.join(LIVE_DIR, filename);
+    if (policyWatchDebounce) clearTimeout(policyWatchDebounce);
+    policyWatchDebounce = setTimeout(() => {
+      policyWatchDebounce = null;
+      loadPolicyFromDiskFile(full);
+    }, 220);
+  });
+} catch {
+  // fs.watch optional fallback; POST /api/policy still works everywhere
+}
 
 // Strict Single-Active-Tab Lock:
 // Hidden/background tabs NEVER overwrite live match state, telemetry, or frames!
@@ -191,6 +314,8 @@ function buildLiveNowSnapshot(nowMs = Date.now()) {
     romName: latestState.romName || null,
     p1Fighter: latestState.p1Fighter || latestState.p1FighterHint || null,
     p2Fighter: latestState.p2Fighter || null,
+    p2AvailableSpecials: Array.isArray(latestState.p2AvailableSpecials) ? latestState.p2AvailableSpecials : [],
+    pendingFighter: latestState.pendingFighter || null,
     p1Hp: latestTelemetry.p1Hp ?? latestState.p1Hp ?? 100,
     p2Hp: latestTelemetry.p2Hp ?? latestState.p2Hp ?? 100,
     round: latestTelemetry.round ?? 1,
@@ -207,6 +332,16 @@ function buildLiveNowSnapshot(nowMs = Date.now()) {
     winnerStays: latestState.winnerStays ?? null,
     holdStillActive: Boolean(latestState.holdStillActive),
     p1ActiveInSession: Boolean(latestState.p1ActiveInSession),
+    policy: latestState.policy || (activePolicyPayload
+      ? {
+          active: true,
+          id: activePolicyPayload.id,
+          name: activePolicyPayload.name,
+          secret: activePolicyPayload.secret,
+          fighter: activePolicyPayload.fighter,
+          lastError: null
+        }
+      : null),
     telemetryLoadPct: dossierStore.getConsolidationStatus().telemetryLoadPct,
     frameAgeSec,
     stateAgeSec
@@ -291,7 +426,7 @@ const server = http.createServer(async (req, res) => {
     const agentStatus = eventBus.getAgentStatus();
     return sendJson(res, 200, {
       name: "Retro AI Arena",
-      version: "24.0",
+      version: "25.0",
       port: PORT,
       lanIps: getLanIps(),
       wsClients: wsClients.size,
@@ -674,6 +809,55 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // Freehand Programmable Cerebellum Policy endpoints (hot-loads pure JS decide() into Tier 0)
+  if (req.method === "GET" && pathname === "/api/policy") {
+    return sendJson(res, 200, {
+      active: Boolean(activePolicyPayload),
+      policy: activePolicyPayload,
+      runtime: latestState.policy || null,
+      liveNow: buildLiveNowSnapshot()
+    });
+  }
+
+  if (req.method === "DELETE" && pathname === "/api/policy") {
+    eventBus.noteAgentActivity();
+    const resObj = clearActivePolicy();
+    return sendJson(res, 200, { ...resObj, liveNow: buildLiveNowSnapshot() });
+  }
+
+  if (req.method === "POST" && pathname === "/api/policy") {
+    try {
+      eventBus.noteAgentActivity();
+      const body = await readJsonBody(req);
+      if (body.clear) {
+        const resObj = clearActivePolicy({ say: body.say || "" });
+        return sendJson(res, 200, { ...resObj, liveNow: buildLiveNowSnapshot() });
+      }
+      if (!body.code || !String(body.code).trim()) {
+        return sendJson(res, 400, { ok: false, error: "Missing 'code' string for policy" });
+      }
+      const resObj = applyActivePolicy(body, { say: body.say || "" });
+      if (body.persistFile) {
+        fs.writeFileSync(POLICY_JS_FILE, String(body.code), "utf8");
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        delivered: resObj.delivered,
+        policy: {
+          id: resObj.policy.id,
+          name: resObj.policy.name,
+          intent: resObj.policy.intent,
+          fighter: resObj.policy.fighter,
+          secret: resObj.policy.secret,
+          ttlRounds: resObj.policy.ttlRounds
+        },
+        liveNow: buildLiveNowSnapshot()
+      });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
   // Local Agent Bridge command endpoint with Anti-Echo gate & Corpus Callosum logging
   if (req.method === "POST" && (pathname === "/api/partner/command" || pathname === "/api/tiger/command")) {
     try {
@@ -832,6 +1016,9 @@ wss.on("connection", (ws) => {
   ws.send(JSON.stringify({ kind: "hello", message: "Local Agent Bridge Connected" }));
   ws.send(JSON.stringify({ kind: "dossier", payload: dossierStore.dossier }));
   ws.send(JSON.stringify({ kind: "command", type: "tune_reflex", tuning: dossierStore.reflexTuning }));
+  if (activePolicyPayload) {
+    ws.send(JSON.stringify({ kind: "command", type: "set_policy", ...activePolicyPayload }));
+  }
   ws.send(JSON.stringify({ kind: "agent_status", ...eventBus.getAgentStatus() }));
 
   ws.on("message", (raw) => {
@@ -991,6 +1178,18 @@ wss.on("connection", (ws) => {
         const evPayload = msg.payload && typeof msg.payload === "object" ? msg.payload : {};
         dossierStore.appendMatchLog({ event: evType, ...evPayload });
         eventBus.emit(evType, evPayload);
+        // Freehand agency: wake Prefrontal the moment CHAR_SELECT opens so it can choose to pick FIRST or wait for P1!
+        if (evType === "screen_changed" && evPayload.screen === "CHAR_SELECT") {
+          eventBus.emit("char_select_entered", {
+            prevScreen: evPayload.prevScreen || null,
+            matchMode: evPayload.matchMode || null,
+            p1Human: evPayload.p1Human ?? null,
+            p2Human: evPayload.p2Human ?? null,
+            winnerStays: evPayload.winnerStays || null,
+            p1Fighter: evPayload.p1Fighter || null,
+            p2Fighter: evPayload.p2Fighter || null
+          });
+        }
       } else if (msg.kind === "frame" && typeof msg.dataUrl === "string") {
         if (!isAcceptedTabMessage(msg, ws)) return;
         const comma = msg.dataUrl.indexOf(",");
@@ -1024,7 +1223,7 @@ server.listen(PORT, HOST, () => {
   dossierStore.persistRivalryMemoryMd();
   const ips = getLanIps();
   const cores = getInstalledCores(CORES_DIR);
-  console.log(`\n🕹️  RETRO AI ARENA v24.0 ONLINE!`);
+  console.log(`\n🕹️  RETRO AI ARENA v25.0 ONLINE!`);
   console.log(`   PC:    http://localhost:${PORT}`);
   for (const { iface, ip } of ips) {
     console.log(`   Phone: http://${ip}:${PORT}  (${iface})`);

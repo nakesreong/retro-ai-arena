@@ -101,6 +101,10 @@ export function createSettingsUi({
     const show = prefs.cortexProvider === "gemini" || prefs.cortexProvider === "openai_compat";
     $("cloud-cortex-fields").classList.toggle("hidden", !show);
     $("compat-endpoint-wrap").classList.toggle("hidden", prefs.cortexProvider !== "openai_compat");
+    const isAgent = prefs.cortexProvider === "agent";
+    $("freehand-agent-banner")?.classList.toggle("hidden", !isAgent);
+    const details = $("offline-presets-details");
+    if (details) details.open = !isAgent;
   }
 
   function renderVoiceStatus(status = null) {
@@ -247,6 +251,8 @@ export function createSettingsUi({
     $("bridge-note").textContent = tr.bridgeNote;
     $("chk-stream-label").textContent = tr.chkStreamFrames;
     $("lbl-flow-mode").textContent = tr.lblFlowMode;
+    if ($("freehand-agent-banner")) $("freehand-agent-banner").textContent = tr.freehandBanner;
+    if ($("lbl-offline-presets")) $("lbl-offline-presets").textContent = tr.offlinePresetsSummary;
     const flowSel = $("sel-flow-mode");
     if (flowSel && flowSel.options.length >= 4) {
       flowSel.options[0].textContent = tr.flowSport;
@@ -458,7 +464,7 @@ export function createSettingsUi({
     });
     $("chk-auto-follow-pick").addEventListener("change", (e) => {
       prefs.autoFollowPick = e.target.checked;
-      localStorage.setItem("arena_auto_follow_pick", String(prefs.autoFollowPick));
+      localStorage.setItem("arena_auto_follow_pick_v2", String(prefs.autoFollowPick));
       onSyncPartnerConfig?.();
     });
     $("sel-stt-mode")?.addEventListener("change", (e) => {

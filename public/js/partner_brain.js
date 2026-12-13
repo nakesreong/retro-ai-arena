@@ -25,6 +25,7 @@ import {
 import { GambitEngine } from "./brain/gambit_engine.js";
 import { buildMacroSteps } from "./brain/combat_macros.js";
 import { FinisherEngine, pickFinisherForFighter } from "./brain/finisher_engine.js";
+import { PolicyRuntime } from "./brain/policy_runtime.js";
 
 export { TACTIC_LABELS, MOOD_LABELS, GAMBIT_CATALOG, SPECIAL_MOVES, formatMoveInputForP1 };
 
@@ -39,6 +40,7 @@ export class PartnerBrain {
     onGambitUpdate,
     onArenaEvent,
     onFightersChange,
+    onPolicyChange,
     getP1KeyLabels,
     getRamSnapshot
   }) {
@@ -51,6 +53,7 @@ export class PartnerBrain {
     this.onGambitUpdate = onGambitUpdate;
     this.onArenaEvent = onArenaEvent;
     this.onFightersChange = onFightersChange;
+    this.onPolicyChange = onPolicyChange;
     this.getP1KeyLabels = getP1KeyLabels;
     this.getRamSnapshot = getRamSnapshot;
 
@@ -72,7 +75,7 @@ export class PartnerBrain {
 
     this.flowMode = "sport";
     this.autoJoinP2 = true;
-    this.autoFollowPick = true;
+    this.autoFollowPick = false;
     this.p1WinStreak = 0;
     this.p2WinStreak = 0;
     this.teachingPauseUntil = 0;
@@ -120,6 +123,8 @@ export class PartnerBrain {
       onArenaEvent: (type, payload) => this.onArenaEvent?.(type, payload),
       onPushEvent: (ev) => this._pushEvent(ev)
     });
+
+    this.policyRuntime = new PolicyRuntime();
 
     this.cortexProvider = "agent";
     this.apiKey = "";
@@ -421,13 +426,23 @@ export class PartnerBrain {
     return null;
   }
 
-  _pickHonestP2SpecialKey() {
-    if (!this.p2FighterId) return null;
+  getP2RunnableSpecials() {
+    if (!this.p2FighterId) return [];
     const fighter = findFighterByQuery(this.p2FighterId, this.romName);
-    if (!fighter) return null;
-    const runnable = (fighter.specials || []).filter((m) => Array.isArray(m.steps) && m.steps.length > 0);
-    if (!runnable.length) return null;
-    return pick(runnable).key;
+    if (!fighter) return [];
+    return (fighter.specials || [])
+      .filter((m) => Array.isArray(m.steps) && m.steps.length > 0 && m.key)
+      .map((m) => m.key);
+  }
+
+  getPolicyStatus() {
+    return this.policyRuntime.getStatus();
+  }
+
+  _pickHonestP2SpecialKey() {
+    const keys = this.getP2RunnableSpecials();
+    if (!keys.length) return null;
+    return pick(keys);
   }
 
   async performSpecial(moveId, facesLeft = true) {
@@ -559,8 +574,12 @@ export class PartnerBrain {
     this.menuCopilot.onInMatchTick();
 
     if (!this.wasInMatch || vision.roundReset) {
+      const isNewMatch = !this.wasInMatch;
       this.wasInMatch = true;
       this.finisherEngine.resetMatch();
+      if (this.policyRuntime.onRoundReset(isNewMatch)) {
+        this.onPolicyChange?.(this.policyRuntime.getStatus());
+      }
       this.recentJumps = 0;
       this.consecutiveHitsTaken = 0;
       this.consecutiveHitsLanded = 0;
@@ -614,6 +633,41 @@ export class PartnerBrain {
     } else if (this.holdStillGuard) {
       this.holdStillGuard = false;
       this._release("BLK");
+    }
+
+    // Freehand Programmable Cerebellum (v25): if Prefrontal hot-loaded a custom JS combat policy,
+    // let Prefrontal's own decide(v, tel, fighter, mem, helpers) drive actions, custom combos, finishers & pacing!
+    if (this.policyRuntime.isActive()) {
+      const decision = this.policyRuntime.evaluate(vision, this.lastTelemetry, {
+        p1Id: this.p1FighterId,
+        p1Name: this.p1Fighter,
+        p2Id: this.p2FighterId,
+        p2Name: this.p2Fighter,
+        specials: this.getP2RunnableSpecials()
+      });
+      if (decision) {
+        if (decision.mood) this.setMood(decision.mood);
+        if (decision.finisher) this.finisherEngine.queueFinisher(decision.finisher);
+        const policyDelay = decision.nextDelayMs ?? (75 + Math.random() * 65);
+        this.nextThinkAt = now + policyDelay;
+
+        if (decision.steps) {
+          this.lastMove = "policy:steps";
+          this._runRelativeSteps(decision.steps, vision.p2FacesLeft);
+          return;
+        }
+        if (decision.action) {
+          if (decision.action === "wait" || decision.action === "idle") {
+            return;
+          }
+          if (decision.action.startsWith("special:")) {
+            this.performSpecial(decision.action.slice("special:".length), vision.p2FacesLeft);
+            return;
+          }
+          this.performMacro(decision.action, vision.p2FacesLeft);
+          return;
+        }
+      }
     }
 
     const baseProf = DIFFICULTY_PROFILES[this.difficulty] || DIFFICULTY_PROFILES.kitten;
@@ -966,7 +1020,7 @@ export class PartnerBrain {
       case "claim_p2":
         this.setEnabled(true);
         this.autoJoinP2 = cmd.autoJoinP2 !== undefined ? Boolean(cmd.autoJoinP2) : true;
-        this.autoFollowPick = cmd.autoFollow !== undefined ? Boolean(cmd.autoFollow) : true;
+        this.autoFollowPick = cmd.autoFollow !== undefined ? Boolean(cmd.autoFollow) : false;
         if (cmd.flow) this.setFlowMode(cmd.flow);
         if (
           cmd.pressStart === true &&
@@ -1036,6 +1090,31 @@ export class PartnerBrain {
           }
         }
         this.finisherEngine.queueFinisher(kind);
+        break;
+      }
+      case "set_policy": {
+        const res = this.policyRuntime.load(cmd);
+        const status = this.policyRuntime.getStatus();
+        this.onPolicyChange?.(status);
+        this._pushEvent(res.ok ? `policy_armed(${status.name})` : "policy_compile_err");
+        this.onArenaEvent?.("policy_loaded", {
+          ok: res.ok,
+          id: status.id,
+          name: status.name,
+          secret: status.secret,
+          fighter: status.fighter,
+          error: res.ok ? null : res.error
+        });
+        if (res.ok && cmd.say) this._say(String(cmd.say), true);
+        break;
+      }
+      case "clear_policy": {
+        this.policyRuntime.clear();
+        const status = this.policyRuntime.getStatus();
+        this.onPolicyChange?.(status);
+        this._pushEvent("policy_cleared");
+        this.onArenaEvent?.("policy_cleared", {});
+        if (cmd.say) this._say(String(cmd.say), true);
         break;
       }
     }

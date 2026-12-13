@@ -81,6 +81,7 @@
           <span id="tactic-badge" class="tactic-badge">READY</span>
           <span id="mood-badge" class="mood-badge">🎯 Sharp</span>
           <span id="gambit-badge" class="gambit-badge hidden">🎯 TRAP</span>
+          <span id="policy-badge" class="policy-badge hidden" title="Live AI-authored combat policy active">🧠 POLICY</span>
           <span id="cortex-badge" class="cortex-badge">LOCAL CORTEX</span>
         </div>
         <p id="partner-quip" class="partner-quip">Drop a Sega MD or PS1 fighting ROM — your AI partner is warming up on Player 2!</p>
@@ -418,21 +419,29 @@
         </div>
 
         <div class="setting-block">
-          <label for="sel-flow-mode" id="lbl-flow-mode">🎯 Sparring Flow & Auto-2P Copilot</label>
-          <select id="sel-flow-mode" class="input-full">
-            <option value="sport">Sport (Dynamic Ebb &amp; Flow — fierce streaks &amp; fair comebacks)</option>
-            <option value="predator">Predator (Full Competitive Pressure)</option>
-            <option value="mentor">Sensei / Mentor (Calm Show-and-Teach)</option>
-            <option value="fixed">Fixed (Strict Selected Difficulty)</option>
-          </select>
+          <label id="lbl-flow-mode">🎯 Freehand Agent &amp; Auto-2P Copilot</label>
+          <div id="freehand-agent-banner" class="freehand-banner">
+            Freehand Agent Mode: your AI partner decides when to pick fighters, sets match pacing, and hot-loads custom combat policies live without rigid rails.
+          </div>
           <label class="checkbox-row">
             <input type="checkbox" id="chk-auto-join-p2" checked />
-            <span id="chk-auto-join-label">Auto-claim Player 2 on game boot & post-match Continue</span>
+            <span id="chk-auto-join-label">Auto-claim Player 2 on game boot &amp; post-match Continue</span>
           </label>
-          <label class="checkbox-row">
-            <input type="checkbox" id="chk-auto-follow-pick" checked />
-            <span id="chk-auto-follow-label">Wait for Player 1's fighter pick, then follow-pick right behind</span>
-          </label>
+          <details id="offline-presets-details" class="offline-presets-details">
+            <summary id="lbl-offline-presets">Offline / Fallback Reflex Presets</summary>
+            <div class="offline-presets-body">
+              <select id="sel-flow-mode" class="input-full">
+                <option value="sport">Sport (Dynamic Ebb &amp; Flow — fierce streaks &amp; fair comebacks)</option>
+                <option value="predator">Predator (Full Competitive Pressure)</option>
+                <option value="mentor">Sensei / Mentor (Calm Show-and-Teach)</option>
+                <option value="fixed">Fixed (Strict Selected Difficulty)</option>
+              </select>
+              <label class="checkbox-row">
+                <input type="checkbox" id="chk-auto-follow-pick" />
+                <span id="chk-auto-follow-label">Wait for Player 1's fighter pick, then follow-pick right behind</span>
+              </label>
+            </div>
+          </details>
           <div class="manual-p2-row">
             <span id="lbl-manual-p2" class="setting-note">Manual 2P fallback (for exotic ROMs):</span>
             <div class="manual-p2-btns">

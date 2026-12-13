@@ -87,7 +87,7 @@ const prefs = {
   customModel: localStorage.getItem("arena_custom_model") || "",
   streamFrames: localStorage.getItem("arena_stream_frames") !== "false",
   autoJoinP2: localStorage.getItem("arena_auto_join_p2") !== "false",
-  autoFollowPick: localStorage.getItem("arena_auto_follow_pick") !== "false",
+  autoFollowPick: localStorage.getItem("arena_auto_follow_pick_v2") === "true",
   flowMode: localStorage.getItem("arena_flow_mode") || "sport",
   sttMode: localStorage.getItem("arena_stt_mode") || "auto",
   sttLang: localStorage.getItem("arena_stt_lang") || "auto",
@@ -193,6 +193,24 @@ const moveRail = createMoveRail({
   }
 });
 
+function updatePolicyBadge(status) {
+  const el = $("policy-badge");
+  if (!el) return;
+  if (!status || !status.active || status.disabledByErrors) {
+    el.classList.add("hidden");
+    return;
+  }
+  const tr = t();
+  el.classList.remove("hidden");
+  if (status.secret) {
+    el.textContent = tr.policyArmed;
+    el.title = tr.policyTooltipSecret;
+  } else {
+    el.textContent = `🧠 ${(status.name || "POLICY").toUpperCase()}`;
+    el.title = status.intent || tr.policyTooltipSecret;
+  }
+}
+
 function sendVirtualPad(type, rpBtn, player) {
   if (!nostalgist) return;
   if (type === "keydown" && isPaused) return;
@@ -226,6 +244,7 @@ const partner = new PartnerBrain({
     bridge.send({ kind: "gambit_event", payload: ev });
   },
   onArenaEvent: (eventType, payload = {}) => bridge.send({ kind: "arena_event", eventType, payload }),
+  onPolicyChange: (status) => updatePolicyBadge(status),
   onFightersChange: ({ p1Id, p1Name, p2Id, source }) => {
     if (p1Id) p1FighterId = p1Id;
     if (p1Name) {
@@ -342,6 +361,7 @@ const settingsUi = createSettingsUi({
     updateWakeButtonUi();
     updateVoiceToggleUi();
     chatPanel.updateMoodBadge(partner.mood);
+    updatePolicyBadge(partner.getPolicyStatus());
   },
   onRefreshServerInfo: () => refreshServerInfo(),
   onRenderMoveAndLegend: () => {
@@ -819,6 +839,9 @@ function onVisionTick() {
           p1FighterHint: partner.p1Fighter,
           p1Fighter: partner.p1FighterId,
           p2Fighter: partner.p2FighterId || partner.p2Fighter,
+          p2AvailableSpecials: partner.getP2RunnableSpecials(),
+          pendingFighter: partner.menuCopilot.pendingFighter || null,
+          policy: partner.getPolicyStatus(),
           lastTaunt: partnerQuipEl.textContent,
           recentEvents: partner.recentEvents
         }
