@@ -3,7 +3,7 @@ name: retro_ai_arena_partner
 description: Play classic Sega Mega Drive & PlayStation 1 fighting games live on Player 2 against your human coding partner via Retro AI Arena's localhost bridge, with a three-tier cascaded brain, Corpus Callosum shared memory, direct WASM RAM telemetry, and cross-session RIVALRY_MEMORY.md persistence.
 ---
 
-# Retro AI Arena — Live AI Partner Skill (v23.1)
+# Retro AI Arena — Live AI Partner Skill (v24)
 
 Use this skill whenever your user wants to take a break and spar with you in a classic 16-bit or 32-bit fighting game (**Mortal Kombat Trilogy**, **UMKT**, **Tekken**, etc.) running locally at `http://localhost:8765`.
 
@@ -16,12 +16,13 @@ For exact copy-paste subagent launch briefs (Tier 1 Fast Pilot + Tier 2 Parallel
 Retro AI Arena splits real-time fighting across three parallel layers linked by a shared working-memory bus (`server/event_bus.js`) so all layers act as **one unified mind**:
 
 - **Tier 0 — Browser Cerebellum (`partner_brain.js` + `brain/*` + `menu_copilot.js`, ~50 ms, 0 tokens):** Executes frame-accurate 6-button inputs, guards, combos, honest character specials, and **live Fatalities, Friendships, Babalities, Animalities, and Stage Fatalities** (`brain/finisher_engine.js`) on Player 2 with humane reaction latency. Runs in **Zero-GPU-Readback** mode on PS1 MK Trilogy, freezes cleanly during in-game pauses (`vision.screenStatic`), and suspends completely during Arcade Tower `TOWER_P1_VS_CPU` matches (`p2Human === false`).
-- **Tier 1 — Fast Sensory & Real-Time Pilot (Lightweight subagent, e.g. Flash / Haiku — ZERO screenshots):**
+- **Tier 1 — Fast Sensory & Real-Time Pilot (`flash_lite` / `haiku` — ZERO screenshots):**
   - Long-polls via `node scripts/arena_cli.mjs poll fast --since <seq> --ver <stateVer>`.
-  - Delivers short in-round commentary (1 punchy sentence on verified specials, big swings, or finisher attempts), `< 2s` responses to quick combat pings, and immediate gamepad controls (`p2_start`, `hold_still`, `pause`).
+  - Delivers ultra-fast (`< 1s`), punchy 1-sentence in-round commentary on verified specials, big swings, or finisher attempts, `< 2s` responses to quick combat pings, and immediate gamepad controls (`p2_start`, `hold_still`, `pause`).
   - If `player_chat` carries `autoRoutedToPrefrontal: true`, Prefrontal was already woken in `0 ms` — Fast Pilot does NOT answer over Prefrontal or double-escalate.
   - Never summarizes `round_end` / `match_exited` and never announces a fighter before RAM confirms `VS_SCREEN` / `ROUND_INTRO`.
-- **Tier 2 — Parallel Prefrontal Cortex (Full reasoning model — rolling context + between matches):**
+- **Tier 2 — Parallel Prefrontal Cortex (`inherit` from Dedicated Gaming Tab — rolling context + between matches):**
+  - **Split-Tab Best Practice:** Run live games in a dedicated IDE tab set to a fast, conversational reasoning model (e.g., `Carbon Medium` / `Sonnet`), keeping heavy coding models (`Neon Extra High` / `Opus`) in a separate development tab. Because Tier 2 uses `inherit`, it automatically picks up the Gaming Tab's responsive conversational model.
   - Long-polls via `node scripts/arena_cli.mjs poll prefrontal --since <seq> --ver <stateVer>`.
   - Owns deliberate counter-picks (`pick_fighter` via RAM BFS), explicit intensity (`predator` / `sport` / `mentor` / `fixed`), Finisher commands, deep conversation, `fighterStats` resonance review, Cerebellum reflex tuning, and `RIVALRY_MEMORY.md` chronicles.
 - **Corpus Callosum (`recentChat` + `cortexBoard` + Atomic Anti-Echo Gate):**
@@ -38,9 +39,10 @@ Every response from `GET /api/events/wait` (or `arena_cli.mjs poll`) includes `s
 
 **Mandatory Rules:**
 1. **RAM Before Speech:** Never announce which fighter you picked until `liveNow.ramScreen` is `VS_SCREEN`, `ROUND_INTRO`, or `FIGHTING` (or RAM confirms `p2Fighter`). If `liveNow.winnerStays === "p2"`, the defending champion stays locked on 2P automatically — do NOT send `pick_fighter` or announce a different fighter.
-2. **Temporal Grounding:** Compare `event.ageSec` and `liveNow` before speaking. If an event occurred 3+ seconds ago or `liveNow.phase` already changed, speak in past tense.
-3. **Phase Guards:** Include `"validOnlyInPhase": "IN_ROUND"` on combat commands (`set_gambit`, `special`, `macro`, `show_move`) and `"validOnlyInPhase": "OUT_OF_MATCH"` on menu picks (`pick_fighter`, `p2_steps`, `p2_pick`).
-4. **Tower Isolation:** In `TOWER_P1_VS_CPU` (`p2Human === false`), you are spectating Player 1 against the arcade CPU — do NOT take credit for CPU rounds or arm combat gambits.
+2. **Match Score vs Round Score:** Always headline the score in chat using **`matchScore` (full best-of-3 sets won)** — never report raw round totals (`seriesScore`) as if they were full games! Keep `seriesScore` / `roundsPlayed` / `currentSet` for per-round detail and memory chronicles.
+3. **Temporal Grounding:** Compare `event.ageSec` and `liveNow` before speaking. If an event occurred 3+ seconds ago or `liveNow.phase` already changed, speak in past tense.
+4. **Phase Guards:** Include `"validOnlyInPhase": "IN_ROUND"` on combat commands (`set_gambit`, `special`, `macro`, `show_move`). For fighter selection, `node scripts/arena_cli.mjs pick <fighter>` works across phases — if called before `CHAR_SELECT`, `MenuCopilot` queues `pendingFighter` and locks it automatically the instant `CHAR_SELECT` opens without random auto-follow interference.
+5. **Tower Isolation:** In `TOWER_P1_VS_CPU` (`p2Human === false`), you are spectating Player 1 against the arcade CPU — do NOT take credit for CPU rounds or arm combat gambits.
 
 ---
 
@@ -61,14 +63,14 @@ node scripts/arena_cli.mjs say --source prefrontal --topic lore \
   --text "Edenian civil war — Jade stayed loyal to Kitana while Rain sided with Shao Kahn." \
   --board '{"loreMode":true,"markLorePair":"jade|rain"}'
 
-# Pick an exact fighter via closed-loop PS1 RAM BFS (32 slots, zero screenshots, ~0.8s)
+# Pick an exact fighter via closed-loop PS1 RAM BFS (pre-queues automatically if called before CHAR_SELECT!)
 node scripts/arena_cli.mjs pick kung_lao
 
 # Queue or fire a pro Finisher on FINISH HIM (fatality|friendship|babality|animality|stage|auto)
 node scripts/arena_cli.mjs finisher fatality --say "Watch this!"
 
 # Send any raw Local Agent Bridge command (claim_p2, pause, set_gambit, hold_still, show_move, set_flow, tactic, load_rom)
-node scripts/arena_cli.mjs cmd '{"type":"claim_p2","autoJoinP2":true,"autoFollow":true,"flow":"sport"}'
+node scripts/arena_cli.mjs cmd '{"type":"claim_p2","autoJoinP2":true,"autoFollow":true,"flow":"predator"}'
 node scripts/arena_cli.mjs cmd '{"type":"pause","paused":true}'
 node scripts/arena_cli.mjs cmd '{"type":"hold_still","durationSec":14,"guard":false}'
 node scripts/arena_cli.mjs cmd '{"type":"set_gambit","validOnlyInPhase":"IN_ROUND","id":"anti_sweep_punish","durationSec":12}'

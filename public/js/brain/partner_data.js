@@ -2,34 +2,34 @@
 
 export const DIFFICULTY_PROFILES = {
   kitten: {
-    minDelayMs: 250,
-    maxDelayMs: 410,
-    blockChance: 0.18,
-    antiAirChance: 0.18,
-    specialChance: 0.22,
-    comboChance: 0.12,
-    autoGambitChance: 0.08,
-    idleChance: 0.18
+    minDelayMs: 240,
+    maxDelayMs: 390,
+    blockChance: 0.20,
+    antiAirChance: 0.20,
+    specialChance: 0.24,
+    comboChance: 0.16,
+    autoGambitChance: 0.10,
+    idleChance: 0.16
   },
   balanced: {
-    minDelayMs: 165,
-    maxDelayMs: 275,
-    blockChance: 0.38,
-    antiAirChance: 0.38,
-    specialChance: 0.34,
-    comboChance: 0.34,
-    autoGambitChance: 0.28,
-    idleChance: 0.08
+    minDelayMs: 135,
+    maxDelayMs: 235,
+    blockChance: 0.46,
+    antiAirChance: 0.48,
+    specialChance: 0.42,
+    comboChance: 0.46,
+    autoGambitChance: 0.36,
+    idleChance: 0.04
   },
   fierce: {
-    minDelayMs: 95,
-    maxDelayMs: 175,
-    blockChance: 0.60,
-    antiAirChance: 0.65,
-    specialChance: 0.50,
-    comboChance: 0.62,
-    autoGambitChance: 0.55,
-    idleChance: 0.02
+    minDelayMs: 62,
+    maxDelayMs: 120,
+    blockChance: 0.72,
+    antiAirChance: 0.80,
+    specialChance: 0.65,
+    comboChance: 0.78,
+    autoGambitChance: 0.68,
+    idleChance: 0.0
   }
 };
 

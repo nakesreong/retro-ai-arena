@@ -62,7 +62,7 @@ export class PartnerBrain {
     this.partnerName = "Partner AI";
     this.persona = "playful";
     this.customPrompt = "";
-    this.difficulty = "kitten";
+    this.difficulty = "balanced";
     this.selectedTactic = "adaptive";
     this.activeTactic = "playful";
     this.p1Fighter = "Kung Lao";
@@ -625,7 +625,7 @@ export class PartnerBrain {
     // "sport" only sharpens focus when P1 is on a streak, NEVER secretly nerfs block or slows reflexes when P2 leads!
     if (this.flowMode === "predator") {
       prof = DIFFICULTY_PROFILES.fierce;
-      flowSpeedMul = 0.90;
+      flowSpeedMul = 0.84;
     } else if (this.flowMode === "mentor") {
       prof = {
         ...baseProf,
@@ -670,69 +670,110 @@ export class PartnerBrain {
 
   _chooseReflexMove(v, prof, tel) {
     const tactic = this.selectedTactic === "adaptive" ? this.activeTactic : this.selectedTactic;
+    const isPredator = this.flowMode === "predator" || this.difficulty === "fierce";
     const sweeps10s = tel?.p1Habits10s?.sweeps || 0;
     const blockRatio = tel?.p1Stats?.blockRatio ?? 0.25;
     const p1LowBlockHabit = ((tel?.p1Stats?.punches || 0) + (tel?.p1Stats?.kicks || 0)) >= 8 && blockRatio < 0.14;
 
     const rt = this.reflexTuning;
-    const effAntiAir = Math.min(0.92, prof.antiAirChance * (rt.antiAirAggression || 1.0));
-    const effBlock = Math.min(0.82, prof.blockChance * (rt.blockRespectFactor || 1.0));
-    const effSpecial = Math.min(0.88, prof.specialChance * (rt.specialFrequency || 1.0));
+    const effAntiAir = Math.min(0.94, prof.antiAirChance * (rt.antiAirAggression || 1.0));
+    const effBlock = Math.min(0.86, prof.blockChance * (rt.blockRespectFactor || 1.0));
+    const effSpecial = Math.min(0.90, prof.specialChance * (rt.specialFrequency || 1.0));
+    const act = v.p1ActionInfo || null;
 
+    // 1. Live RAM hit-confirm / stun capitalization: when P1 is stunned or reeling, press the advantage!
+    if (act?.isHitstun && v.distance !== "far" && Math.random() < Math.min(0.94, prof.comboChance + 0.16)) {
+      if (v.distance === "close") return Math.random() < 0.62 ? "pressure_chain" : "uppercut";
+      return Math.random() < 0.65 ? "run_in_combo" : "sweep_rush";
+    }
+
+    // 2. Anti-air intercept against jumping P1
     if (v.p1Airborne && v.distance !== "far") {
-      if (Math.random() < (tactic === "anti_air" ? Math.min(0.92, effAntiAir + 0.22) : effAntiAir)) {
-        return Math.random() < 0.72 ? "uppercut" : "roundhouse";
+      if (Math.random() < (tactic === "anti_air" ? Math.min(0.95, effAntiAir + 0.18) : effAntiAir)) {
+        return Math.random() < 0.76 ? "uppercut" : "roundhouse";
       }
       if (Math.random() < effBlock) return "block";
     }
 
+    // 3. Live RAM incoming threat reads (sweep / projectile / heavy special like Wrath Hammer)
+    if (act?.isSweep && v.distance !== "far" && Math.random() < effBlock) {
+      return Math.random() < (rt.crouchPunishBias ?? 0.68) ? "crouch_punish" : "jumpkick_sweep";
+    }
+    if (act?.isProjectile && v.distance !== "close" && Math.random() < effBlock * 0.92) {
+      if (v.distance === "mid" && Math.random() < 0.58) return "jump_kick";
+      if (Math.random() < 0.55) {
+        const honestKey = this._pickHonestP2SpecialKey();
+        if (honestKey) return `special:${honestKey}`;
+      }
+      return "block";
+    }
+    if ((act?.isSpecial || act?.isUppercut) && v.distance !== "far" && Math.random() < effBlock) {
+      return v.distance === "close" ? "block_counter" : "block";
+    }
+
+    // 4. Corner escape urgency
     const p2Cornered = v.p2X > 0.82 || v.p2X < 0.18;
     if (p2Cornered && v.distance === "close" && Math.random() < (rt.cornerEscapeUrgency || 0.35)) {
       return Math.random() < 0.65 ? "corner_escape" : "uppercut";
     }
 
+    // 5. Close range exchange
     if (v.distance === "close") {
-      if (tactic === "defensive" && Math.random() < 0.55) {
-        return sweeps10s >= 2 ? "crouch_punish" : "crouch_block";
+      if (tactic === "defensive" && Math.random() < 0.52) {
+        return sweeps10s >= 2 ? "crouch_punish" : "block_counter";
       }
       if (sweeps10s >= 2 && Math.random() < effBlock) {
         return Math.random() < (rt.crouchPunishBias ?? 0.68) ? "crouch_punish" : "jumpkick_sweep";
       }
       if (v.p1Motion > 0.35 && Math.random() < effBlock) {
+        if (isPredator && Math.random() < 0.62) return "block_counter";
         return Math.random() < 0.55 ? "crouch_block" : "block";
       }
       const r = Math.random();
-      if (tactic === "playful" && r < 0.16) return "retreat";
-      if ((p1LowBlockHabit || tactic === "aggro") && r < Math.min(0.9, prof.comboChance * (rt.rushNoBlockBias || 1.0))) {
-        return Math.random() < 0.65 ? "combo" : "uppercut";
+      if (!isPredator && tactic === "playful" && r < 0.14) return "retreat";
+      if ((p1LowBlockHabit || tactic === "aggro" || isPredator) && r < Math.min(0.92, prof.comboChance * (rt.rushNoBlockBias || 1.0))) {
+        if (r < 0.34) return "pressure_chain";
+        if (r < 0.62) return "combo";
+        if (r < 0.82) return "uppercut";
+        const honestKey = this._pickHonestP2SpecialKey();
+        return honestKey ? `special:${honestKey}` : "sweep";
       }
       if (r < 0.24) return "sweep";
       if (r < 0.44) return "uppercut";
-      if (r < 0.62) return "combo";
+      if (r < 0.64) return "combo";
       if (r < 0.78) return "poke_lp";
       if (r < 0.90) return "throw";
       return "roundhouse";
     }
 
+    // 6. Mid range footsies & pressure entry
     if (v.distance === "mid") {
       const r = Math.random();
       if (tactic === "zoner") {
-        if (r < 0.42) return Math.random() < 0.55 ? "projectile_bf" : "fake_fireball_block";
-        if (r < 0.65) return "retreat";
-        return "sweep";
+        if (r < 0.48) {
+          const honestKey = this._pickHonestP2SpecialKey();
+          return honestKey ? `special:${honestKey}` : Math.random() < 0.55 ? "projectile_bf" : "fake_fireball_block";
+        }
+        if (!isPredator && r < 0.68) return "retreat";
+        return "sweep_rush";
       }
-      if (tactic === "aggro" || p1LowBlockHabit) {
-        if (r < 0.36) return "run_in_combo";
-        if (r < 0.62) return sweeps10s >= 1 ? "jumpkick_sweep" : "jump_kick";
-        if (r < 0.84) return "sweep_rush";
+      if (tactic === "aggro" || p1LowBlockHabit || isPredator) {
+        if (r < 0.30) return "pressure_chain";
+        if (r < 0.52) return "run_in_combo";
+        if (r < 0.70) {
+          const honestKey = this._pickHonestP2SpecialKey();
+          if (honestKey) return `special:${honestKey}`;
+          return sweeps10s >= 1 ? "jumpkick_sweep" : "jump_kick";
+        }
+        if (r < 0.88) return sweeps10s >= 1 ? "jumpkick_sweep" : "sweep_rush";
         return "run_in";
       }
       if (tactic === "defensive") {
-        if (r < 0.40) return sweeps10s >= 1 ? "crouch_punish" : "block";
+        if (r < 0.42) return sweeps10s >= 1 ? "crouch_punish" : "block_counter";
         if (r < 0.68) return "retreat";
         return "sweep";
       }
-      if (r < effSpecial * 0.75) {
+      if (r < effSpecial * 0.78) {
         const honestKey = this._pickHonestP2SpecialKey();
         if (honestKey) return `special:${honestKey}`;
         return pick(["projectile_bf", "projectile_df", "teleport"]);
@@ -740,21 +781,22 @@ export class PartnerBrain {
       if (r < 0.48) return "sweep_rush";
       if (r < 0.72) return "jumpkick_sweep";
       if (r < 0.90) return "run_in_combo";
-      return this.flowMode !== "predator" && this.difficulty === "kitten" ? "taunt" : "advance";
+      return !isPredator && this.difficulty === "kitten" ? "taunt" : "advance";
     }
 
+    // 7. Far range closing & fighter specials
     const r = Math.random();
     if (tactic === "zoner") {
       const honestKey = this._pickHonestP2SpecialKey();
-      if (honestKey && Math.random() < 0.65) return `special:${honestKey}`;
+      if (honestKey && Math.random() < 0.75) return `special:${honestKey}`;
       return pick(["projectile_bf", "projectile_df", "fake_fireball_block"]);
     }
-    if (r < effSpecial * 0.65) {
+    if (r < effSpecial * 0.72) {
       const honestKey = this._pickHonestP2SpecialKey();
       if (honestKey) return `special:${honestKey}`;
       return pick(["projectile_bf", "projectile_df", "teleport"]);
     }
-    if (r < 0.72) return this.flowMode === "predator" || this.difficulty === "fierce" || tactic === "aggro" ? "run_in" : "advance";
+    if (r < 0.78) return isPredator || tactic === "aggro" ? "run_in" : "advance";
     return "jump_kick";
   }
 
@@ -777,7 +819,9 @@ export class PartnerBrain {
       } else if (vision.distance === "far") {
         nextTactic = Math.random() < 0.45 ? "zoner" : "aggro";
       } else {
-        nextTactic = pick(["aggro", "playful", "zoner", "defensive"]);
+        nextTactic = this.flowMode === "predator" || this.difficulty === "fierce"
+          ? pick(["aggro", "aggro", "zoner", "anti_air"])
+          : pick(["aggro", "playful", "zoner", "defensive"]);
       }
     } else {
       nextTactic = this.selectedTactic;

@@ -285,6 +285,7 @@ export function allocateP2KeyMap(p1KeyMap) {
   used.add("m"); // Keep M (movelist) hotkey free
   used.add("p"); // Keep P (pause) hotkey free — NEVER collide with P2 START!
   used.add("t"); // Keep T (arena chat) hotkey free
+  used.add("v"); // Keep V (Push-to-Talk microphone) hotkey free
   const free = P2_CANDIDATE_POOL.filter((k) => !used.has(k));
   const map = {};
   ACTIONS_ORDER.forEach((act, idx) => {

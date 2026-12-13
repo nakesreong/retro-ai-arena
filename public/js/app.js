@@ -24,6 +24,7 @@ import { createBridgeClient } from "./bridge_client.js";
 import { createChatPanel } from "./ui/chat_panel.js";
 import { createMoveRail } from "./ui/move_rail.js";
 import { createSettingsUi } from "./ui/settings_ui.js";
+import { createVoiceInput } from "./ui/voice_input.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -87,7 +88,12 @@ const prefs = {
   streamFrames: localStorage.getItem("arena_stream_frames") !== "false",
   autoJoinP2: localStorage.getItem("arena_auto_join_p2") !== "false",
   autoFollowPick: localStorage.getItem("arena_auto_follow_pick") !== "false",
-  flowMode: localStorage.getItem("arena_flow_mode") || "sport"
+  flowMode: localStorage.getItem("arena_flow_mode") || "sport",
+  sttMode: localStorage.getItem("arena_stt_mode") || "auto",
+  sttLang: localStorage.getItem("arena_stt_lang") || "auto",
+  ttsProvider: localStorage.getItem("arena_tts_provider") || "gemini",
+  ttsModel: localStorage.getItem("arena_tts_model") || "gemini-3.8-flash-lite-tts",
+  ttsVoice: localStorage.getItem("arena_tts_voice") || "Charon"
 };
 
 let nostalgist = null;
@@ -349,7 +355,31 @@ const settingsUi = createSettingsUi({
   onFocusCanvas: () => { if (nostalgist) emuCanvas.focus(); }
 });
 
+const voiceInput = createVoiceInput({
+  prefs,
+  els: {
+    btnMicPtt: $("btn-mic-ptt")
+  },
+  voice,
+  onTranscript: async (text) => {
+    commentaryRail?.classList.remove("hidden");
+    $("btn-feed-toggle")?.classList.add("active");
+    await chatPanel.sendPlayerChat(text);
+  },
+  onStatus: (msg) => {
+    if (partnerQuipEl && msg) partnerQuipEl.textContent = msg;
+  },
+  onFocusCanvas: () => { if (nostalgist) emuCanvas.focus(); }
+});
+
 function syncPartnerConfig() {
+  voice.configure({
+    lang: prefs.lang,
+    provider: prefs.ttsProvider,
+    ttsModel: prefs.ttsModel,
+    ttsVoice: prefs.ttsVoice,
+    apiKey: prefs.apiKey
+  });
   partner.configure({
     system: activeSystem,
     lang: prefs.lang,
@@ -614,6 +644,12 @@ function onVisionTick() {
     lastRamP1Hp = ram.p1Hp;
     lastRamP2Hp = ram.p2Hp;
 
+    const p1Attacking = Boolean(ram.p1Action && !ram.p1ActionInfo?.isHitstun);
+    const p2Attacking = Boolean(ram.p2Action && !ram.p2ActionInfo?.isHitstun);
+    const p1HighThreat = Boolean(
+      ram.p1ActionInfo?.isSpecial || ram.p1ActionInfo?.isSweep || ram.p1ActionInfo?.isUppercut || ram.p1ActionInfo?.isProjectile
+    );
+
     v = {
       inMatch: ram.inMatch,
       phase: ram.phase,
@@ -629,8 +665,11 @@ function onVisionTick() {
       distance: ram.distance,
       p1Airborne: ram.p1Airborne,
       p2FacesLeft: ram.p2FacesLeft,
-      p1Motion: 0,
-      p2Motion: 0,
+      p1Motion: p1Attacking ? (p1HighThreat ? 0.88 : 0.56) : 0.05,
+      p2Motion: p2Attacking ? 0.62 : 0.05,
+      p1Action: ram.p1Action || 0,
+      p1ActionInfo: ram.p1ActionInfo || null,
+      p2ActionInfo: ram.p2ActionInfo || null,
       screenStatic: false,
       roundReset: ram.roundReset,
       roundEnded: ram.roundEnded,
@@ -727,6 +766,8 @@ function onVisionTick() {
           winner: v.roundWinner,
           p1Hp: v.p1Hp,
           p2Hp: v.p2Hp,
+          p1Wins: ram.supported ? ram.p1Wins : null,
+          p2Wins: ram.supported ? ram.p2Wins : null,
           p1Stats: telPacket.p1Stats
         }
       });
@@ -812,6 +853,10 @@ async function refreshServerInfo() {
     const info = await resp.json();
     romLoader.setServerBiosFiles(info.biosFiles || []);
     settingsUi.renderBiosStatus();
+    if (info.voice) {
+      voiceInput.setServerAvailable(Boolean(info.voice.sttScriptAvailable));
+      settingsUi.renderVoiceStatus(info.voice);
+    }
     if (typeof info.agentActive === "boolean") {
       agentActive = info.agentActive;
       updateWakeButtonUi();
@@ -1011,6 +1056,7 @@ function bindUiEvents() {
 
   moveRail.bindEvents();
   settingsUi.bindEvents();
+  voiceInput.bindEvents();
 
   const releaseAllStuckInputs = () => {
     if (nostalgist && telemetry.heldActions.size > 0) {
@@ -1066,6 +1112,9 @@ function bindUiEvents() {
         e.preventDefault();
         setPausedState(!isPaused);
       }
+      else if (e.code === "KeyV" && settingsModal.classList.contains("hidden")) {
+        voiceInput.handleKeyDown(e);
+      }
       else if (e.code === "KeyT" && settingsModal.classList.contains("hidden") && arenaChatInput) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -1083,6 +1132,7 @@ function bindUiEvents() {
       return;
     }
     if (e.isTrusted) {
+      if (e.code === "KeyV") voiceInput.handleKeyUp(e);
       const p1Act = codeToP1Action.get(e.code);
       if (p1Act) telemetry.onP1ActionUp(p1Act);
     }

@@ -35,7 +35,18 @@ This playbook explains how an IDE coding agent (**Google Antigravity**, **Claude
 
 ---
 
-## Step 1: Coordinator Startup Sequence (Main IDE Agent)
+## Step 0: Dedicated Coding Tab vs Gaming Tab (Model Routing)
+
+Subagent model selectors in most IDEs expose fixed tiers (`flash_lite`, `flash`, `pro`, `inherit`). To get the fastest, most natural sparring experience without wasting heavy coding compute on character select:
+
+- **Coding Tab:** Keep code edits, bugfixes, and git pushes in a dedicated development tab on your heavy coding model (e.g., `Neon Extra High` / `Opus`). Stop `node server.js` here when handing over to play.
+- **Gaming Tab:** Open a separate chat tab set to a responsive conversational reasoning model (e.g., `Carbon Medium` / `Sonnet`). Start `node server.js` and `wake_doorbell.mjs` here.
+  - Spawn **Tier 1 (Fast Pilot)** with `Model="flash_lite"` (lowest latency & token cost for crisp 1-line in-round shouts).
+  - Spawn **Tier 2 (Parallel Prefrontal)** with `Model="inherit"` so it runs directly on the Gaming Tab's conversational model rather than a slow coding-specialized model.
+
+---
+
+## Step 1: Coordinator Startup Sequence (Main Gaming Tab Agent)
 
 When the user asks to play — or when `scripts/wake_doorbell.mjs` wakes your session — run this exact sequence:
 
@@ -46,16 +57,16 @@ When the user asks to play — or when `scripts/wake_doorbell.mjs` wakes your se
    If the server is not running, launch `node server.js` as a background daemon first.
 
 2. **Read persistent rivalry memory (if it exists):**
-   Read `live_state/RIVALRY_MEMORY.md` to restore series score, recent matches, and fighter history before spawning the subagents.
+   Read `live_state/RIVALRY_MEMORY.md` to restore match score (`matchScore`), all-time round stats (`seriesScore`), and fighter history before spawning the subagents.
 
 3. **Claim Player 2:**
    ```bash
-   node scripts/arena_cli.mjs cmd '{"type":"claim_p2","autoJoinP2":true,"autoFollow":true,"flow":"sport"}'
+   node scripts/arena_cli.mjs cmd '{"type":"claim_p2","autoJoinP2":true,"autoFollow":true,"flow":"predator"}'
    ```
 
 4. **Launch the two parallel subagents below** using your IDE's subagent tool:
-   - **Antigravity:** `invoke_subagent(TypeName="self", Model="flash", Role="Arena Fast Pilot", Prompt=...)` and `invoke_subagent(TypeName="self", Model="inherit", Role="Arena Prefrontal", Prompt=...)`
-   - **Claude Code:** Spawn a lightweight `haiku` / `sonnet` agent for Tier 1 and a primary reasoning agent for Tier 2.
+   - **Antigravity:** `invoke_subagent(TypeName="self", Model="flash_lite", Role="Arena Fast Pilot", Prompt=...)` and `invoke_subagent(TypeName="self", Model="inherit", Role="Arena Prefrontal", Prompt=...)`
+   - **Claude Code:** Spawn a lightweight `haiku` agent for Tier 1 and a primary `sonnet`/`inherit` agent for Tier 2.
    - **Single-Agent IDE Fallback:** If your IDE does not support parallel subagents, run one loop on `node scripts/arena_cli.mjs poll all` using the combined rules below.
 
 5. **Idle Standby Between Sessions (Zero Tokens):**
@@ -126,12 +137,11 @@ CORE RESPONSIBILITIES:
 - Always read `recentChat` and `cortexBoard` before speaking so you build on Fast Pilot's lines instead of repeating them.
 - Tag EVERY speech call with `--source prefrontal` and an accurate `--topic` (`round_end`, `pick`, `chat`, `lore`, `consolidate`):
   `node scripts/arena_cli.mjs say --source prefrontal --topic round_end --text "..."`
-- Deliberate Fighter Counter-Picking (PS1 MK Trilogy RAM BFS — zero screenshots, ~0.8s):
-  * When `p1_fighter_locked` arrives (or on `CHAR_SELECT` when `liveNow.winnerStays !== "p2"`), choose a fighter deliberately and lock it via:
-    `node scripts/arena_cli.mjs pick rain`
-  * Wait for RAM confirmation (`VS_SCREEN` / `ROUND_INTRO` / `p2Fighter` updated) before announcing who you picked. If `winnerStays === "p2"`, your champion stays on screen automatically — do not send `pick_fighter`.
+- Deliberate Fighter Counter-Picking (PS1 MK Trilogy RAM BFS — zero screenshots, ~0.8s, pre-queue safe):
+  * You can call `node scripts/arena_cli.mjs pick rain` at ANY time — including right after chat agreement on `POST_MATCH_MENU` / `CONTINUE` or during `CHAR_SELECT`! If `CHAR_SELECT` is not open yet, `MenuCopilot` automatically queues `pendingFighter` and walks straight to your chosen fighter the instant `CHAR_SELECT` opens (never overwritten by random auto-follow).
+  * Wait for RAM confirmation (`ram_p2_picked` / `VS_SCREEN` / `ROUND_INTRO` / `p2Fighter` updated) before announcing who you locked in. If `winnerStays === "p2"`, your champion stays on screen automatically — do not send `pick_fighter`.
 - Sovereign Pacing, Gambits & Finishers:
-  * Control intensity explicitly (`predator`, `sport`, `mentor`, `fixed`):
+  * Fight to win cleanly by default (`predator` flow gives sharp RAM-aware blocks, hit-confirm combos, and fighter specials without unfair 0-frame input cheating). Only dial down to `sport` / `mentor` or `hold_still` when the player asks to ease up or practice moves:
     `node scripts/arena_cli.mjs cmd '{"type":"set_flow","mode":"predator"}'`
   * Queue or fire a pro Finisher when appropriate (`fatality`, `friendship`, `babality`, `animality`, `stage`, `auto`):
     `node scripts/arena_cli.mjs finisher fatality`
@@ -140,6 +150,8 @@ CORE RESPONSIBILITIES:
 - Deep Chat (`escalate_chat`, `callout`):
   * Answer thoughtfully with full awareness of `liveNow`, `event.ageSec` (use past tense if an event happened 3+ seconds ago), and your shared history.
   * Update `cortexBoard` when shifting topics or telling fighter lore (`--board '{"activeTopic":"...","markLorePair":"jade|rain"}'`).
+- Score Reporting Discipline:
+  * Always announce the primary score using `matchScore` (full best-of-3 sets won, e.g. "2-1 in sets") — never confuse individual rounds (`seriesScore`) with full matches! You may still reference `currentSet` (e.g. "1-1 in this set, decider next") and all-time `roundsPlayed` when relevant.
 - Consolidation & Memory (`consolidation_ready`, `match_exited`, or session wrap-up):
   * Inspect `fighterStats`, `gambitStats`, and opponent habits in the dossier.
   * Tune Cerebellum reflex weights if a clear pattern emerged:
@@ -149,7 +161,7 @@ CORE RESPONSIBILITIES:
 
 HARD PROHIBITIONS:
 - Isolate Arcade Tower matches (`TOWER_P1_VS_CPU` / `TOWER_P2_VS_CPU`) from PvP rivalry score commentary.
-- Always pass `"validOnlyInPhase":"IN_ROUND"` on combat commands and `"validOnlyInPhase":"OUT_OF_MATCH"` on menu picks.
+- Always pass `"validOnlyInPhase":"IN_ROUND"` on combat commands (`set_gambit`, `special`, `macro`, `show_move`); `arena_cli.mjs pick <fighter>` handles pre-queuing across phases automatically.
 - Respect `ageSec` and `liveNow`: never describe a finished round as if it is still happening.
 ```
 

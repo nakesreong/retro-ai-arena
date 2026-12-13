@@ -676,6 +676,41 @@ body.shader-soft .crt-vignette {
   flex-shrink: 0;
 }
 
+.chat-mic-btn {
+  padding: 0 12px;
+  font-size: 17px;
+  border-radius: 11px;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  transition: all 0.15s ease;
+}
+
+.chat-mic-btn.recording {
+  background: rgba(220, 38, 38, 0.28);
+  border-color: #f87171;
+  color: #fecaca;
+  box-shadow: 0 0 14px rgba(239, 68, 68, 0.55);
+  animation: micPulse 1s infinite ease-in-out;
+}
+
+.chat-mic-btn.processing {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: #fbbf24;
+  color: #fef3c7;
+}
+
+@keyframes micPulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+
+.voice-btn-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
 @keyframes feedIn {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }

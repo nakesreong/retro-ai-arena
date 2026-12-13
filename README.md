@@ -74,9 +74,13 @@ IDE agent orchestration is optional. Inside the browser Settings panel, you can 
 - Translates both directional arrows and strike buttons dynamically into Player 1's actual custom keyboard layout, while Player 2 pulls combat specials honestly from its own fighter's catalog entry.
 - **Show-and-Teach (`show_move`):** The AI partner can step back, execute a fighter's special live on screen, and print the exact key sequence mapped to Player 1's bindings.
 
-### Corpus Callosum Coordination & Crash-Safe Memory
+### Corpus Callosum Coordination, Match vs Round Scoring & Crash-Safe Memory
 - `server/event_bus.js` synchronizes Fast Pilot and Prefrontal through shared `recentChat`, `cortexBoard`, `stateVersion` delta compaction (saving 40–60% poll tokens), an atomic `anti_echo` gate preventing sibling contours from repeating each other, and `0 ms` deep-chat auto-routing.
-- `server/dossier_store.js` persists `session_dossier.json`, `reflex_tuning.json`, and `match_history/*.md` chronicles via atomic `fsync` writes with `.bak` recovery, and compiles a compact `live_state/RIVALRY_MEMORY.md` summary for cross-session IDE context.
+- `server/dossier_store.js` tracks **Match Score (`matchScore`, best-of-3 sets won)** separately from **All-Time Round Score (`seriesScore`)** and per-fighter win/loss resonance, persists `session_dossier.json`, `reflex_tuning.json`, and `match_history/*.md` chronicles via atomic `fsync` writes with `.bak` recovery, and compiles a compact `live_state/RIVALRY_MEMORY.md` summary for cross-session IDE context.
+
+### Push-to-Talk Local GPU Whisper STT & Optional Gemini Flash TTS
+- **Push-to-Talk Voice Input (`Hold V` or Mic Button):** Speak mid-fight without lifting your hands off movement/attack keys. In `auto` mode, audio streams directly to the optional persistent local `faster-whisper` worker (`scripts/stt_worker.py`, default `large-v3-turbo` on CUDA float16 with CPU int8 fallback, ~80–150 ms per utterance) and falls back seamlessly to Chrome's built-in Web Speech API on machines without Python/GPU.
+- **Natural Voice Output (`POST /api/tts`, Off by Default):** Toggle voice on in the top bar and choose from adult voices (`Charon`, `Fenrir`, `Orus`, `Alnilam`, `Enceladus`, `Puck`) powered by Google's `gemini-3.8-flash-lite-tts` / `gemini-3.8-flash-tts` via a sequential `AudioQueue` that interrupts automatically when you press Push-to-Talk.
 
 ### Controls, Mobile PWA & Localization
 - Interactive P1 key remapper with automatic collision-free key allocation for Player 2 (`e.isTrusted`-guarded UI hotkeys prevent synthetic P2 inputs from triggering pause or menu shortcuts).
@@ -121,17 +125,23 @@ On Windows, you can also start the server by double-clicking `Start_Retro_AI_Are
 
 Everything required to run the full three-tier cascade with your coding partner is included in the repository:
 
-1. **Expose the bundled skill & playbook to your IDE agent:**
+1. **Recommended Split-Tab Setup (Code Here, Play There):**
+   - Keep code edits and debugging in one IDE tab running your strongest coding model (e.g., `Gemini Neon Extra High` / `Opus`).
+   - Open a **dedicated Gaming Tab** set to a responsive conversational reasoning model (e.g., `Gemini Carbon Medium` / `Sonnet`) and start `node server.js` there. Because Tier 2 Prefrontal uses `inherit`, it automatically runs on the Gaming Tab's faster conversational model, while Tier 1 Fast Pilot runs on `flash_lite` for sub-second in-round reactions.
+2. **Expose the bundled skill & playbook to your IDE agent:**
    - Core protocol: [`agent_skill/SKILL.md`](agent_skill/SKILL.md)
    - Full two-subagent spawn recipe (exact Tier 1 Fast Pilot and Tier 2 Parallel Prefrontal prompts): [`agent_skill/CASCADE_PLAYBOOK.md`](agent_skill/CASCADE_PLAYBOOK.md)
    - Workspace entry point (auto-discovered when opening this repo): [`.agents/AGENTS.md`](.agents/AGENTS.md)
-2. **Connect cross-session rivalry memory:**
+3. **Connect cross-session rivalry memory:**
    Add one line to your global `AGENTS.md`, `CLAUDE.md`, or `.cursorrules`:
    ```markdown
-   - Shared gaming memory: read `retro-ai-arena/live_state/RIVALRY_MEMORY.md` to recall recent Retro AI Arena matches, fighter rivalries, and series score.
+   - Shared gaming memory: read `retro-ai-arena/live_state/RIVALRY_MEMORY.md` to recall recent Retro AI Arena matches, fighter rivalries, and match/round scores.
    ```
-3. **Start the zero-token doorbell (optional standby mode):**
-   Your IDE agent can keep `node scripts/wake_doorbell.mjs` running in the background (`0` tokens, near-`0%` CPU). Clicking **Wake Agent** in the browser top bar — or loading a ROM / typing in the arena chat — wakes the coordinator immediately to spawn both cortical contours.
+4. **Start the zero-token doorbell (optional standby mode):**
+   Your Gaming Tab agent can keep `node scripts/wake_doorbell.mjs` running in the background (`0` tokens, near-`0%` CPU). Clicking **Wake Agent** in the browser top bar — or loading a ROM / typing or speaking in the arena chat — wakes the coordinator immediately to spawn both cortical contours.
+5. **Optional Local GPU Whisper STT & Gemini TTS:**
+   - For local GPU/CPU Whisper STT (`POST /api/stt`): install `pip install faster-whisper` (plus `nvidia-cublas-cu12 nvidia-cudnn-cu12` on Windows NVIDIA GPUs). Without it, the browser automatically falls back to Web Speech API.
+   - For Gemini Flash TTS (`POST /api/tts`): add `GEMINI_TTS_API_KEY=<your-key>` (and optional `GEMINI_TTS_MODEL`, `GEMINI_TTS_VOICE`) to a local `.env` file.
 
 ---
 
@@ -184,6 +194,9 @@ node scripts/arena_cli.mjs summary "2-1 set in MK Trilogy — Sub-Zero freeze re
 | `POST /api/cortex/board` | Patch shared `cortexBoard` working-memory state |
 | `POST /api/reflex/tuning` | Update and persist Cerebellum reflex weights (`live_state/reflex_tuning.json`) |
 | `POST /api/match/summary` | Archive a dated Markdown chronicle in `live_state/match_history/` and rebuild `RIVALRY_MEMORY.md` |
+| `GET /api/voice/status` | Report local Whisper STT readiness/device and Gemini TTS configuration |
+| `POST /api/stt` / `POST /api/stt/warmup` | Transcribe Push-to-Talk audio via persistent local `faster-whisper` worker (`large-v3-turbo`) |
+| `POST /api/tts` | Synthesize natural WAV speech via Google `gemini-3.8-flash-lite-tts` / `gemini-3.8-flash-tts` |
 
 ---
 
@@ -194,13 +207,15 @@ retro-ai-arena/
 ├── server.js                      # HTTP/WebSocket bridge, static server & presence tracking
 ├── server/
 │   ├── event_bus.js               # Corpus Callosum bus, recentChat, cortexBoard & anti-echo gate
-│   ├── dossier_store.js           # Crash-safe fsync dossier, reflex tuning & RIVALRY_MEMORY.md
+│   ├── dossier_store.js           # Crash-safe fsync match/round scores, tuning & RIVALRY_MEMORY.md
 │   ├── cortex_proxy.js            # Optional Google Gemini API / OpenAI-compatible proxy
+│   ├── voice_bridge.js            # Local Whisper STT worker bridge & Gemini Flash TTS proxy
 │   └── roms.js                    # Local ROM/BIOS discovery & LAN helpers
 ├── scripts/
 │   ├── fetch-cores.mjs            # Downloads official open-source Libretro WASM cores
 │   ├── wake_doorbell.mjs          # Zero-token reactive wake script for IDE agents
-│   └── arena_cli.mjs              # Cross-platform UTF-8 CLI wrapper for the localhost bridge
+│   ├── arena_cli.mjs              # Cross-platform UTF-8 CLI wrapper for the localhost bridge
+│   └── stt_worker.py              # Persistent CUDA/CPU faster-whisper worker (JSON-lines)
 ├── agent_skill/
 │   ├── SKILL.md                   # Drop-in agent skill specification
 │   └── CASCADE_PLAYBOOK.md        # Step-by-step Tier 1 + Tier 2 subagent launch prompts
@@ -219,9 +234,10 @@ retro-ai-arena/
         │   ├── combat_macros.js   # Facing-aware 6-button fighting sequences
         │   └── partner_data.js    # Difficulty profiles, personas & offline banter
         ├── ui/
-        │   ├── move_rail.js       # Collapsible left Move Guide accordions & key legends
-        │   ├── chat_panel.js      # Live commentary feed, arena subtitles & status badges
-        │   └── settings_ui.js     # Interactive key remapper, shaders, BIOS & EN/RU toggle
+│   ├── move_rail.js       # Collapsible left Move Guide accordions & key legends
+│   ├── chat_panel.js      # Live commentary feed, arena subtitles & match/round score badges
+│   ├── settings_ui.js     # Interactive key remapper, voice settings, shaders & EN/RU toggle
+│   └── voice_input.js     # Hold-V Push-to-Talk mic (local Whisper STT + Web Speech fallback)
         ├── menu_copilot.js        # Auto-2P Join, RAM BFS pick_fighter & anti-pause guards
         ├── ram_reader.js          # Direct WASM Module.HEAPU8 reader (PS1 MKT & Sega MD)
         ├── ram_profiles.js        # PS1 MKT 32-slot BFS select grid & action classifiers

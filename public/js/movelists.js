@@ -262,7 +262,7 @@ export const MK_FIGHTERS = defineRoster([
     ru: "Скорпион",
     aliases: ["скорпион"],
     tipEn: "Get Over Here! Spear (← ← LP) punishes whiffs and grants a free uppercut or combo.",
-    tipRu: "Гарпун (← ← LP) наказывает промахи и даёт бесплатный апперкот или комбо.",
+    tipRu: "Гарпун (← ← LP) ловит на промахе и даёт бесплатный апперкот или комбо.",
     specials: [
       { key: "scorpion_spear", nameEn: "Spear", nameRu: "Гарпун", input: "← ← LP" },
       { key: "scorpion_teleport", nameEn: "Teleport Punch", nameRu: "Телепорт-удар", input: "↓ ← HP" },
@@ -627,7 +627,7 @@ export const MK_FIGHTERS = defineRoster([
     ru: "Барака",
     aliases: ["барака"],
     tipEn: "Blade Fury shreds anyone rushing in without block; Blade Spark keeps them honest!",
-    tipRu: "Мясорубка лезвиями (← ← ← LP) наказывает любого, кто лезет в ближний бой!",
+    tipRu: "Мясорубка лезвиями (← ← ← LP) перемалывает любого, кто лезет в ближний бой!",
     specials: [
       { key: "baraka_spark", nameEn: "Blade Spark", nameRu: "Искра лезвий", input: "↓ ← HP" },
       { key: "baraka_shred", nameEn: "Blade Fury", nameRu: "Мясорубка лезвий", input: "← ← ← LP" },
@@ -1153,7 +1153,7 @@ export const TEKKEN_FIGHTERS = defineRoster([
     ru: "Сяоюй",
     aliases: ["ling", "xiaoyu", "сяоюй", "линг"],
     tipEn: "Art of Phoenix (↓ + □ + △) ducks right underneath high punches and launches!",
-    tipRu: "Стойка Феникса (↓ + □ + △) ныряет под верхние удары и наказывает снизу.",
+    tipRu: "Стойка Феникса (↓ + □ + △) ныряет под верхние удары и вскрывает снизу.",
     specials: [
       { key: "xiao_phoenix", nameEn: "Art of Phoenix", nameRu: "Стойка Феникса", input: "↓ + HP + LP" },
       { key: "xiao_storm", nameEn: "Storming Flower", nameRu: "Цветок бури", input: "↓ ← HP" },

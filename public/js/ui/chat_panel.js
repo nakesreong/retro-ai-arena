@@ -141,9 +141,11 @@ export function createChatPanel({
   }
 
   function updateScoreBadge(dossier) {
-    if (!els.scoreBadgeEl || !dossier?.seriesScore) return;
-    const { p1 = 0, p2 = 0 } = dossier.seriesScore;
-    els.scoreBadgeEl.textContent = `${p1} : ${p2}`;
+    if (!els.scoreBadgeEl || !dossier) return;
+    const m = dossier.matchScore || { p1: 0, p2: 0 };
+    const r = dossier.seriesScore || { p1: 0, p2: 0, draws: 0 };
+    els.scoreBadgeEl.textContent = `${m.p1} : ${m.p2} (R ${r.p1}:${r.p2})`;
+    els.scoreBadgeEl.title = `Matches (Sets): ${m.p1}:${m.p2} | All-Time Rounds: ${r.p1}:${r.p2} (draws: ${r.draws || 0})`;
   }
 
   return {

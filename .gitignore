@@ -30,9 +30,10 @@ public/vendor/*
 !public/vendor/.gitkeep
 *.wasm
 
-# Runtime telemetry & screenshots
+# Runtime telemetry, screenshots & demo recordings
 live_state/*
 !live_state/.gitkeep
+recordings/
 
 # Private local persona packs & memory bridges (never commit to public!)
 local_persona/*
@@ -42,3 +43,5 @@ local_persona/*
 .DS_Store
 Thumbs.db
 *.log
+__pycache__/
+*.pyc

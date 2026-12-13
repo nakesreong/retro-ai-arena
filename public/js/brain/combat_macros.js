@@ -12,8 +12,22 @@ export function buildMacroSteps(move, facesLeft = true) {
       ];
     case "crouch_punish":
       return [
-        { hold: ["DOWN", "BLK"], ms: 230, gap: 25 },
-        { hold: ["DOWN", "HP"], ms: 130 }
+        { hold: ["DOWN", "BLK"], ms: 210, gap: 22 },
+        { hold: ["DOWN", "HP"], ms: 125 }
+      ];
+    case "block_counter":
+      return [
+        { hold: ["BLK"], ms: 200, gap: 22 },
+        { hold: ["DOWN", "HP"], ms: 125 }
+      ];
+    case "pressure_chain":
+      return [
+        { hold: [fwd, "RUN"], ms: 135, gap: 18 },
+        { hold: ["HP"], ms: 72, gap: 34 },
+        { hold: ["HP"], ms: 72, gap: 34 },
+        { hold: ["LP"], ms: 72, gap: 34 },
+        { hold: ["LK"], ms: 84, gap: 38 },
+        { hold: [back, "HK"], ms: 115 }
       ];
     case "sweep":
       return [{ hold: [back, "LK"], ms: 130 }];

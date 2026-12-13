@@ -15,6 +15,7 @@ const {
 const { DossierStore } = require("./server/dossier_store");
 const { ArenaEventBus, classifyPlayerChatRoute } = require("./server/event_bus");
 const { queryCortex } = require("./server/cortex_proxy");
+const { VoiceBridge } = require("./server/voice_bridge");
 
 const PORT = Number(process.env.PORT || 8765);
 const HOST = process.env.HOST || "0.0.0.0";
@@ -37,6 +38,7 @@ const dossierStore = new DossierStore({
   historyDir: HISTORY_DIR,
   localPersonaDir: LOCAL_PERSONA_DIR
 });
+const voiceBridge = new VoiceBridge({ rootDir: ROOT_DIR });
 
 const wsClients = new Set();
 
@@ -238,6 +240,24 @@ function sendJson(res, status, payload) {
   res.end(body);
 }
 
+function readRawBody(req, maxBytes = 10 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new Error("Audio payload too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
 function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -271,7 +291,7 @@ const server = http.createServer(async (req, res) => {
     const agentStatus = eventBus.getAgentStatus();
     return sendJson(res, 200, {
       name: "Retro AI Arena",
-      version: "23.0",
+      version: "24.0",
       port: PORT,
       lanIps: getLanIps(),
       wsClients: wsClients.size,
@@ -279,6 +299,7 @@ const server = http.createServer(async (req, res) => {
       biosFiles: listBiosFiles(BIOS_DIR),
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
       openaiCompatConfigured: Boolean(process.env.CORTEX_OPENAI_URL),
+      voice: voiceBridge.getStatus(),
       localPersonaLoaded: Boolean(dossierStore.loadLocalPersona()),
       romsCount: listLocalRoms(ROMS_DIR).length,
       agentActive: agentStatus.agentActive,
@@ -522,6 +543,9 @@ const server = http.createServer(async (req, res) => {
       events: groundedEvents,
       recentChat: eventBus.getRecentChatSnapshot(nowMs, compact ? 10 : 14),
       cortexBoard: eventBus.getCortexBoardSnapshot(nowMs),
+      matchScore: dossierStore.dossier.matchScore || { p1: 0, p2: 0 },
+      matchesPlayed: dossierStore.dossier.matchesPlayed || 0,
+      currentSet: dossierStore.dossier.currentSet || { p1: 0, p2: 0 },
       seriesScore: dossierStore.dossier.seriesScore
     };
 
@@ -543,6 +567,69 @@ const server = http.createServer(async (req, res) => {
       }
     }
     return sendJson(res, 200, payload);
+  }
+
+  if (req.method === "GET" && pathname === "/api/voice/status") {
+    return sendJson(res, 200, voiceBridge.getStatus());
+  }
+
+  if (req.method === "POST" && pathname === "/api/stt/warmup") {
+    try {
+      voiceBridge.ensureSttWorker().catch(() => {});
+      return sendJson(res, 200, { ok: true, status: voiceBridge.getStatus() });
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: err.message });
+    }
+  }
+
+  if (req.method === "POST" && pathname === "/api/stt") {
+    try {
+      const ct = String(req.headers["content-type"] || "audio/webm").toLowerCase();
+      let audioBuf;
+      let mimeType = ct;
+      let language = reqUrl.searchParams.get("lang") || "auto";
+      let prompt = "";
+
+      if (ct.includes("application/json")) {
+        const body = await readJsonBody(req, 12 * 1024 * 1024);
+        if (!body.audioBase64) return sendJson(res, 400, { ok: false, error: "Missing audioBase64" });
+        audioBuf = Buffer.from(String(body.audioBase64), "base64");
+        mimeType = body.mimeType || "audio/webm";
+        language = body.language || language;
+        prompt = body.prompt || "";
+      } else {
+        audioBuf = await readRawBody(req, 10 * 1024 * 1024);
+      }
+
+      const result = await voiceBridge.transcribeBuffer(audioBuf, { mimeType, language, prompt });
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, 503, { ok: false, error: err.message });
+    }
+  }
+
+  if (req.method === "POST" && pathname === "/api/tts") {
+    try {
+      const body = await readJsonBody(req);
+      const out = await voiceBridge.synthesizeGeminiTts({
+        text: body.text || "",
+        lang: body.lang || "ru",
+        voice: body.voice || "",
+        model: body.model || "",
+        stylePrompt: body.stylePrompt || "",
+        apiKey: body.apiKey || ""
+      });
+      res.writeHead(200, {
+        "Content-Type": "audio/wav",
+        "Cache-Control": "no-store",
+        "X-TTS-Model": out.model,
+        "X-TTS-Voice": out.voice,
+        "X-TTS-Cached": out.cached ? "1" : "0"
+      });
+      return res.end(out.wav);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 500, { ok: false, error: err.message });
+    }
   }
 
   if (req.method === "POST" && pathname === "/api/callout") {
@@ -785,6 +872,7 @@ wss.on("connection", (ws) => {
               matchMode: latestState.matchMode
             });
           } else if (prevInMatch && !latestState.inMatch && latestState.phase === "OUT_OF_MATCH") {
+            dossierStore.resetCurrentSet();
             dossierStore.appendMatchLog({ event: "match_ended", rom: latestState.romName, p1Hp: prevP1, p2Hp: prevP2 });
             eventBus.emit("match_exited", { rom: latestState.romName, prevP1Hp: prevP1, prevP2Hp: prevP2 });
           } else if (latestState.inMatch) {
@@ -810,7 +898,7 @@ wss.on("connection", (ws) => {
         dossierStore.persistLiveState(latestState);
       } else if (msg.kind === "round_end" && msg.payload) {
         if (!isAcceptedTabMessage(msg, ws)) return;
-        const { winner, p1Hp, p2Hp, p1Stats, p1ActiveInSession, cpuOpponent, matchMode } = msg.payload;
+        const { winner, p1Hp, p2Hp, p1Stats, p1ActiveInSession, cpuOpponent, matchMode, p1Wins, p2Wins } = msg.payload;
         const totalP1Inputs =
           (p1Stats?.punches || 0) +
           (p1Stats?.kicks || 0) +
@@ -827,27 +915,36 @@ wss.on("connection", (ws) => {
           cpuOpponent,
           matchMode,
           p1Fighter: latestState.p1Fighter,
-          p2Fighter: latestState.p2Fighter
+          p2Fighter: latestState.p2Fighter,
+          p1Wins,
+          p2Wins
         });
         dossierStore.appendMatchLog({
           event: "round_end",
           winner,
+          matchWinner: rec.matchWinner,
           p1Hp,
           p2Hp,
           cpuOpponent: rec.isTowerCpu,
           matchMode: matchMode || null,
           p1Fighter: latestState.p1Fighter,
           p2Fighter: latestState.p2Fighter,
+          matchScore: rec.matchScore,
+          currentSet: rec.currentSet,
           seriesScore: rec.seriesScore
         });
         eventBus.emit("round_end", {
           winner,
+          matchWinner: rec.matchWinner,
           p1Hp,
           p2Hp,
           cpuOpponent: rec.isTowerCpu,
           matchMode: matchMode || null,
           p1Fighter: latestState.p1Fighter,
           p2Fighter: latestState.p2Fighter,
+          matchScore: rec.matchScore,
+          matchesPlayed: rec.matchesPlayed,
+          currentSet: rec.currentSet,
           seriesScore: rec.seriesScore,
           consolidation: rec.consolidation
         });
@@ -927,7 +1024,7 @@ server.listen(PORT, HOST, () => {
   dossierStore.persistRivalryMemoryMd();
   const ips = getLanIps();
   const cores = getInstalledCores(CORES_DIR);
-  console.log(`\n🕹️  RETRO AI ARENA v23.0 ONLINE!`);
+  console.log(`\n🕹️  RETRO AI ARENA v24.0 ONLINE!`);
   console.log(`   PC:    http://localhost:${PORT}`);
   for (const { iface, ip } of ips) {
     console.log(`   Phone: http://${ip}:${PORT}  (${iface})`);

@@ -114,7 +114,10 @@ async function main() {
           eventSeq: state.eventSeq,
           stateVersion: state.stateVersion,
           liveNow: state.liveNow,
-          seriesScore: dossier.seriesScore || null,
+          matchScore: dossier.matchScore || { p1: 0, p2: 0 },
+          matchesPlayed: dossier.matchesPlayed || 0,
+          currentSet: dossier.currentSet || { p1: 0, p2: 0 },
+          roundScore: dossier.seriesScore || null,
           roundsPlayed: dossier.roundsPlayed || 0
         },
         null,
@@ -191,7 +194,8 @@ async function main() {
       console.error("Usage: node scripts/arena_cli.mjs pick <fighter> [--say \"...\"]");
       process.exit(2);
     }
-    const body = { type: "pick_fighter", validOnlyInPhase: "OUT_OF_MATCH", fighter };
+    // MenuCopilot handles CHAR_SELECT immediately and queues pendingFighter if called from POST_MATCH_MENU / CONTINUE / mid-set!
+    const body = { type: "pick_fighter", fighter };
     if (flags.say) body.say = String(flags.say);
     const resp = await httpJson("POST", "/api/partner/command", body);
     console.log(JSON.stringify(resp));

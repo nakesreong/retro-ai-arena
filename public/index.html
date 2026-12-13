@@ -30,8 +30,8 @@
           <button id="btn-partner-toggle" class="btn btn-partner active">🎮 AI 2P: ON</button>
           <button id="btn-wake-agent" class="btn btn-wake" title="Wake your AI agent in Antigravity / IDE">⚡ Wake Agent</button>
           <select id="sel-difficulty" class="select-compact">
-            <option value="kitten" selected>Chill</option>
-            <option value="balanced">🔥 Balanced</option>
+            <option value="kitten">Chill</option>
+            <option value="balanced" selected>🔥 Balanced</option>
             <option value="fierce">⚡ Fierce</option>
           </select>
           <select id="sel-tactic" class="select-compact">
@@ -184,12 +184,18 @@
           <button type="button" id="btn-quick-go" class="chat-chip chat-chip-go" title="Resume sparring right away">🔥 Fight!</button>
         </div>
         <form class="chat-composer" id="arena-chat-form" autocomplete="off">
+          <button
+            type="button"
+            id="btn-mic-ptt"
+            class="btn btn-ghost chat-mic-btn"
+            title="Push-to-Talk voice chat (hold V or click)"
+          >🎤</button>
           <input
             id="arena-chat-input"
             class="chat-input"
             type="text"
             maxlength="280"
-            placeholder="Write to partner... (T — chat, Esc — back to game)"
+            placeholder="Message partner... (T — chat, hold V — mic, Esc — game)"
           />
           <button type="submit" id="btn-chat-send" class="btn btn-accent chat-send-btn" title="Send (Enter)">➤</button>
         </form>
@@ -339,6 +345,62 @@
           <div class="setting-block">
             <label for="inp-custom-model" id="lbl-custom-model">Model Name</label>
             <input id="inp-custom-model" type="text" placeholder="gemini-3.8-flash / llama3.2" class="input-full" />
+          </div>
+        </div>
+
+        <hr class="modal-sep" />
+
+        <div class="setting-block">
+          <label id="lbl-voice-section">🎤 Voice Chat (Local Whisper STT &amp; Gemini TTS)</label>
+          <div id="voice-status-box" class="setting-note">Checking local voice backend...</div>
+          <div class="setting-grid-2" style="margin-top:8px;">
+            <div class="setting-block">
+              <label for="sel-stt-mode" id="lbl-stt-mode">Mic STT Engine (Hold V)</label>
+              <select id="sel-stt-mode" class="input-full">
+                <option value="auto">Auto (Local GPU Whisper → Browser)</option>
+                <option value="whisper">Local Whisper (/api/stt)</option>
+                <option value="browser">Browser Web Speech API</option>
+              </select>
+            </div>
+            <div class="setting-block">
+              <label for="sel-stt-lang" id="lbl-stt-lang">Mic Language</label>
+              <select id="sel-stt-lang" class="input-full">
+                <option value="auto">Auto (RU + EN)</option>
+                <option value="ru">Russian (RU)</option>
+                <option value="en">English (EN)</option>
+              </select>
+            </div>
+          </div>
+          <div class="setting-grid-2" style="margin-top:6px;">
+            <div class="setting-block">
+              <label for="sel-tts-provider" id="lbl-tts-provider">Partner Voice Engine (TTS)</label>
+              <select id="sel-tts-provider" class="input-full">
+                <option value="gemini">Google Gemini 3.8 Flash TTS</option>
+                <option value="browser">Browser Speech (Fallback)</option>
+              </select>
+            </div>
+            <div class="setting-block">
+              <label for="sel-tts-voice" id="lbl-tts-voice">Gemini Voice</label>
+              <select id="sel-tts-voice" class="input-full">
+                <option value="Charon">Charon (Deep Baritone)</option>
+                <option value="Fenrir">Fenrir (Warm Expressive)</option>
+                <option value="Orus">Orus (Firm Adult)</option>
+                <option value="Alnilam">Alnilam (Calm Deep)</option>
+                <option value="Enceladus">Enceladus (Smooth Low)</option>
+                <option value="Puck">Puck (Lively)</option>
+              </select>
+            </div>
+          </div>
+          <div class="setting-block" style="margin-top:6px;">
+            <label for="sel-tts-model" id="lbl-tts-model">Gemini TTS Model</label>
+            <select id="sel-tts-model" class="input-full">
+              <option value="gemini-3.8-flash-lite-tts">Gemini 3.8 Flash-Lite TTS (Fast &amp; Low Cost)</option>
+              <option value="gemini-3.8-flash-tts">Gemini 3.8 Flash TTS (Studio Quality)</option>
+            </select>
+          </div>
+          <div class="voice-btn-row">
+            <button id="btn-test-voice" class="btn btn-partner btn-xs" type="button">🔊 Test Partner Voice</button>
+            <button id="btn-warmup-stt" class="btn btn-ghost btn-xs" type="button">⚡ Preload Whisper GPU</button>
           </div>
         </div>
 

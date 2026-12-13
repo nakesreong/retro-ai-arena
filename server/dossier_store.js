@@ -182,6 +182,9 @@ class DossierStore {
       romName: null,
       playerName: "Player 1",
       partnerName: "Partner AI",
+      matchScore: { p1: 0, p2: 0 },
+      matchesPlayed: 0,
+      currentSet: { p1: 0, p2: 0 },
       seriesScore: { p1: 0, p2: 0, draws: 0 },
       roundsPlayed: 0,
       opponentModel: {
@@ -215,6 +218,9 @@ class DossierStore {
         if (!raw || raw.includes("\u0000")) continue;
         const parsed = JSON.parse(raw);
         if (parsed && parsed.seriesScore) {
+          if (!parsed.matchScore) parsed.matchScore = { p1: 0, p2: 0 };
+          if (!Number.isFinite(parsed.matchesPlayed)) parsed.matchesPlayed = (parsed.matchScore.p1 || 0) + (parsed.matchScore.p2 || 0);
+          if (!parsed.currentSet) parsed.currentSet = { p1: 0, p2: 0 };
           if (!parsed.consolidation) parsed.consolidation = this.createEmptyConsolidation();
           if (!parsed.fighterStats) parsed.fighterStats = { p1: {}, p2: {} };
           if (!parsed.fighterStats.p1) parsed.fighterStats.p1 = {};
@@ -250,6 +256,7 @@ class DossierStore {
       const d = this.dossier;
       const p1 = d.playerName || "Player 1";
       const p2 = d.partnerName || "Partner AI";
+      const ms = d.matchScore || { p1: 0, p2: 0 };
       const sc = d.seriesScore || { p1: 0, p2: 0, draws: 0 };
       const om = d.opponentModel || {};
       const gs = d.gambitStats || { hits: 0, punished: 0, whiffed: 0 };
@@ -268,7 +275,8 @@ class DossierStore {
         `- **Updated:** ${d.updatedAt || new Date().toISOString()}`,
         `- **Players:** ${p1} (1P) vs ${p2} (2P)`,
         `- **Last Game:** ${d.romName || "none yet"}`,
-        `- **Series Score:** **${p1} ${sc.p1} : ${sc.p2} ${p2}** (draws: ${sc.draws || 0}, rounds: ${d.roundsPlayed || 0})`,
+        `- **Match Score (Sets Won):** **${p1} ${ms.p1} : ${ms.p2} ${p2}** (matches: ${d.matchesPlayed || 0})`,
+        `- **Round Score (All-Time Rounds):** ${p1} ${sc.p1} : ${sc.p2} ${p2} (draws: ${sc.draws || 0}, rounds: ${d.roundsPlayed || 0})`,
         `- **${p1}'s Observed Style:** Block ratio \`${blockPct}%\` | Punches ${om.totalPunches || 0}, Kicks ${om.totalKicks || 0}, Jumps ${om.totalJumps || 0}${topSpecials ? ` | Signature moves: ${topSpecials}` : ""}`,
         `- **${p2}'s Gambits:** ${gs.hits || 0} HIT / ${gs.punished || 0} PUNISHED / ${gs.whiffed || 0} WHIFFED`
       ];
@@ -336,7 +344,29 @@ class DossierStore {
     return this.getConsolidationStatus();
   }
 
-  recordRoundEnd({ winner, p1Hp, p2Hp, p1Stats, cpuOpponent, matchMode, p1Fighter = null, p2Fighter = null }) {
+  resetCurrentSet() {
+    if (!this.dossier.currentSet) {
+      this.dossier.currentSet = { p1: 0, p2: 0 };
+      return;
+    }
+    if (this.dossier.currentSet.p1 !== 0 || this.dossier.currentSet.p2 !== 0) {
+      this.dossier.currentSet = { p1: 0, p2: 0 };
+      this.persistDossier();
+    }
+  }
+
+  recordRoundEnd({
+    winner,
+    p1Hp,
+    p2Hp,
+    p1Stats,
+    cpuOpponent,
+    matchMode,
+    p1Fighter = null,
+    p2Fighter = null,
+    p1Wins = null,
+    p2Wins = null
+  }) {
     // Isolate BOTH Arcade Tower modes (P1 vs CPU and P2 vs CPU) from personal PvP series score!
     const isTowerCpu = Boolean(
       cpuOpponent ||
@@ -344,19 +374,48 @@ class DossierStore {
       matchMode === "TOWER_P2_VS_CPU"
     );
 
+    if (!this.dossier.matchScore) this.dossier.matchScore = { p1: 0, p2: 0 };
+    if (!Number.isFinite(this.dossier.matchesPlayed)) this.dossier.matchesPlayed = 0;
+    if (!this.dossier.currentSet) this.dossier.currentSet = { p1: 0, p2: 0 };
+
+    let matchWinner = null;
+
     if (!isTowerCpu) {
       this.dossier.roundsPlayed++;
       if (winner === "p1") this.dossier.seriesScore.p1++;
       else if (winner === "p2") this.dossier.seriesScore.p2++;
       else this.dossier.seriesScore.draws++;
 
+      // Track full best-of-3 match (set) wins separately from individual round wins
+      const hasRamWins = Number.isFinite(p1Wins) && Number.isFinite(p2Wins) && p1Wins !== null && p2Wins !== null;
+      if (hasRamWins) {
+        this.dossier.currentSet = { p1: Math.max(0, p1Wins), p2: Math.max(0, p2Wins) };
+        if (winner === "p1" && p1Wins >= 2) matchWinner = "p1";
+        else if (winner === "p2" && p2Wins >= 2) matchWinner = "p2";
+      } else if (winner === "p1" || winner === "p2") {
+        this.dossier.currentSet[winner] = (this.dossier.currentSet[winner] || 0) + 1;
+        if (this.dossier.currentSet[winner] >= 2) matchWinner = winner;
+      }
+
+      const nowMs = Date.now();
+      if (matchWinner && nowMs - (this._lastMatchWinMs || 0) > 3500) {
+        this._lastMatchWinMs = nowMs;
+        this.dossier.matchesPlayed++;
+        this.dossier.matchScore[matchWinner]++;
+        this.dossier.currentSet = { p1: 0, p2: 0 };
+      } else if (matchWinner) {
+        matchWinner = null;
+      }
+
       // Per-fighter resonance stats (helps Prefrontal discover which fighters click best!)
       if (!this.dossier.fighterStats) this.dossier.fighterStats = { p1: {}, p2: {} };
-      const bumpFighter = (side, fId, won, lost, hpLeft) => {
+      const bumpFighter = (side, fId, won, lost, hpLeft, wonMatch, lostMatch) => {
         if (!fId) return;
         const key = String(fId).toLowerCase().slice(0, 32);
         const map = this.dossier.fighterStats[side] || (this.dossier.fighterStats[side] = {});
-        const rec = map[key] || (map[key] = { wins: 0, losses: 0, draws: 0, avgWinHp: 0 });
+        const rec = map[key] || (map[key] = { wins: 0, losses: 0, draws: 0, matchWins: 0, matchLosses: 0, avgWinHp: 0 });
+        if (rec.matchWins === undefined) rec.matchWins = 0;
+        if (rec.matchLosses === undefined) rec.matchLosses = 0;
         if (won) {
           const prevW = rec.wins;
           rec.wins++;
@@ -366,9 +425,11 @@ class DossierStore {
         } else {
           rec.draws++;
         }
+        if (wonMatch) rec.matchWins++;
+        else if (lostMatch) rec.matchLosses++;
       };
-      bumpFighter("p1", p1Fighter, winner === "p1", winner === "p2", p1Hp);
-      bumpFighter("p2", p2Fighter, winner === "p2", winner === "p1", p2Hp);
+      bumpFighter("p1", p1Fighter, winner === "p1", winner === "p2", p1Hp, matchWinner === "p1", matchWinner === "p2");
+      bumpFighter("p2", p2Fighter, winner === "p2", winner === "p1", p2Hp, matchWinner === "p2", matchWinner === "p1");
 
       if (p1Stats) {
         const om = this.dossier.opponentModel;
@@ -396,6 +457,10 @@ class DossierStore {
       winLabel = winner === "p2"
         ? `${p2Name} beat Arcade CPU (${p2Hp}% vs ${p1Hp}%)`
         : `Arcade CPU beat ${p2Name} (${p1Hp}% vs ${p2Hp}%)`;
+    } else if (matchWinner === "p1") {
+      winLabel = `${p1Name} won MATCH #${this.dossier.matchesPlayed} (${p1Fighter || "1P"} vs ${p2Fighter || "2P"}, ${p1Hp}% HP)`;
+    } else if (matchWinner === "p2") {
+      winLabel = `${p2Name} won MATCH #${this.dossier.matchesPlayed} (${p2Fighter || "2P"} vs ${p1Fighter || "1P"}, ${p2Hp}% HP)`;
     } else if (winner === "p1") {
       winLabel = `${p1Name} won round #${this.dossier.roundsPlayed} (${p1Hp}% vs ${p2Hp}%)`;
     } else if (winner === "p2") {
@@ -408,6 +473,10 @@ class DossierStore {
     this.persistDossier();
     return {
       isTowerCpu,
+      matchWinner,
+      matchScore: this.dossier.matchScore,
+      matchesPlayed: this.dossier.matchesPlayed,
+      currentSet: this.dossier.currentSet,
       seriesScore: this.dossier.seriesScore,
       consolidation: this.getConsolidationStatus()
     };
@@ -455,11 +524,13 @@ class DossierStore {
   saveMatchSummary({ latestState, summary = "", consolidate = false }) {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const outPath = path.join(this.historyDir, `match_${stamp}.md`);
+    const ms = this.dossier.matchScore || { p1: 0, p2: 0 };
     const md = [
       `# Match Chronicle — ${new Date().toISOString()}`,
       `- **ROM:** ${latestState.romName || "unknown"} (${latestState.system || "md"})`,
       `- **Players:** ${latestState.playerName || "Player 1"} vs ${latestState.partnerName || "Partner AI"}`,
-      `- **Series Score:** ${this.dossier.seriesScore.p1} : ${this.dossier.seriesScore.p2} (draws: ${this.dossier.seriesScore.draws})`,
+      `- **Match Score (Sets Won):** ${ms.p1} : ${ms.p2} (matches: ${this.dossier.matchesPlayed || 0})`,
+      `- **Round Score (All-Time):** ${this.dossier.seriesScore.p1} : ${this.dossier.seriesScore.p2} (draws: ${this.dossier.seriesScore.draws}, rounds: ${this.dossier.roundsPlayed || 0})`,
       `- **Final HP Snapshot:** P1=${latestState.p1Hp}% | P2=${latestState.p2Hp}%`,
       `- **Gambit Record:** ${this.dossier.gambitStats.hits} HIT / ${this.dossier.gambitStats.punished} PUNISHED / ${this.dossier.gambitStats.whiffed} WHIFFED`,
       "",

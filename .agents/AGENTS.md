@@ -1,4 +1,4 @@
-# Retro AI Arena — Workspace Agent Guide (v23.1)
+# Retro AI Arena — Workspace Agent Guide (v24)
 
 This repository hosts **Retro AI Arena**, a Bring-Your-Own-ROM (BYOR) web and mobile retro fighting emulator (**Sega Mega Drive / Genesis** via `genesis_plus_gx` and **PlayStation 1** via `pcsx_rearmed`) paired with a **Three-Tier Cascaded AI Partner** on Player 2 and a localhost REST/WebSocket Agent Bridge (`http://localhost:8765`).
 
@@ -10,17 +10,23 @@ npm run setup   # Fetches open-source Sega MD & PS1 Libretro WASM cores into pub
 npm start       # Serves http://localhost:8765 and LAN URL for fullscreen mobile PWA
 ```
 
+## Recommended Workflow: Dedicated Coding Tab vs Gaming Tab
+
+Keep **development** and **live sparring** in separate IDE conversation tabs:
+- **Coding Tab:** Run on your strongest coding model (e.g., `Gemini Neon` / `Extra High` / `Opus`) to edit code, run tests, and push commits — do NOT hold port `8765` open here once finished.
+- **Dedicated Gaming Tab:** Open a separate chat tab pinned to a faster conversational reasoning model (e.g., `Gemini Carbon Medium` / `Sonnet`) and start `node server.js` there. Because Tier 2 Prefrontal uses `inherit`, it automatically runs on the Gaming Tab's faster conversational model instead of a slow heavy coding model, while Tier 1 Fast Pilot runs on `flash_lite` for sub-second in-round reactions.
+
 ## Playing as Player 2 (Cascaded Consciousness Setup)
 
 When the user asks to play — or when `scripts/wake_doorbell.mjs` wakes your session:
 
-1. Read [`agent_skill/SKILL.md`](../agent_skill/SKILL.md) for bridge contracts, temporal grounding, and phase guards.
+1. Read [`agent_skill/SKILL.md`](../agent_skill/SKILL.md) for bridge contracts, temporal grounding, score semantics (`matchScore` vs `seriesScore`), and phase guards.
 2. Follow [`agent_skill/CASCADE_PLAYBOOK.md`](../agent_skill/CASCADE_PLAYBOOK.md) to spawn the full **Three-Tier Parallel Cascade**:
    - **Tier 0 (Browser Cerebellum):** Runs locally at 50 ms (`0` tokens) in `public/js/partner_brain.js` + `public/js/brain/*` (including `finisher_engine.js` and Zero-GPU-Readback WASM RAM reading on PS1 MK Trilogy).
-   - **Tier 1 (Fast Pilot Subagent — lightweight model):** Polls `node scripts/arena_cli.mjs poll fast` with zero screenshots for `< 1s` in-round reactions and quick gamepad actions.
-   - **Tier 2 (Parallel Prefrontal Subagent — full reasoning model):** Polls `node scripts/arena_cli.mjs poll prefrontal` for RAM BFS `pick_fighter`, pacing/finishers, deep chat, reflex tuning, and `RIVALRY_MEMORY.md` consolidation.
-3. Read `live_state/RIVALRY_MEMORY.md` across sessions to preserve series score, rivalry history, and per-fighter stats.
-4. Between gaming sessions, keep `node scripts/wake_doorbell.mjs` running in the background (`0` tokens) so the browser **Wake Agent** button wakes your IDE session immediately.
+   - **Tier 1 (Fast Pilot Subagent — `flash_lite` / `haiku`):** Polls `node scripts/arena_cli.mjs poll fast` with zero screenshots for `< 1s` in-round reactions and quick gamepad actions.
+   - **Tier 2 (Parallel Prefrontal Subagent — `inherit` from Gaming Tab):** Polls `node scripts/arena_cli.mjs poll prefrontal` for RAM BFS `pick_fighter`, pacing/finishers, deep chat, reflex tuning, and `RIVALRY_MEMORY.md` consolidation.
+3. Read `live_state/RIVALRY_MEMORY.md` across sessions to preserve match score (`matchScore`), all-time round history (`seriesScore`), and per-fighter stats.
+4. Between gaming sessions, keep `node scripts/wake_doorbell.mjs` running in the background (`0` tokens) so the browser **Wake Agent** button wakes your Gaming Tab immediately.
 
 ## Helper CLI (`scripts/arena_cli.mjs`)
 

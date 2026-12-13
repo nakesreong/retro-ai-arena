@@ -103,6 +103,28 @@ export function createSettingsUi({
     $("compat-endpoint-wrap").classList.toggle("hidden", prefs.cortexProvider !== "openai_compat");
   }
 
+  function renderVoiceStatus(status = null) {
+    const box = $("voice-status-box");
+    if (!box) return;
+    if (!status) {
+      box.textContent = prefs.lang === "ru" ? "Оффлайн — доступен только браузерный Speech API." : "Offline — browser Speech API only.";
+      box.style.color = "";
+      return;
+    }
+    const sttTxt = status.sttReady
+      ? `Whisper ${status.sttModel} (${String(status.sttDevice || "local").toUpperCase()}) READY`
+      : status.sttLoading
+      ? `Whisper ${status.sttModel} loading into VRAM...`
+      : status.sttScriptAvailable
+      ? `Whisper ${status.sttModel} on-demand (hold V or Preload)`
+      : "Browser Web Speech fallback";
+    const ttsTxt = status.ttsGeminiConfigured
+      ? `Gemini TTS READY (${status.ttsDefaultModel})`
+      : "Gemini TTS key not set in .env";
+    box.textContent = `STT: ${sttTxt}  •  TTS: ${ttsTxt}`;
+    box.style.color = status.sttReady || status.ttsGeminiConfigured ? "#6ee7b7" : "";
+  }
+
   function syncSettingsInputs() {
     $("inp-player-name").value = prefs.playerName;
     $("inp-partner-name").value = prefs.partnerName;
@@ -119,6 +141,11 @@ export function createSettingsUi({
     $("sel-flow-mode").value = prefs.flowMode;
     $("chk-auto-join-p2").checked = prefs.autoJoinP2;
     $("chk-auto-follow-pick").checked = prefs.autoFollowPick;
+    if ($("sel-stt-mode")) $("sel-stt-mode").value = prefs.sttMode || "auto";
+    if ($("sel-stt-lang")) $("sel-stt-lang").value = prefs.sttLang || "auto";
+    if ($("sel-tts-provider")) $("sel-tts-provider").value = prefs.ttsProvider || "gemini";
+    if ($("sel-tts-model")) $("sel-tts-model").value = prefs.ttsModel || "gemini-3.8-flash-lite-tts";
+    if ($("sel-tts-voice")) $("sel-tts-voice").value = prefs.ttsVoice || "Charon";
     syncCloudFieldsUi();
   }
 
@@ -206,6 +233,14 @@ export function createSettingsUi({
     $("lbl-custom-endpoint").textContent = tr.lblCustomEndpoint;
     $("lbl-custom-model").textContent = tr.lblCustomModel;
     $("lbl-psx-bios").textContent = tr.lblPsxBios;
+    if ($("lbl-voice-section")) $("lbl-voice-section").textContent = tr.lblVoiceSection;
+    if ($("lbl-stt-mode")) $("lbl-stt-mode").textContent = tr.lblSttMode;
+    if ($("lbl-stt-lang")) $("lbl-stt-lang").textContent = tr.lblSttLang;
+    if ($("lbl-tts-provider")) $("lbl-tts-provider").textContent = tr.lblTtsProvider;
+    if ($("lbl-tts-voice")) $("lbl-tts-voice").textContent = tr.lblTtsVoice;
+    if ($("lbl-tts-model")) $("lbl-tts-model").textContent = tr.lblTtsModel;
+    if ($("btn-test-voice")) $("btn-test-voice").textContent = tr.btnTestVoice;
+    if ($("btn-warmup-stt")) $("btn-warmup-stt").textContent = tr.btnWarmupStt;
     $("lbl-phone-lan").textContent = tr.lblPhoneLan;
     $("phone-lan-note").textContent = tr.phoneLanNote;
     $("lbl-bridge").textContent = tr.lblBridge;
@@ -426,12 +461,59 @@ export function createSettingsUi({
       localStorage.setItem("arena_auto_follow_pick", String(prefs.autoFollowPick));
       onSyncPartnerConfig?.();
     });
+    $("sel-stt-mode")?.addEventListener("change", (e) => {
+      prefs.sttMode = e.target.value;
+      localStorage.setItem("arena_stt_mode", prefs.sttMode);
+    });
+    $("sel-stt-lang")?.addEventListener("change", (e) => {
+      prefs.sttLang = e.target.value;
+      localStorage.setItem("arena_stt_lang", prefs.sttLang);
+    });
+    $("sel-tts-provider")?.addEventListener("change", (e) => {
+      prefs.ttsProvider = e.target.value;
+      voice.configure({ provider: prefs.ttsProvider });
+    });
+    $("sel-tts-model")?.addEventListener("change", (e) => {
+      prefs.ttsModel = e.target.value;
+      voice.configure({ ttsModel: prefs.ttsModel });
+    });
+    $("sel-tts-voice")?.addEventListener("change", (e) => {
+      prefs.ttsVoice = e.target.value;
+      voice.configure({ ttsVoice: prefs.ttsVoice });
+    });
+    $("btn-test-voice")?.addEventListener("click", async () => {
+      const btn = $("btn-test-voice");
+      if (btn) btn.disabled = true;
+      try {
+        voice.configure({
+          lang: prefs.lang,
+          provider: prefs.ttsProvider,
+          ttsModel: prefs.ttsModel,
+          ttsVoice: prefs.ttsVoice,
+          apiKey: prefs.apiKey
+        });
+        await voice.testVoice();
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+    $("btn-warmup-stt")?.addEventListener("click", async () => {
+      const btn = $("btn-warmup-stt");
+      if (btn) btn.disabled = true;
+      try {
+        await fetch("/api/stt/warmup", { method: "POST" });
+        setTimeout(() => onRefreshServerInfo?.(), 1500);
+        setTimeout(() => onRefreshServerInfo?.(), 5000);
+      } catch {}
+      if (btn) btn.disabled = false;
+    });
   }
 
   return {
     applyShader,
     applyLanguage,
     renderBiosStatus,
+    renderVoiceStatus,
     renderRemapGrid,
     clearDirtyControls,
     syncCloudFieldsUi,
