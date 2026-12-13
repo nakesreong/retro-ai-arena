@@ -25,12 +25,14 @@ const PUBLIC_DIR = path.join(ROOT_DIR, "public");
 const ROMS_DIR = path.join(ROOT_DIR, "roms");
 const BIOS_DIR = path.join(ROOT_DIR, "bios");
 const LIVE_DIR = path.join(ROOT_DIR, "live_state");
+const POLICIES_DIR = path.join(LIVE_DIR, "policies");
 const HISTORY_DIR = path.join(LIVE_DIR, "match_history");
 const LOCAL_PERSONA_DIR = path.join(ROOT_DIR, "local_persona");
 const CORES_DIR = path.join(PUBLIC_DIR, "cores");
 
 fs.mkdirSync(ROMS_DIR, { recursive: true });
 fs.mkdirSync(BIOS_DIR, { recursive: true });
+fs.mkdirSync(POLICIES_DIR, { recursive: true });
 loadEnvFile(ROOT_DIR);
 
 const dossierStore = new DossierStore({
@@ -132,19 +134,41 @@ let activeTabUpdatedAt = 0;
 let lastEmittedSpecialKey = "";
 let lastEmittedSpecialMs = 0;
 let activePolicyPayload = null;
+let lastAutoLoadedP2Fighter = null;
 const POLICY_JS_FILE = path.join(LIVE_DIR, "fight_policy.js");
 const POLICY_JSON_FILE = path.join(LIVE_DIR, "fight_policy.json");
+
+function sanitizeFighterSlug(fighterId) {
+  return String(fighterId || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_")
+    .replace(/[^a-z0-9_]/g, "")
+    .slice(0, 40);
+}
 
 function parsePolicySourceMetadata(rawCode, overrides = {}) {
   const code = String(rawCode || "").trim();
   const meta = {
     name: overrides.name || "",
     intent: overrides.intent || "",
-    fighter: overrides.fighter || null,
+    archetype: overrides.archetype || "",
+    gameplan: overrides.gameplan || "",
+    strengths: overrides.strengths || "",
+    weaknesses: overrides.weaknesses || "",
+    signatureCombos: overrides.signatureCombos || "",
+    learnedFrom: overrides.learnedFrom || "",
+    notes: overrides.notes || "",
+    voiceMask: overrides.voiceMask || "",
+    stance: overrides.stance || "",
+    stances: Array.isArray(overrides.stances) ? [...overrides.stances] : [],
+    fighter: overrides.fighter ? sanitizeFighterSlug(overrides.fighter) : null,
     secret: overrides.secret !== undefined ? Boolean(overrides.secret) : true,
-    ttlRounds: overrides.ttlRounds !== undefined ? Number(overrides.ttlRounds) : null
+    ttlRounds: overrides.ttlRounds !== undefined ? Number(overrides.ttlRounds) : null,
+    sourceKind: overrides.sourceKind || "override"
   };
-  const headerLines = code.split(/\r?\n/).slice(0, 12);
+
+  const headerLines = code.split(/\r?\n/).slice(0, 32);
   for (const line of headerLines) {
     const m = line.match(/^\s*\/\/\s*@(\w+)\s+(.+?)\s*$/);
     if (!m) continue;
@@ -152,22 +176,67 @@ function parsePolicySourceMetadata(rawCode, overrides = {}) {
     const val = m[2].trim();
     if (key === "name" && !meta.name) meta.name = val;
     else if (key === "intent" && !meta.intent) meta.intent = val;
-    else if (key === "fighter" && !meta.fighter) meta.fighter = val.toLowerCase();
+    else if (key === "archetype" && !meta.archetype) meta.archetype = val;
+    else if (key === "gameplan" && !meta.gameplan) meta.gameplan = val;
+    else if (key === "strengths" && !meta.strengths) meta.strengths = val;
+    else if (key === "weaknesses" && !meta.weaknesses) meta.weaknesses = val;
+    else if ((key === "signaturecombos" || key === "combos") && !meta.signatureCombos) meta.signatureCombos = val;
+    else if ((key === "learnedfrom" || key === "learned") && !meta.learnedFrom) meta.learnedFrom = val;
+    else if (key === "notes" && !meta.notes) meta.notes = val;
+    else if ((key === "voicemask" || key === "mask") && !meta.voiceMask) meta.voiceMask = val;
+    else if ((key === "stance" || key === "defaultstance") && !meta.stance) meta.stance = val;
+    else if (key === "stances" && meta.stances.length === 0) {
+      meta.stances = val.split(/[,|]+/).map((s) => s.trim()).filter(Boolean).slice(0, 8);
+    } else if (key === "fighter" && !meta.fighter) meta.fighter = sanitizeFighterSlug(val);
     else if (key === "secret" && overrides.secret === undefined) meta.secret = val.toLowerCase() !== "false";
     else if ((key === "ttl" || key === "ttlrounds") && meta.ttlRounds === null) {
       const n = Number(val);
       if (Number.isFinite(n) && n > 0) meta.ttlRounds = n;
     }
   }
+
+  const defaultStance = (meta.stance || meta.stances[0] || "default").slice(0, 40);
   return {
     id: overrides.id || `pol_${Date.now()}`,
     name: (meta.name || "Freehand Policy").slice(0, 80),
     intent: (meta.intent || "").slice(0, 320),
+    archetype: (meta.archetype || "").slice(0, 120),
+    gameplan: (meta.gameplan || "").slice(0, 380),
+    strengths: (meta.strengths || "").slice(0, 240),
+    weaknesses: (meta.weaknesses || "").slice(0, 240),
+    signatureCombos: (meta.signatureCombos || "").slice(0, 260),
+    learnedFrom: (meta.learnedFrom || "").slice(0, 240),
+    notes: (meta.notes || "").slice(0, 320),
+    voiceMask: meta.voiceMask ? meta.voiceMask.slice(0, 160) : null,
+    stance: defaultStance,
+    stances: meta.stances,
     fighter: meta.fighter || null,
     secret: Boolean(meta.secret),
     ttlRounds: Number.isFinite(meta.ttlRounds) && meta.ttlRounds > 0 ? Math.round(meta.ttlRounds) : null,
+    sourceKind: meta.sourceKind === "engram" ? "engram" : "override",
     code,
     updatedAt: new Date().toISOString()
+  };
+}
+
+function buildCortexActivePolicyCard(pol) {
+  if (!pol) return null;
+  return {
+    active: true,
+    id: pol.id,
+    name: pol.name,
+    archetype: pol.archetype || null,
+    gameplan: pol.gameplan || null,
+    intent: pol.intent || null,
+    voiceMask: pol.voiceMask || null,
+    stance: pol.stance || "default",
+    stances: pol.stances || [],
+    learnedFrom: pol.learnedFrom || null,
+    fighter: pol.fighter,
+    sourceKind: pol.sourceKind || "override",
+    secret: pol.secret,
+    ttlRounds: pol.ttlRounds,
+    updatedAt: pol.updatedAt
   };
 }
 
@@ -176,17 +245,9 @@ function applyActivePolicy(spec, { say = "" } = {}) {
     return clearActivePolicy({ say });
   }
   activePolicyPayload = parsePolicySourceMetadata(spec.code, spec);
+  if (spec.sourceFile) activePolicyPayload.sourceFile = spec.sourceFile;
   eventBus.updateCortexBoard({
-    activePolicy: {
-      active: true,
-      id: activePolicyPayload.id,
-      name: activePolicyPayload.name,
-      intent: activePolicyPayload.intent || null,
-      fighter: activePolicyPayload.fighter,
-      secret: activePolicyPayload.secret,
-      ttlRounds: activePolicyPayload.ttlRounds,
-      updatedAt: activePolicyPayload.updatedAt
-    }
+    activePolicy: buildCortexActivePolicyCard(activePolicyPayload)
   });
   const cmd = { type: "set_policy", ...activePolicyPayload };
   if (say) cmd.say = String(say);
@@ -196,9 +257,40 @@ function applyActivePolicy(spec, { say = "" } = {}) {
     id: activePolicyPayload.id,
     name: activePolicyPayload.name,
     fighter: activePolicyPayload.fighter,
+    stance: activePolicyPayload.stance,
+    sourceKind: activePolicyPayload.sourceKind,
     secret: activePolicyPayload.secret
   });
   return { ok: true, delivered, policy: activePolicyPayload };
+}
+
+function applyActiveStance({ stance, patch = null, voiceMask = undefined, say = "" } = {}) {
+  if (!activePolicyPayload) {
+    return { ok: false, error: "No active combat policy to switch stance on" };
+  }
+  const cleanStance = String(stance || "").trim().slice(0, 40);
+  if (!cleanStance) {
+    return { ok: false, error: "Missing 'stance' name" };
+  }
+  activePolicyPayload.stance = cleanStance;
+  if (voiceMask !== undefined) {
+    activePolicyPayload.voiceMask = voiceMask ? String(voiceMask).trim().slice(0, 160) : null;
+  }
+  activePolicyPayload.updatedAt = new Date().toISOString();
+  eventBus.updateCortexBoard({
+    activePolicy: buildCortexActivePolicyCard(activePolicyPayload)
+  });
+  const cmd = { type: "set_stance", stance: cleanStance };
+  if (patch && typeof patch === "object") cmd.patch = patch;
+  if (say) cmd.say = String(say);
+  const delivered = broadcastCommand(cmd);
+  dossierStore.appendMatchLog({
+    event: "stance_switched",
+    policyId: activePolicyPayload.id,
+    fighter: activePolicyPayload.fighter,
+    stance: cleanStance
+  });
+  return { ok: true, delivered, stance: cleanStance, policy: buildCortexActivePolicyCard(activePolicyPayload) };
 }
 
 function clearActivePolicy({ say = "" } = {}) {
@@ -211,7 +303,112 @@ function clearActivePolicy({ say = "" } = {}) {
   return { ok: true, delivered, policy: null };
 }
 
-function loadPolicyFromDiskFile(filePath) {
+function getFighterEngramPath(fighterId) {
+  const slug = sanitizeFighterSlug(fighterId);
+  if (!slug) return null;
+  return path.join(POLICIES_DIR, `${slug}.js`);
+}
+
+function saveFighterEngramFile(fighterId, code) {
+  const filePath = getFighterEngramPath(fighterId);
+  if (!filePath) throw new Error("Invalid fighter id for engram file");
+  fs.mkdirSync(POLICIES_DIR, { recursive: true });
+  const tmp = filePath + ".tmp";
+  fs.writeFileSync(tmp, String(code).trimEnd() + "\n", "utf8");
+  fs.renameSync(tmp, filePath);
+  return filePath;
+}
+
+function listFighterEngrams() {
+  try {
+    if (!fs.existsSync(POLICIES_DIR)) return [];
+    const files = fs.readdirSync(POLICIES_DIR).filter((f) => f.toLowerCase().endsWith(".js")).sort();
+    const out = [];
+    for (const file of files) {
+      const fullPath = path.join(POLICIES_DIR, file);
+      try {
+        const raw = fs.readFileSync(fullPath, "utf8");
+        const st = fs.statSync(fullPath);
+        const slug = sanitizeFighterSlug(path.basename(file, ".js"));
+        const meta = parsePolicySourceMetadata(raw, { fighter: slug, sourceKind: "engram" });
+        out.push({
+          fighter: meta.fighter || slug,
+          file: `live_state/policies/${file}`,
+          name: meta.name,
+          archetype: meta.archetype || null,
+          gameplan: meta.gameplan || null,
+          strengths: meta.strengths || null,
+          weaknesses: meta.weaknesses || null,
+          signatureCombos: meta.signatureCombos || null,
+          stances: meta.stances,
+          defaultStance: meta.stance,
+          learnedFrom: meta.learnedFrom || null,
+          notes: meta.notes || null,
+          secret: meta.secret,
+          isActive: Boolean(activePolicyPayload && activePolicyPayload.fighter === (meta.fighter || slug) && activePolicyPayload.sourceFile === fullPath),
+          updatedAt: st.mtime.toISOString(),
+          bytes: st.size
+        });
+      } catch {
+        // Skip unreadable file
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function maybeAutoLoadFighterEngram(fighterId, { force = false } = {}) {
+  const slug = sanitizeFighterSlug(fighterId);
+  if (!slug) return false;
+  if (!force && slug === lastAutoLoadedP2Fighter && activePolicyPayload?.fighter === slug) {
+    return false;
+  }
+  const filePath = getFighterEngramPath(slug);
+  if (!filePath || !fs.existsSync(filePath)) return false;
+
+  // Respect an explicit non-engram Prefrontal override already armed for this same fighter (or global fresh override)
+  if (!force && activePolicyPayload && activePolicyPayload.sourceKind === "override") {
+    const sameFighter = activePolicyPayload.fighter === slug;
+    const freshGlobal =
+      !activePolicyPayload.fighter &&
+      Date.now() - Date.parse(activePolicyPayload.updatedAt || 0) < 5 * 60 * 1000;
+    if (sameFighter || freshGlobal) {
+      return false;
+    }
+  }
+
+  try {
+    const raw = fs.readFileSync(filePath, "utf8").trim();
+    if (!raw) return false;
+    if (activePolicyPayload && activePolicyPayload.sourceFile === filePath && activePolicyPayload.code === raw) {
+      lastAutoLoadedP2Fighter = slug;
+      return false;
+    }
+    const res = applyActivePolicy({
+      code: raw,
+      fighter: slug,
+      sourceKind: "engram",
+      sourceFile: filePath
+    });
+    lastAutoLoadedP2Fighter = slug;
+    eventBus.emit("engram_autoloaded", {
+      fighter: slug,
+      name: res.policy?.name || slug,
+      archetype: res.policy?.archetype || null,
+      stance: res.policy?.stance || "default",
+      stances: res.policy?.stances || [],
+      file: `live_state/policies/${slug}.js`
+    });
+    return true;
+  } catch (err) {
+    dossierStore.appendMatchLog({ event: "engram_autoload_error", fighter: slug, error: err.message });
+    return false;
+  }
+}
+
+function loadPolicyFromDiskFile(filePath, { sourceKind = "override", fighterHint = null } = {}) {
   try {
     if (!fs.existsSync(filePath)) {
       if (activePolicyPayload?.sourceFile === filePath) clearActivePolicy();
@@ -229,6 +426,8 @@ function loadPolicyFromDiskFile(filePath) {
       spec = { code: raw };
     }
     spec.sourceFile = filePath;
+    spec.sourceKind = sourceKind;
+    if (fighterHint && !spec.fighter) spec.fighter = fighterHint;
     if (activePolicyPayload && activePolicyPayload.code === String(spec.code || "").trim()) return;
     applyActivePolicy(spec);
     if (activePolicyPayload) activePolicyPayload.sourceFile = filePath;
@@ -238,8 +437,10 @@ function loadPolicyFromDiskFile(filePath) {
 }
 
 let policyWatchDebounce = null;
+let engramWatchDebounce = null;
 try {
   fs.mkdirSync(LIVE_DIR, { recursive: true });
+  fs.mkdirSync(POLICIES_DIR, { recursive: true });
   fs.watch(LIVE_DIR, (evType, filename) => {
     if (!filename) return;
     const low = String(filename).toLowerCase();
@@ -248,7 +449,24 @@ try {
     if (policyWatchDebounce) clearTimeout(policyWatchDebounce);
     policyWatchDebounce = setTimeout(() => {
       policyWatchDebounce = null;
-      loadPolicyFromDiskFile(full);
+      loadPolicyFromDiskFile(full, { sourceKind: "override" });
+    }, 220);
+  });
+  fs.watch(POLICIES_DIR, (evType, filename) => {
+    if (!filename) return;
+    const low = String(filename).toLowerCase();
+    if (!low.endsWith(".js")) return;
+    const slug = sanitizeFighterSlug(path.basename(low, ".js"));
+    if (!slug) return;
+    const full = path.join(POLICIES_DIR, filename);
+    if (engramWatchDebounce) clearTimeout(engramWatchDebounce);
+    engramWatchDebounce = setTimeout(() => {
+      engramWatchDebounce = null;
+      const curP2 = sanitizeFighterSlug(latestState.p2Fighter);
+      const activeFighter = sanitizeFighterSlug(activePolicyPayload?.fighter);
+      if (curP2 === slug || activeFighter === slug) {
+        loadPolicyFromDiskFile(full, { sourceKind: "engram", fighterHint: slug });
+      }
     }, 220);
   });
 } catch {
@@ -298,13 +516,44 @@ function maybeEmitConsolidationReady() {
   }
 }
 
-function buildLiveNowSnapshot(nowMs = Date.now()) {
+function buildLiveNowSnapshot(nowMs = Date.now(), { role = "agent" } = {}) {
   const frameAgeSec = latestFrameUpdatedAt
     ? Number(Math.max(0, (nowMs - Date.parse(latestFrameUpdatedAt)) / 1000).toFixed(2))
     : null;
   const stateAgeSec = latestState.updatedAt
     ? Number(Math.max(0, (nowMs - Date.parse(latestState.updatedAt)) / 1000).toFixed(2))
     : null;
+  const isFast = role === "fast" || role === "fast_pilot";
+  const rawPol = latestState.policy || (activePolicyPayload
+    ? {
+        active: true,
+        id: activePolicyPayload.id,
+        name: activePolicyPayload.name,
+        archetype: activePolicyPayload.archetype || null,
+        gameplan: activePolicyPayload.gameplan || null,
+        intent: activePolicyPayload.intent || null,
+        voiceMask: activePolicyPayload.voiceMask || null,
+        stance: activePolicyPayload.stance || "default",
+        stances: activePolicyPayload.stances || [],
+        sourceKind: activePolicyPayload.sourceKind || "override",
+        secret: activePolicyPayload.secret,
+        fighter: activePolicyPayload.fighter,
+        lastError: null
+      }
+    : null);
+
+  let policySnap = rawPol;
+  if (isFast && rawPol && rawPol.secret) {
+    // Anti-"Pink Elephant" isolation: never leak secret strategic intent/name into Fast Pilot's liveNow!
+    policySnap = {
+      active: Boolean(rawPol.active),
+      secret: true,
+      stance: rawPol.stance || "default",
+      voiceMask: rawPol.voiceMask || activePolicyPayload?.voiceMask || null,
+      proprioception: rawPol.proprioception || null
+    };
+  }
+
   return {
     connected: Boolean(latestState.connected),
     inMatch: Boolean(latestState.inMatch),
@@ -332,16 +581,7 @@ function buildLiveNowSnapshot(nowMs = Date.now()) {
     winnerStays: latestState.winnerStays ?? null,
     holdStillActive: Boolean(latestState.holdStillActive),
     p1ActiveInSession: Boolean(latestState.p1ActiveInSession),
-    policy: latestState.policy || (activePolicyPayload
-      ? {
-          active: true,
-          id: activePolicyPayload.id,
-          name: activePolicyPayload.name,
-          secret: activePolicyPayload.secret,
-          fighter: activePolicyPayload.fighter,
-          lastError: null
-        }
-      : null),
+    policy: policySnap,
     telemetryLoadPct: dossierStore.getConsolidationStatus().telemetryLoadPct,
     frameAgeSec,
     stateAgeSec
@@ -426,7 +666,7 @@ const server = http.createServer(async (req, res) => {
     const agentStatus = eventBus.getAgentStatus();
     return sendJson(res, 200, {
       name: "Retro AI Arena",
-      version: "25.0",
+      version: "26.0",
       port: PORT,
       lanIps: getLanIps(),
       wsClients: wsClients.size,
@@ -437,6 +677,8 @@ const server = http.createServer(async (req, res) => {
       voice: voiceBridge.getStatus(),
       localPersonaLoaded: Boolean(dossierStore.loadLocalPersona()),
       romsCount: listLocalRoms(ROMS_DIR).length,
+      engramsCount: listFighterEngrams().length,
+      skillsCount: Object.keys(dossierStore.fighterSkills?.fighters || {}).length,
       agentActive: agentStatus.agentActive,
       agentStatus
     });
@@ -491,11 +733,12 @@ const server = http.createServer(async (req, res) => {
   // Corpus Callosum: Shared Cortex Board & Unified Recent Chat
   if (req.method === "GET" && pathname === "/api/cortex/board") {
     const nowMs = Date.now();
+    const role = (reqUrl.searchParams.get("role") || "agent").toLowerCase();
     return sendJson(res, 200, {
       ok: true,
-      cortexBoard: eventBus.getCortexBoardSnapshot(nowMs),
+      cortexBoard: eventBus.getCortexBoardSnapshot(nowMs, { role }),
       recentChat: eventBus.getRecentChatSnapshot(nowMs, 16),
-      liveNow: buildLiveNowSnapshot(nowMs)
+      liveNow: buildLiveNowSnapshot(nowMs, { role })
     });
   }
 
@@ -674,10 +917,10 @@ const server = http.createServer(async (req, res) => {
       stateVersion: dossierStore.stateVersion,
       serverNowIso: new Date(nowMs).toISOString(),
       serverNowMs: nowMs,
-      liveNow: buildLiveNowSnapshot(nowMs),
+      liveNow: buildLiveNowSnapshot(nowMs, { role }),
       events: groundedEvents,
       recentChat: eventBus.getRecentChatSnapshot(nowMs, compact ? 10 : 14),
-      cortexBoard: eventBus.getCortexBoardSnapshot(nowMs),
+      cortexBoard: eventBus.getCortexBoardSnapshot(nowMs, { role }),
       matchScore: dossierStore.dossier.matchScore || { p1: 0, p2: 0 },
       matchesPlayed: dossierStore.dossier.matchesPlayed || 0,
       currentSet: dossierStore.dossier.currentSet || { p1: 0, p2: 0 },
@@ -697,6 +940,11 @@ const server = http.createServer(async (req, res) => {
         payload.fighterStats = dossierStore.dossier.fighterStats;
         payload.consolidation = dossierStore.getConsolidationStatus();
         payload.reflexTuning = dossierStore.reflexTuning;
+        const p1Skill = latestState.p1Fighter ? dossierStore.getFighterSkills(latestState.p1Fighter) : null;
+        const p2Skill = latestState.p2Fighter ? dossierStore.getFighterSkills(latestState.p2Fighter) : null;
+        if (p1Skill || p2Skill) {
+          payload.activeFighterSkills = { p1: p1Skill, p2: p2Skill };
+        }
       } else {
         payload.stateUnchanged = true;
       }
@@ -809,7 +1057,17 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // Freehand Programmable Cerebellum Policy endpoints (hot-loads pure JS decide() into Tier 0)
+  // Freehand Programmable Cerebellum Policy & Persistent Motor Engrams endpoints (v26.0)
+  if (req.method === "GET" && pathname === "/api/policies") {
+    return sendJson(res, 200, {
+      ok: true,
+      policiesDir: "live_state/policies",
+      count: listFighterEngrams().length,
+      engrams: listFighterEngrams(),
+      activePolicy: buildCortexActivePolicyCard(activePolicyPayload)
+    });
+  }
+
   if (req.method === "GET" && pathname === "/api/policy") {
     return sendJson(res, 200, {
       active: Boolean(activePolicyPayload),
@@ -825,6 +1083,23 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { ...resObj, liveNow: buildLiveNowSnapshot() });
   }
 
+  if (req.method === "POST" && pathname === "/api/policy/stance") {
+    try {
+      eventBus.noteAgentActivity();
+      const body = await readJsonBody(req);
+      const resObj = applyActiveStance({
+        stance: body.stance,
+        patch: body.patch || null,
+        voiceMask: body.voiceMask,
+        say: body.say || ""
+      });
+      if (!resObj.ok) return sendJson(res, 400, resObj);
+      return sendJson(res, 200, { ...resObj, liveNow: buildLiveNowSnapshot() });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
   if (req.method === "POST" && pathname === "/api/policy") {
     try {
       eventBus.noteAgentActivity();
@@ -836,6 +1111,20 @@ const server = http.createServer(async (req, res) => {
       if (!body.code || !String(body.code).trim()) {
         return sendJson(res, 400, { ok: false, error: "Missing 'code' string for policy" });
       }
+      const parsedPreview = parsePolicySourceMetadata(body.code, body);
+      let savedEngramPath = null;
+      if (body.saveFighter) {
+        const targetFighter = sanitizeFighterSlug(
+          typeof body.saveFighter === "string" ? body.saveFighter : parsedPreview.fighter || latestState.p2Fighter
+        );
+        if (!targetFighter) {
+          return sendJson(res, 400, { ok: false, error: "saveFighter requires @fighter header or explicit fighter id" });
+        }
+        savedEngramPath = saveFighterEngramFile(targetFighter, body.code);
+        body.fighter = targetFighter;
+        body.sourceKind = "engram";
+        body.sourceFile = savedEngramPath;
+      }
       const resObj = applyActivePolicy(body, { say: body.say || "" });
       if (body.persistFile) {
         fs.writeFileSync(POLICY_JS_FILE, String(body.code), "utf8");
@@ -843,16 +1132,36 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         delivered: resObj.delivered,
-        policy: {
-          id: resObj.policy.id,
-          name: resObj.policy.name,
-          intent: resObj.policy.intent,
-          fighter: resObj.policy.fighter,
-          secret: resObj.policy.secret,
-          ttlRounds: resObj.policy.ttlRounds
-        },
+        savedFile: savedEngramPath ? `live_state/policies/${path.basename(savedEngramPath)}` : null,
+        policy: buildCortexActivePolicyCard(resObj.policy),
         liveNow: buildLiveNowSnapshot()
       });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Dual-Source Fighting Skill Memory (learnedFromPlayer + learnedFromSelf)
+  if (req.method === "GET" && pathname === "/api/skills") {
+    const fighter = reqUrl.searchParams.get("fighter");
+    if (fighter) {
+      const skill = dossierStore.getFighterSkills(fighter);
+      return sendJson(res, 200, { ok: true, fighter: sanitizeFighterSlug(fighter), skill });
+    }
+    return sendJson(res, 200, { ok: true, ...dossierStore.getFighterSkills() });
+  }
+
+  if (req.method === "POST" && pathname === "/api/skills") {
+    try {
+      eventBus.noteAgentActivity();
+      const body = await readJsonBody(req);
+      const updated = dossierStore.upsertFighterSkill(body);
+      dossierStore.appendMatchLog({
+        event: "fighter_skill_updated",
+        fighter: updated.fighter,
+        archetype: updated.archetype || null
+      });
+      return sendJson(res, 200, { ok: true, skill: updated });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }
@@ -1029,6 +1338,7 @@ wss.on("connection", (ws) => {
         const prevInMatch = latestState.inMatch;
         const prevP1 = latestState.p1Hp;
         const prevP2 = latestState.p2Hp;
+        const prevP2Fighter = sanitizeFighterSlug(latestState.p2Fighter);
         latestState = {
           ...latestState,
           ...msg.payload,
@@ -1038,6 +1348,16 @@ wss.on("connection", (ws) => {
         if (latestState.romName) dossierStore.dossier.romName = latestState.romName;
         if (latestState.playerName) dossierStore.dossier.playerName = latestState.playerName;
         if (latestState.partnerName) dossierStore.dossier.partnerName = latestState.partnerName;
+
+        // Auto-load persistent fighter motor engram when P2 locks/switches to a fighter with a saved file
+        const curP2Fighter = sanitizeFighterSlug(latestState.p2Fighter);
+        if (
+          curP2Fighter &&
+          latestState.p2Human !== false &&
+          (curP2Fighter !== prevP2Fighter || (!prevInMatch && latestState.inMatch))
+        ) {
+          maybeAutoLoadFighterEngram(curP2Fighter);
+        }
 
         if (latestState.p1ActiveInSession !== false) {
           if (!prevInMatch && latestState.inMatch) {
@@ -1190,6 +1510,15 @@ wss.on("connection", (ws) => {
             p2Fighter: evPayload.p2Fighter || null
           });
         }
+        // Auto-load saved fighter engram as soon as VS_SCREEN or ROUND_INTRO confirms P2's locked fighter
+        if (
+          evType === "screen_changed" &&
+          (evPayload.screen === "VS_SCREEN" || evPayload.screen === "ROUND_INTRO") &&
+          evPayload.p2Fighter &&
+          evPayload.p2Human !== false
+        ) {
+          maybeAutoLoadFighterEngram(evPayload.p2Fighter);
+        }
       } else if (msg.kind === "frame" && typeof msg.dataUrl === "string") {
         if (!isAcceptedTabMessage(msg, ws)) return;
         const comma = msg.dataUrl.indexOf(",");
@@ -1223,7 +1552,7 @@ server.listen(PORT, HOST, () => {
   dossierStore.persistRivalryMemoryMd();
   const ips = getLanIps();
   const cores = getInstalledCores(CORES_DIR);
-  console.log(`\n🕹️  RETRO AI ARENA v25.0 ONLINE!`);
+  console.log(`\n🕹️  RETRO AI ARENA v26.0 ONLINE!`);
   console.log(`   PC:    http://localhost:${PORT}`);
   for (const { iface, ip } of ips) {
     console.log(`   Phone: http://${ip}:${PORT}  (${iface})`);

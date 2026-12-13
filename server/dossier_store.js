@@ -53,6 +53,7 @@ class DossierStore {
     this.telemetryPath = path.join(liveDir, "telemetry.json");
     this.dossierPath = path.join(liveDir, "session_dossier.json");
     this.rivalryMemoryPath = path.join(liveDir, "RIVALRY_MEMORY.md");
+    this.fighterSkillsPath = path.join(liveDir, "fighter_skills.json");
     this.reflexTuningPath = path.join(localPersonaDir, "reflex_tuning.json");
 
     fs.mkdirSync(liveDir, { recursive: true });
@@ -62,6 +63,7 @@ class DossierStore {
     this.cachedPersona = { mtimeMs: 0, data: null };
     this.stateVersion = 1;
     this.reflexTuning = this.loadReflexTuning();
+    this.fighterSkills = this.loadFighterSkills();
     this.dossier = this.loadSessionDossier();
   }
 
@@ -148,6 +150,103 @@ class DossierStore {
       // Non-fatal
     }
     return this.reflexTuning;
+  }
+
+  loadFighterSkills() {
+    for (const candidate of [this.fighterSkillsPath, this.fighterSkillsPath + ".bak"]) {
+      try {
+        if (!fs.existsSync(candidate)) continue;
+        const raw = fs.readFileSync(candidate, "utf8");
+        if (!raw || raw.includes("\u0000")) continue;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && parsed.fighters && typeof parsed.fighters === "object") {
+          return parsed;
+        }
+      } catch {
+        // Try fallback
+      }
+    }
+    return { updatedAt: null, fighters: {} };
+  }
+
+  getFighterSkills(fighterId = null) {
+    if (!this.fighterSkills || !this.fighterSkills.fighters) {
+      this.fighterSkills = { updatedAt: null, fighters: {} };
+    }
+    if (fighterId) {
+      const key = String(fighterId).trim().toLowerCase().replace(/[\s-]+/g, "_");
+      return this.fighterSkills.fighters[key] || null;
+    }
+    return this.fighterSkills;
+  }
+
+  upsertFighterSkill(patch = {}) {
+    if (!patch || !patch.fighter) {
+      throw new Error("Missing 'fighter' id for skill update");
+    }
+    const key = String(patch.fighter).trim().toLowerCase().replace(/[\s-]+/g, "_").slice(0, 40);
+    if (!key) throw new Error("Invalid 'fighter' id");
+    if (!this.fighterSkills || !this.fighterSkills.fighters) {
+      this.fighterSkills = { updatedAt: null, fighters: {} };
+    }
+
+    const cur = this.fighterSkills.fighters[key] || {
+      fighter: key,
+      archetype: "",
+      gameplan: "",
+      strengths: "",
+      weaknesses: "",
+      signaturePatterns: [],
+      strongVs: [],
+      weakVs: [],
+      learnedFromPlayer: [],
+      learnedFromSelf: [],
+      updatedAt: null
+    };
+
+    const mergeStrings = (existing, incoming, maxItems = 14, maxLen = 220) => {
+      const out = Array.isArray(existing) ? [...existing] : [];
+      const items = Array.isArray(incoming)
+        ? incoming
+        : typeof incoming === "string" && incoming.trim()
+        ? [incoming]
+        : [];
+      for (const rawItem of items) {
+        const clean = String(rawItem || "").trim().slice(0, maxLen);
+        if (!clean) continue;
+        const low = clean.toLowerCase();
+        if (!out.some((x) => String(x).toLowerCase() === low)) {
+          out.push(clean);
+        }
+      }
+      return out.slice(-maxItems);
+    };
+
+    const next = {
+      ...cur,
+      fighter: key,
+      archetype: typeof patch.archetype === "string" ? patch.archetype.trim().slice(0, 120) : cur.archetype,
+      gameplan: typeof patch.gameplan === "string" ? patch.gameplan.trim().slice(0, 420) : cur.gameplan,
+      strengths: typeof patch.strengths === "string" ? patch.strengths.trim().slice(0, 260) : cur.strengths,
+      weaknesses: typeof patch.weaknesses === "string" ? patch.weaknesses.trim().slice(0, 260) : cur.weaknesses,
+      signaturePatterns: mergeStrings(cur.signaturePatterns, patch.signaturePatterns, 12, 180),
+      strongVs: mergeStrings(cur.strongVs, patch.strongVs, 10, 60),
+      weakVs: mergeStrings(cur.weakVs, patch.weakVs, 10, 60),
+      learnedFromPlayer: mergeStrings(cur.learnedFromPlayer, patch.learnedFromPlayer, 16, 260),
+      learnedFromSelf: mergeStrings(cur.learnedFromSelf, patch.learnedFromSelf, 16, 260),
+      updatedAt: new Date().toISOString()
+    };
+
+    this.fighterSkills.fighters[key] = next;
+    this.fighterSkills.updatedAt = next.updatedAt;
+    this.bumpVersion();
+    try {
+      writeAtomicSynced(this.fighterSkillsPath, JSON.stringify(this.fighterSkills, null, 2), true);
+    } catch {
+      // Non-fatal
+    }
+    this.persistRivalryMemoryMd();
+    return next;
   }
 
   createEmptyConsolidation() {
@@ -291,6 +390,11 @@ class DossierStore {
         lines.push(`- **${p2}'s Fighter Resonance:** ${p2Fighters}`);
       }
 
+      const learnedIds = Object.keys(this.fighterSkills?.fighters || {});
+      if (learnedIds.length > 0) {
+        lines.push(`- **Learned Fighter Skills (${learnedIds.length}):** ${learnedIds.slice(0, 10).join(", ")}`);
+      }
+
       const notes = (d.notes || []).slice(-6);
       if (notes.length > 0) {
         lines.push(``, `## Partner Notes`);
@@ -386,15 +490,28 @@ class DossierStore {
       else if (winner === "p2") this.dossier.seriesScore.p2++;
       else this.dossier.seriesScore.draws++;
 
-      // Track full best-of-3 match (set) wins separately from individual round wins
+      // Track full best-of-3 match (set) wins separately from individual round wins.
+      // IMPORTANT: On PS1 MK Trilogy, HP hits 0 during FINISH HIM! ~1-3s BEFORE RAM increments p1Wins/p2Wins
+      // from 1->2 on ROUND_VICTORY. Taking max(prevSet[winner] + 1, ramWins) guarantees the clinching 2nd round
+      // NEVER gets overwritten back to 1 on fast CONTINUE transitions!
       const hasRamWins = Number.isFinite(p1Wins) && Number.isFinite(p2Wins) && p1Wins !== null && p2Wins !== null;
-      if (hasRamWins) {
+      const prevSet = {
+        p1: Number(this.dossier.currentSet?.p1 || 0),
+        p2: Number(this.dossier.currentSet?.p2 || 0)
+      };
+      if (winner === "p1" || winner === "p2") {
+        const nextSet = { ...prevSet };
+        nextSet[winner] = prevSet[winner] + 1;
+        if (hasRamWins) {
+          const ramP1 = Math.max(0, p1Wins);
+          const ramP2 = Math.max(0, p2Wins);
+          nextSet.p1 = winner === "p1" ? Math.max(nextSet.p1, ramP1) : ramP1;
+          nextSet.p2 = winner === "p2" ? Math.max(nextSet.p2, ramP2) : ramP2;
+        }
+        this.dossier.currentSet = nextSet;
+        if (nextSet[winner] >= 2) matchWinner = winner;
+      } else if (hasRamWins) {
         this.dossier.currentSet = { p1: Math.max(0, p1Wins), p2: Math.max(0, p2Wins) };
-        if (winner === "p1" && p1Wins >= 2) matchWinner = "p1";
-        else if (winner === "p2" && p2Wins >= 2) matchWinner = "p2";
-      } else if (winner === "p1" || winner === "p2") {
-        this.dossier.currentSet[winner] = (this.dossier.currentSet[winner] || 0) + 1;
-        if (this.dossier.currentSet[winner] >= 2) matchWinner = winner;
       }
 
       const nowMs = Date.now();

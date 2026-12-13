@@ -171,12 +171,26 @@ class ArenaEventBus {
     }));
   }
 
-  getCortexBoardSnapshot(nowMs = Date.now()) {
+  getCortexBoardSnapshot(nowMs = Date.now(), { role = "agent" } = {}) {
     const lastSpokeAgeSec = this.cortexBoard.lastSpokeMs
       ? Number((Math.max(0, nowMs - this.cortexBoard.lastSpokeMs) / 1000).toFixed(1))
       : null;
+    const isFast = role === "fast" || role === "fast_pilot";
+    const rawPolicy = this.cortexBoard.activePolicy;
+    let activePolicy = rawPolicy;
+    if (isFast && rawPolicy && rawPolicy.secret) {
+      // Anti-"Pink Elephant" isolation: lightweight fast models leak negative-constraint secrets.
+      // Strip strategic intent/name/gameplan and expose ONLY the live voiceMask + stance!
+      activePolicy = {
+        active: true,
+        secret: true,
+        stance: rawPolicy.stance || "default",
+        voiceMask: rawPolicy.voiceMask || null
+      };
+    }
     return {
       ...this.cortexBoard,
+      activePolicy,
       lastSpokeAgeSec
     };
   }

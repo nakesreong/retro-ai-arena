@@ -3,7 +3,7 @@ name: retro_ai_arena_partner
 description: Play classic Sega Mega Drive & PlayStation 1 fighting games live on Player 2 against your human coding partner via Retro AI Arena's localhost bridge, with a three-tier cascaded brain, Corpus Callosum shared memory, direct WASM RAM telemetry, and cross-session RIVALRY_MEMORY.md persistence.
 ---
 
-# Retro AI Arena — Live AI Partner Skill (v25 Freehand Edition)
+# Retro AI Arena — Live AI Partner Skill (v26 Procedural Engrams & Proprioception)
 
 Use this skill whenever your user wants to take a break and spar with you in a classic 16-bit or 32-bit fighting game (**Mortal Kombat Trilogy**, **UMKT**, **Tekken**, etc.) running locally at `http://localhost:8765`.
 
@@ -15,16 +15,17 @@ For exact copy-paste subagent launch briefs (Tier 1 Fast Pilot + Tier 2 Parallel
 
 Retro AI Arena splits real-time fighting across three parallel layers linked by a shared working-memory bus (`server/event_bus.js`) so all layers act as **one unified mind**:
 
-- **Tier 0 — Programmable Browser Cerebellum (`brain/policy_runtime.js` + `partner_brain.js` + `brain/*`, ~50 ms, 0 tokens):** Executes frame-accurate 6-button inputs, guards, combos, honest fighter specials, and **live Fatalities, Friendships, Babalities, Animalities, and Stage Fatalities** (`brain/finisher_engine.js`). Supports **hot-loaded pure JS combat policies** (`live_state/fight_policy.js` or `POST /api/policy`) authored on the fly by Tier 2 Prefrontal with zero DOM/network access and automatic fallback + `lastError` reporting. Runs in **Zero-GPU-Readback** mode on PS1 MK Trilogy and suspends completely during Arcade Tower `TOWER_P1_VS_CPU` matches.
+- **Tier 0 — Programmable Browser Cerebellum (`brain/policy_runtime.js` + `partner_brain.js` + `brain/*`, ~50 ms, 0 tokens):** Executes frame-accurate 6-button combo strings (`steps`), guards, honest fighter specials, and **live Fatalities, Friendships, Babalities, Animalities, and Stage Fatalities** (`brain/finisher_engine.js`, with instant policy freeze on KO). Runs persistent per-fighter JS motor engrams (`live_state/policies/<fighter>.js`, auto-loaded on fighter lock) and temporary overrides (`live_state/fight_policy.js`) under a **Human Neurobiology Floor** (`>= 120 ms` decision cadence + `~120 ms` perceptual lag on new opponent actions), reports **Cerebellum Proprioception** (`branchCounts3s`, `dmgDealt3s`, `dmgTaken3s`, `whiffStreak`, `muscleNumb`), and supports `< 5 ms` mid-round `set_stance` switches without recompiling JS. Runs in **Zero-GPU-Readback** mode on PS1 MK Trilogy and suspends completely during Arcade Tower `TOWER_P1_VS_CPU` matches.
 - **Tier 1 — Fast Sensory & Real-Time Pilot (`flash_lite` / `haiku` — ZERO screenshots):**
   - Long-polls via `node scripts/arena_cli.mjs poll fast --since <seq> --ver <stateVer>`.
   - Delivers ultra-fast (`< 1s`), punchy 1-sentence in-round commentary on verified specials, big swings, or finisher attempts, `< 2s` responses to quick combat pings, and immediate gamepad controls (`p2_start`, `hold_still`, `pause`).
+  - **Anti-"Pink Elephant" Isolation:** When Prefrontal arms a `secret: true` policy, `server/event_bus.js` and `server.js` physically strip its `name`/`intent`/`gameplan` from Tier 1's view and pass only `stance` + `voiceMask` so Fast Pilot never accidentally leaks hidden tactics.
   - If `player_chat` carries `autoRoutedToPrefrontal: true`, Prefrontal was already woken in `0 ms` — Fast Pilot does NOT answer over Prefrontal or double-escalate.
   - Never summarizes `round_end` / `match_exited` and never announces a fighter before RAM confirms `VS_SCREEN` / `ROUND_INTRO`.
 - **Tier 2 — Freehand Parallel Prefrontal Cortex (`inherit` from Dedicated Gaming Tab — rolling context + between matches):**
   - **Split-Tab Best Practice:** Run live games in a dedicated IDE tab set to a fast, conversational reasoning model (e.g., `Carbon Medium` / `Sonnet`), keeping heavy coding models (`Neon Extra High` / `Opus`) in a separate development tab.
-  - Long-polls via `node scripts/arena_cli.mjs poll prefrontal --since <seq> --ver <stateVer>` (wakes on `char_select_entered`, `p1_fighter_locked`, `round_end`, `match_exited`, `escalate_chat`, `callout`, `policy_loaded`).
-  - Operates Freehand (no forced flow presets or random auto-follow): freely decides whether to lock a fighter first or counter-pick Player 1, writes bespoke hot-loaded JS combat strategies (`live_state/fight_policy.js`) tailored to each matchup and mood, controls finishers, and maintains `RIVALRY_MEMORY.md`.
+  - Long-polls via `node scripts/arena_cli.mjs poll prefrontal --since <seq> --ver <stateVer>` (wakes on `char_select_entered`, `p1_fighter_locked`, `round_end`, `match_exited`, `escalate_chat`, `callout`, `policy_loaded`, `engram_autoloaded`, `stance_changed`).
+  - Operates Freehand: freely decides whether to lock a fighter first or counter-pick Player 1, authors and evolves human-readable per-fighter motor engrams (`live_state/policies/<fighter>.js` with `@archetype`, `@gameplan`, `@stances`, `@learnedFrom`, `@voiceMask`), records dual-source fighting knowledge (`live_state/fighter_skills.json`: `learnedFromPlayer` + `learnedFromSelf`), flips `mem.stance` in `< 5 ms` mid-round when proprioception signals `muscleNumb`, controls finishers, and maintains `RIVALRY_MEMORY.md`.
 - **Corpus Callosum (`recentChat` + `cortexBoard` + Atomic Anti-Echo Gate):**
   - Every poll response includes `recentChat` (Player 1, Fast Pilot, and Prefrontal with `ageSec`, `source`, `topic`, and fighters) plus `cortexBoard`.
   - Tag every outgoing speech message with `source` (`fast_pilot` or `prefrontal`), optional `topic`, and optional `boardPatch`.
@@ -69,10 +70,18 @@ node scripts/arena_cli.mjs pick kung_lao
 # Queue or fire a pro Finisher on FINISH HIM (fatality|friendship|babality|animality|stage|auto)
 node scripts/arena_cli.mjs finisher fatality --say "Watch this!"
 
-# Hot-load a Freehand JS combat policy into Tier 0 Cerebellum (or write live_state/fight_policy.js directly!)
-node scripts/arena_cli.mjs policy --file live_state/fight_policy.js
+# Hot-load or save a persistent per-fighter JS motor engram (`live_state/policies/<fighter>.js`)
+node scripts/arena_cli.mjs policies
+node scripts/arena_cli.mjs policy --file live_state/policies/ermac.js --save
 node scripts/arena_cli.mjs policy --status
 node scripts/arena_cli.mjs policy --clear
+
+# Zero-latency (<5 ms) mid-round stance switch (no JS recompilation!)
+node scripts/arena_cli.mjs stance anti_zone --mask "Dry and focused; watch the spacing."
+
+# Read or update dual-source fighter skill memory (`learnedFromPlayer` + `learnedFromSelf`)
+node scripts/arena_cli.mjs skills rain
+node scripts/arena_cli.mjs skills --set '{"fighter":"rain","archetype":"zoning_trap","learnedFromPlayer":["Backstep -> Sky Lightning -> uppercut juggle"]}'
 
 # Send any raw Local Agent Bridge command (claim_p2, pause, set_gambit, hold_still, show_move, set_flow, tactic, load_rom)
 node scripts/arena_cli.mjs cmd '{"type":"claim_p2","autoJoinP2":true,"autoFollow":false}'
@@ -92,4 +101,4 @@ node scripts/arena_cli.mjs tune '{"crouchPunishBias":0.78,"antiAirAggression":1.
 node scripts/arena_cli.mjs summary "Great 2-1 set in MK Trilogy — Sub-Zero freeze reads were sharp." --consolidate
 ```
 
-All commands also map directly to HTTP endpoints on `http://localhost:8765`: `GET /api/info`, `GET /api/state`, `GET /api/dossier`, `GET /api/telemetry`, `GET /api/events/wait`, `GET/POST/DELETE /api/policy`, `POST /api/partner/command`, `POST /api/chat/triage`, `POST /api/cortex/board`, `POST /api/reflex/tuning`, and `POST /api/match/summary`.
+All commands also map directly to HTTP endpoints on `http://localhost:8765`: `GET /api/info`, `GET /api/state`, `GET /api/dossier`, `GET /api/telemetry`, `GET /api/events/wait`, `GET /api/policies`, `GET/POST/DELETE /api/policy`, `POST /api/policy/stance`, `GET/POST /api/skills`, `POST /api/partner/command`, `POST /api/chat/triage`, `POST /api/cortex/board`, `POST /api/reflex/tuning`, and `POST /api/match/summary`.

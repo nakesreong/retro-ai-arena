@@ -16,7 +16,7 @@ const STREAM_PROFILES = {
     role: "agent",
     compact: "0",
     timeout: 25,
-    types: "rom_loaded,char_select_entered,p1_fighter_locked,round_end,match_exited,callout,escalate_chat,consolidation_ready,policy_loaded"
+    types: "rom_loaded,char_select_entered,p1_fighter_locked,round_end,match_exited,callout,escalate_chat,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed"
   },
   all: {
     role: "agent",
@@ -85,8 +85,12 @@ Usage:
   node scripts/arena_cli.mjs finisher [kind=auto] [--say "<msg>"]
   node scripts/arena_cli.mjs triage --seq <seq> --action <handled|escalate> [--text "<msg>"] [--reason "<reason>"]
   node scripts/arena_cli.mjs board '<json>'
-  node scripts/arena_cli.mjs policy [--file <path> | --code '<js>' | -] [--name "<name>"] [--intent "<secret>"] [--fighter <id>] [--secret true|false] [--ttl <rounds>]
+  node scripts/arena_cli.mjs policy [--file <path> | --code '<js>' | -] [--name "<name>"] [--intent "<secret>"] [--mask "<voiceMask>"] [--fighter <id>] [--stance <name>] [--save] [--secret true|false] [--ttl <rounds>]
   node scripts/arena_cli.mjs policy --clear | --status
+  node scripts/arena_cli.mjs policies
+  node scripts/arena_cli.mjs stance <name> [--patch '<json>'] [--mask "<voiceMask>"] [--say "<msg>"]
+  node scripts/arena_cli.mjs skills [fighter]
+  node scripts/arena_cli.mjs skills --set '<json>'       (or pass - to read JSON from stdin)
   node scripts/arena_cli.mjs tune '<json>'
   node scripts/arena_cli.mjs summary "<chronicle>" [--consolidate]
 `);
@@ -265,12 +269,58 @@ async function main() {
     const payload = { code: code.trim() };
     if (flags.name) payload.name = String(flags.name);
     if (flags.intent) payload.intent = String(flags.intent);
+    if (flags.mask) payload.voiceMask = String(flags.mask);
     if (flags.fighter) payload.fighter = String(flags.fighter);
+    if (flags.stance) payload.stance = String(flags.stance);
+    if (flags.save) payload.saveFighter = flags.save === true ? true : String(flags.save);
     if (flags.secret !== undefined) payload.secret = String(flags.secret) !== "false";
     if (flags.ttl !== undefined) payload.ttlRounds = Number(flags.ttl);
     if (flags.say) payload.say = String(flags.say);
     const resp = await httpJson("POST", "/api/policy", payload);
     console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "policies") {
+    const data = await httpJson("GET", "/api/policies");
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
+  if (subcmd === "stance") {
+    const stance = positional[0] || (flags.name ? String(flags.name) : "");
+    if (!stance) {
+      console.error("Usage: node scripts/arena_cli.mjs stance <name> [--patch '<json>'] [--mask \"...\"] [--say \"...\"]");
+      process.exit(2);
+    }
+    const payload = { stance };
+    if (flags.patch) {
+      const rawPatch = flags.patch === "-" ? await readStdin() : String(flags.patch);
+      payload.patch = JSON.parse(rawPatch);
+    }
+    if (flags.mask !== undefined) payload.voiceMask = String(flags.mask);
+    if (flags.say) payload.say = String(flags.say);
+    const resp = await httpJson("POST", "/api/policy/stance", payload);
+    console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "skills") {
+    if (flags.set !== undefined || positional[0] === "-") {
+      const raw = flags.set === "-" || flags.set === true || positional[0] === "-"
+        ? await readStdin()
+        : String(flags.set);
+      if (!raw) {
+        console.error("Missing JSON payload for skills --set.");
+        process.exit(2);
+      }
+      const resp = await httpJson("POST", "/api/skills", JSON.parse(raw));
+      console.log(JSON.stringify(resp, null, 2));
+      return;
+    }
+    const fighter = positional[0] ? `?fighter=${encodeURIComponent(positional[0])}` : "";
+    const data = await httpJson("GET", `/api/skills${fighter}`);
+    console.log(JSON.stringify(data, null, 2));
     return;
   }
 

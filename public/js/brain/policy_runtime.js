@@ -1,7 +1,12 @@
-// Freehand Programmable Cerebellum Runtime for Retro AI Arena (v25)
-// Compiles and executes hot-loaded pure JS combat policies authored on the fly by Tier 2 Prefrontal.
-// Zero DOM / zero network / zero eval access; any runtime error falls back cleanly to baseline Cerebellum
-// and reports `lastError` back to Prefrontal for 1-turn self-repair.
+// Freehand Programmable Cerebellum Runtime for Retro AI Arena (v26.0)
+// Compiles and executes hot-loaded pure JS combat engrams authored by Tier 2 Prefrontal.
+// Features:
+//   - Helper functions & constants allowed above `function decide(...)`
+//   - Human Neurobiology Floor: >=120ms inter-decision cadence + ~120ms perceptual lag on new p1Action transitions
+//     (committed combo/special `steps` still execute at frame-accurate muscle-memory speed!)
+//   - Cerebellum Proprioception: rolling 3.5s branch counts, damage dealt/taken, whiffStreak & `muscleNumb` detection
+//   - Zero-latency mid-round `setStance(stance, patch)` without JS recompilation
+//   - Zero DOM / zero network / zero eval access with safe fallback + `lastError` self-repair telemetry
 
 export const BUILTIN_MACROS = Object.freeze([
   "uppercut",
@@ -32,11 +37,19 @@ export const BUILTIN_MACROS = Object.freeze([
   "taunt"
 ]);
 
+export const HUMAN_MIN_DECISION_MS = 120;
+export const HUMAN_MAX_DECISION_MS = 650;
+export const HUMAN_DEFAULT_DELAY_MIN_MS = 125;
+export const HUMAN_DEFAULT_DELAY_MAX_MS = 210;
+export const HUMAN_DEFAULT_PERCEPTUAL_LAG_MS = 120;
+
 const VALID_FINISHERS = new Set(["fatality", "friendship", "babality", "animality", "stage", "auto"]);
 const VALID_BUTTONS = new Set([
   "UP", "DOWN", "LEFT", "RIGHT", "FWD", "BACK",
   "HP", "LP", "HK", "LK", "BLK", "RUN"
 ]);
+const RESERVED_MEM_KEYS = new Set(["ticks", "round", "roundTicks", "__proto__", "constructor", "prototype"]);
+const PROP_WINDOW_MS = 3500;
 
 function clampNum(v, lo, hi, fallback) {
   const n = Number(v);
@@ -52,9 +65,10 @@ function sanitizeSteps(rawSteps) {
       .map((b) => String(b || "").trim().toUpperCase())
       .filter((b) => VALID_BUTTONS.has(b));
     if (!hold.length) continue;
+    // Memorized muscle-memory button strings (dial-a-combos & specials) keep frame-accurate speed!
     const step = {
       hold,
-      ms: clampNum(s.ms, 30, 450, 75)
+      ms: clampNum(s.ms, 30, 450, 72)
     };
     if (s.gap !== undefined) step.gap = clampNum(s.gap, 0, 300, 20);
     if (Array.isArray(s.keep)) {
@@ -68,10 +82,10 @@ function sanitizeSteps(rawSteps) {
   return out.length ? out : null;
 }
 
-function compilePolicySource(rawCode) {
+export function compilePolicySource(rawCode) {
   const code = String(rawCode || "").trim();
   if (!code) throw new Error("Empty policy code");
-  if (code.length > 16000) throw new Error("Policy code exceeds 16KB limit");
+  if (code.length > 24000) throw new Error("Policy code exceeds 24KB limit");
 
   // Strip optional leading line/block comments and ESM/CJS exports before detecting function style
   const withoutLeadingComments = code
@@ -87,13 +101,17 @@ function compilePolicySource(rawCode) {
   }
 
   let body;
-  if (/^(?:async\s+)?function\s+decide\b/.test(cleaned)) {
-    body = `"use strict";\n${cleaned}\nreturn decide(v, tel, fighter, mem, helpers);`;
-  } else if (/^(?:const|let|var)\s+decide\s*=/.test(cleaned)) {
-    body = `"use strict";\n${cleaned}\nreturn decide(v, tel, fighter, mem, helpers);`;
-  } else if (/^(?:async\s+)?function\s*\(/.test(cleaned) || /^(?:async\s+)?(?:\([^)]*\)|[a-zA-Z_$][\w$]*)\s*=>/.test(cleaned)) {
+  if (/^(?:async\s+)?function\s*\(/.test(cleaned) || /^(?:async\s+)?(?:\([^)]*\)|[a-zA-Z_$][\w$]*)\s*=>/.test(cleaned)) {
+    // Anonymous function or arrow expression
     body = `"use strict";\nconst __decide = (${cleaned});\nreturn __decide(v, tel, fighter, mem, helpers);`;
+  } else if (/\b(?:async\s+)?function\s+decide\b/.test(cleaned)) {
+    // Named `function decide(...)` anywhere in the file (supports helper functions & constants declared above!)
+    body = `"use strict";\n${cleaned}\nreturn decide(v, tel, fighter, mem, helpers);`;
+  } else if (/(?:^|[;\r\n])\s*(?:const|let|var)\s+decide\s*=/.test(cleaned)) {
+    // Variable-bound `const decide = (...) => ...` anywhere in the file
+    body = `"use strict";\n${cleaned}\nreturn decide(v, tel, fighter, mem, helpers);`;
   } else {
+    // Bare statement body returning a decision directly
     body = `"use strict";\n${cleaned}`;
   }
 
@@ -127,13 +145,20 @@ export class PolicyRuntime {
     this.id = null;
     this.name = "";
     this.intent = "";
+    this.archetype = "";
+    this.gameplan = "";
+    this.voiceMask = null;
+    this.stances = [];
+    this.stance = "default";
+    this.sourceKind = null;
     this.secret = true;
     this.fighter = null;
     this.ttlRounds = null;
     this.roundsRemaining = null;
     this.armedAt = 0;
+    this.perceptualLagMs = HUMAN_DEFAULT_PERCEPTUAL_LAG_MS;
     this.fn = null;
-    this.mem = { ticks: 0, round: 1, roundTicks: 0 };
+    this.mem = { ticks: 0, round: 1, roundTicks: 0, stance: "default" };
     this.ticks = 0;
     this.customActions = 0;
     this.fallbacks = 0;
@@ -141,16 +166,49 @@ export class PolicyRuntime {
     this.consecutiveErrors = 0;
     this.lastError = null;
     this.lastAction = null;
+    this.lastTag = null;
+    this._resetPerceptionAndProprioception();
+  }
+
+  _resetPerceptionAndProprioception() {
+    this._perceptionHistory = [];
+    this._propWindow = [];
+    this.branchCounts = {};
+    this.whiffStreak = 0;
+    this._lastEvalP1Hp = null;
+    this._lastEvalP2Hp = null;
+    this._lastPropSnapshot = {
+      actions3s: 0,
+      dmgDealt3s: 0,
+      dmgTaken3s: 0,
+      whiffStreak: 0,
+      muscleNumb: false,
+      branchCounts3s: {},
+      topBranches: []
+    };
   }
 
   load(spec = {}) {
     const id = String(spec.id || `pol_${Date.now()}`);
     const name = String(spec.name || "Live Policy").trim().slice(0, 80);
     const intent = String(spec.intent || "").trim().slice(0, 320);
+    const archetype = String(spec.archetype || "").trim().slice(0, 80);
+    const gameplan = String(spec.gameplan || "").trim().slice(0, 320);
+    const voiceMask = spec.voiceMask ? String(spec.voiceMask).trim().slice(0, 160) : null;
+    const stances = Array.isArray(spec.stances)
+      ? spec.stances.map((s) => String(s).trim()).filter(Boolean).slice(0, 8)
+      : [];
+    const initialStance = String(spec.stance || stances[0] || "default").trim().slice(0, 40) || "default";
     const secret = spec.secret !== undefined ? Boolean(spec.secret) : true;
     const fighter = spec.fighter ? String(spec.fighter).trim().toLowerCase() : null;
     const ttl = Number(spec.ttlRounds);
     const ttlRounds = Number.isFinite(ttl) && ttl > 0 ? Math.min(20, Math.round(ttl)) : null;
+    const perceptualLagMs = clampNum(
+      spec.perceptualLagMs,
+      90,
+      260,
+      HUMAN_DEFAULT_PERCEPTUAL_LAG_MS
+    );
 
     try {
       const fn = compilePolicySource(spec.code);
@@ -158,13 +216,20 @@ export class PolicyRuntime {
       this.id = id;
       this.name = name;
       this.intent = intent;
+      this.archetype = archetype;
+      this.gameplan = gameplan;
+      this.voiceMask = voiceMask;
+      this.stances = stances;
+      this.stance = initialStance;
+      this.sourceKind = spec.sourceKind ? String(spec.sourceKind) : "override";
       this.secret = secret;
       this.fighter = fighter;
       this.ttlRounds = ttlRounds;
       this.roundsRemaining = ttlRounds;
       this.armedAt = Date.now();
+      this.perceptualLagMs = perceptualLagMs;
       this.fn = fn;
-      this.mem = { ticks: 0, round: 1, roundTicks: 0 };
+      this.mem = { ticks: 0, round: 1, roundTicks: 0, stance: initialStance };
       this.ticks = 0;
       this.customActions = 0;
       this.fallbacks = 0;
@@ -172,12 +237,34 @@ export class PolicyRuntime {
       this.consecutiveErrors = 0;
       this.lastError = null;
       this.lastAction = null;
+      this.lastTag = null;
+      this._resetPerceptionAndProprioception();
       return { ok: true, status: this.getStatus() };
     } catch (err) {
       this.lastError = `Compile error: ${err?.message || String(err)}`;
       this.errorCount++;
       return { ok: false, error: this.lastError, status: this.getStatus() };
     }
+  }
+
+  // Zero-latency mid-round tactical stance hot-switch (no JS recompilation!)
+  setStance(stance, patch = null) {
+    if (!this.active) {
+      return { ok: false, error: "No active policy", status: this.getStatus() };
+    }
+    const cleanStance = String(stance || "").trim().slice(0, 40);
+    if (cleanStance) {
+      this.stance = cleanStance;
+      this.mem.stance = cleanStance;
+    }
+    if (patch && typeof patch === "object" && !Array.isArray(patch)) {
+      for (const [k, val] of Object.entries(patch)) {
+        if (RESERVED_MEM_KEYS.has(k)) continue;
+        if (typeof val === "function") continue;
+        this.mem[k] = val;
+      }
+    }
+    return { ok: true, stance: this.mem.stance, status: this.getStatus() };
   }
 
   isActive() {
@@ -188,6 +275,12 @@ export class PolicyRuntime {
     if (!this.active) return false;
     this.mem.round = isNewMatch ? 1 : (this.mem.round || 0) + 1;
     this.mem.roundTicks = 0;
+    // Clear short-term perceptual lag & rolling damage window at round start so prior round never bleeds in
+    this._perceptionHistory = [];
+    this._propWindow = [];
+    this.whiffStreak = 0;
+    this._lastEvalP1Hp = null;
+    this._lastEvalP2Hp = null;
     if (this.roundsRemaining !== null && !isNewMatch) {
       this.roundsRemaining--;
       if (this.roundsRemaining <= 0) {
@@ -198,7 +291,110 @@ export class PolicyRuntime {
     return false;
   }
 
-  evaluate(vision, tel, fighterMeta = {}) {
+  // Human visual-motor perception buffer: newly initiated opponent attacks / jumps / specials
+  // become visible to `decide()` only after `perceptualLagMs` (~120ms), preventing 0-frame input reading!
+  _samplePerceivedOpponent(vision, nowMs) {
+    const cur = {
+      ts: nowMs,
+      p1Action: vision.p1Action || 0,
+      p1ActionInfo: vision.p1ActionInfo ? { ...vision.p1ActionInfo } : null,
+      p1Airborne: Boolean(vision.p1Airborne),
+      p1Motion: Number(vision.p1Motion || 0)
+    };
+    this._perceptionHistory.push(cur);
+    const cutoff = nowMs - 1200;
+    while (this._perceptionHistory.length > 32 || (this._perceptionHistory.length > 2 && this._perceptionHistory[0].ts < cutoff)) {
+      this._perceptionHistory.shift();
+    }
+
+    const targetTs = nowMs - this.perceptualLagMs;
+    let chosen = null;
+    for (let i = this._perceptionHistory.length - 1; i >= 0; i--) {
+      if (this._perceptionHistory[i].ts <= targetTs) {
+        chosen = this._perceptionHistory[i];
+        break;
+      }
+    }
+    if (!chosen) {
+      // Within the first ~120ms of seeing a round/policy, human eyes have not yet registered an opening attack
+      return {
+        p1Action: 0,
+        p1ActionInfo: null,
+        p1Airborne: false,
+        p1Motion: 0
+      };
+    }
+    return chosen;
+  }
+
+  _recordProprioception({ nowMs, p1Hp, p2Hp, tag, isCustom, isPassive }) {
+    const prevP1 = this._lastEvalP1Hp;
+    const prevP2 = this._lastEvalP2Hp;
+    const dmgDealt = prevP1 !== null && Number.isFinite(p1Hp) && p1Hp < prevP1 ? prevP1 - p1Hp : 0;
+    const dmgTaken = prevP2 !== null && Number.isFinite(p2Hp) && p2Hp < prevP2 ? prevP2 - p2Hp : 0;
+    this._lastEvalP1Hp = Number.isFinite(p1Hp) ? p1Hp : prevP1;
+    this._lastEvalP2Hp = Number.isFinite(p2Hp) ? p2Hp : prevP2;
+
+    if (dmgDealt > 0) {
+      this.whiffStreak = 0;
+    } else if (isCustom && !isPassive) {
+      this.whiffStreak++;
+    }
+
+    if (isCustom && tag) {
+      this.branchCounts[tag] = (this.branchCounts[tag] || 0) + 1;
+    }
+
+    this._propWindow.push({
+      ts: nowMs,
+      tag: tag || null,
+      isCustom: Boolean(isCustom),
+      isPassive: Boolean(isPassive),
+      dmgDealt,
+      dmgTaken
+    });
+
+    const cutoff = nowMs - PROP_WINDOW_MS;
+    while (this._propWindow.length > 120 || (this._propWindow.length > 0 && this._propWindow[0].ts < cutoff)) {
+      this._propWindow.shift();
+    }
+
+    let actions3s = 0;
+    let dmgDealt3s = 0;
+    let dmgTaken3s = 0;
+    const branchCounts3s = {};
+    for (const item of this._propWindow) {
+      dmgDealt3s += item.dmgDealt;
+      dmgTaken3s += item.dmgTaken;
+      if (item.isCustom && !item.isPassive) {
+        actions3s++;
+        if (item.tag) branchCounts3s[item.tag] = (branchCounts3s[item.tag] || 0) + 1;
+      }
+    }
+
+    const muscleNumb = Boolean(
+      (actions3s >= 6 && dmgDealt3s === 0) ||
+      (actions3s >= 4 && dmgDealt3s === 0 && dmgTaken3s >= 15) ||
+      this.whiffStreak >= 8
+    );
+
+    const topBranches = Object.entries(this.branchCounts)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([k, count]) => ({ tag: k, count }));
+
+    this._lastPropSnapshot = {
+      actions3s,
+      dmgDealt3s,
+      dmgTaken3s,
+      whiffStreak: this.whiffStreak,
+      muscleNumb,
+      branchCounts3s,
+      topBranches
+    };
+  }
+
+  evaluate(vision, tel, fighterMeta = {}, nowMs = Date.now()) {
     if (!this.isActive()) return null;
 
     // Optional fighter scope: if policy targets a specific fighter (e.g. "ermac") and P2 switched away, fall back cleanly
@@ -206,6 +402,8 @@ export class PolicyRuntime {
       this.fallbacks++;
       return null;
     }
+
+    const perceived = this._samplePerceivedOpponent(vision, nowMs);
 
     const specials = Array.isArray(fighterMeta.specials) ? fighterMeta.specials : [];
     const specialSet = new Set(specials);
@@ -215,7 +413,8 @@ export class PolicyRuntime {
       clamp: (x, lo, hi) => clampNum(x, lo, hi, lo),
       hasSpecial: (key) => specialSet.has(key),
       specials,
-      macros: BUILTIN_MACROS
+      macros: BUILTIN_MACROS,
+      humanMinDelayMs: HUMAN_MIN_DECISION_MS
     };
 
     const safeVision = {
@@ -229,14 +428,15 @@ export class PolicyRuntime {
       dx: vision.dx ?? null,
       p1X: vision.p1X,
       p2X: vision.p2X,
-      p1Airborne: Boolean(vision.p1Airborne),
+      p1Airborne: perceived.p1Airborne,
       p2FacesLeft: Boolean(vision.p2FacesLeft),
-      p1Motion: vision.p1Motion || 0,
+      p1Motion: perceived.p1Motion,
       p2Motion: vision.p2Motion || 0,
-      p1Action: vision.p1Action || 0,
-      p1ActionInfo: vision.p1ActionInfo || null,
+      p1Action: perceived.p1Action,
+      p1ActionInfo: perceived.p1ActionInfo,
       p2ActionInfo: vision.p2ActionInfo || null,
-      ramActive: Boolean(vision.ramActive)
+      ramActive: Boolean(vision.ramActive),
+      perceptualLagMs: this.perceptualLagMs
     };
 
     const safeFighter = {
@@ -250,6 +450,7 @@ export class PolicyRuntime {
     this.ticks++;
     this.mem.ticks = this.ticks;
     this.mem.roundTicks = (this.mem.roundTicks || 0) + 1;
+    if (!this.mem.stance) this.mem.stance = this.stance || "default";
 
     try {
       const raw = this.fn(
@@ -266,8 +467,21 @@ export class PolicyRuntime {
       }
       this.consecutiveErrors = 0;
 
+      // Sync stance if policy updated mem.stance autonomously
+      if (typeof this.mem.stance === "string" && this.mem.stance.trim()) {
+        this.stance = this.mem.stance.trim().slice(0, 40);
+      }
+
       if (raw === null || raw === undefined) {
         this.fallbacks++;
+        this._recordProprioception({
+          nowMs,
+          p1Hp: vision.p1Hp,
+          p2Hp: vision.p2Hp,
+          tag: null,
+          isCustom: false,
+          isPassive: true
+        });
         return null;
       }
 
@@ -275,11 +489,29 @@ export class PolicyRuntime {
         const action = raw.trim();
         if (!action) {
           this.fallbacks++;
+          this._recordProprioception({
+            nowMs,
+            p1Hp: vision.p1Hp,
+            p2Hp: vision.p2Hp,
+            tag: null,
+            isCustom: false,
+            isPassive: true
+          });
           return null;
         }
+        const isPassive = action === "wait" || action === "idle";
         this.customActions++;
         this.lastAction = action;
-        return { action };
+        this.lastTag = action;
+        this._recordProprioception({
+          nowMs,
+          p1Hp: vision.p1Hp,
+          p2Hp: vision.p2Hp,
+          tag: action,
+          isCustom: true,
+          isPassive
+        });
+        return { action, tag: action };
       }
 
       if (typeof raw === "object") {
@@ -291,8 +523,9 @@ export class PolicyRuntime {
           const cleanSteps = sanitizeSteps(raw.steps);
           if (cleanSteps) out.steps = cleanSteps;
         }
+        // Human Neurobiology Floor: clamp inter-decision delay to >= 120ms (strategy & tactics, not 45ms robot spam!)
         if (raw.nextDelayMs !== undefined) {
-          out.nextDelayMs = clampNum(raw.nextDelayMs, 35, 650, null);
+          out.nextDelayMs = clampNum(raw.nextDelayMs, HUMAN_MIN_DECISION_MS, HUMAN_MAX_DECISION_MS, null);
         }
         if (typeof raw.finisher === "string" && VALID_FINISHERS.has(raw.finisher.toLowerCase())) {
           out.finisher = raw.finisher.toLowerCase();
@@ -300,12 +533,35 @@ export class PolicyRuntime {
         if (typeof raw.mood === "string" && raw.mood.trim()) {
           out.mood = raw.mood.trim();
         }
+        if (typeof raw.tag === "string" && raw.tag.trim()) {
+          out.tag = raw.tag.trim().slice(0, 48);
+        }
         if (!out.action && !out.steps && !out.finisher && out.nextDelayMs === undefined) {
           this.fallbacks++;
+          this._recordProprioception({
+            nowMs,
+            p1Hp: vision.p1Hp,
+            p2Hp: vision.p2Hp,
+            tag: null,
+            isCustom: false,
+            isPassive: true
+          });
           return null;
         }
+        const resolvedAction = out.action || (out.steps ? "custom_steps" : out.finisher || "pace");
+        const resolvedTag = out.tag || resolvedAction;
+        const isPassive = resolvedAction === "wait" || resolvedAction === "idle" || resolvedAction === "pace";
         this.customActions++;
-        this.lastAction = out.action || (out.steps ? "custom_steps" : out.finisher || "pace");
+        this.lastAction = resolvedAction;
+        this.lastTag = resolvedTag;
+        this._recordProprioception({
+          nowMs,
+          p1Hp: vision.p1Hp,
+          p2Hp: vision.p2Hp,
+          tag: resolvedTag,
+          isCustom: true,
+          isPassive
+        });
         return out;
       }
 
@@ -326,16 +582,26 @@ export class PolicyRuntime {
       disabledByErrors: this.active && this.consecutiveErrors >= 5,
       id: this.id,
       name: this.name || null,
+      archetype: this.archetype || null,
+      gameplan: this.gameplan || null,
       secret: this.secret,
       intent: this.intent || null,
+      voiceMask: this.voiceMask || null,
       fighter: this.fighter,
+      sourceKind: this.sourceKind || null,
+      stance: this.mem?.stance || this.stance || "default",
+      stances: this.stances,
       roundsRemaining: this.roundsRemaining,
+      humanFloorMs: HUMAN_MIN_DECISION_MS,
+      perceptualLagMs: this.perceptualLagMs,
       ticks: this.ticks,
       customActions: this.customActions,
       fallbacks: this.fallbacks,
       errorCount: this.errorCount,
       lastError: this.lastError,
       lastAction: this.lastAction,
+      lastTag: this.lastTag,
+      proprioception: { ...this._lastPropSnapshot },
       armedAt: this.armedAt || null
     };
   }

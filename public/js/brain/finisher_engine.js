@@ -74,7 +74,7 @@ export class FinisherEngine {
     this.attemptedForMatch = false;
     this.inFlight = false;
     this.queuedKind = null;
-    this.lastAttemptAt = 0;
+    this.lastAttemptAt = -Infinity;
   }
 
   resetMatch() {
@@ -85,6 +85,7 @@ export class FinisherEngine {
     this.attemptedForMatch = false;
     this.inFlight = false;
     this.queuedKind = null;
+    this.lastAttemptAt = -Infinity;
   }
 
   queueFinisher(kind = "auto") {
@@ -96,14 +97,19 @@ export class FinisherEngine {
     if (!vision || !vision.ramActive) return false;
     if (vision.p2Human === false) return false;
     const screenOk = vision.ramScreen === "ROUND_OVER" || vision.ramScreen === "FIGHTING";
-    return screenOk && vision.p1Hp === 0 && vision.p2Hp > 0 && (vision.p2Wins || 0) >= 2;
+    // PS1 MKT RAM can lag incrementing p2Wins from 1->2 by ~1-2s when the clinching KO lands,
+    // while ramScreen === "ROUND_OVER" (gstate 0x08) marks the true FINISH HIM! window.
+    const clinchingWin =
+      (vision.p2Wins || 0) >= 2 ||
+      (vision.ramScreen === "ROUND_OVER" && (vision.p2Wins || 0) >= 1);
+    return screenOk && vision.p1Hp === 0 && vision.p2Hp > 0 && clinchingWin;
   }
 
   maybeAttemptOnFinishHim(vision, { fighterId, romName, flowMode, enabled }) {
     if (!vision) return false;
 
-    // Clear per-match guard once a new round/match starts or P2 no longer holds 2 wins
-    if (vision.roundReset || vision.phase === "OUT_OF_MATCH" || (vision.ramActive && (vision.p2Wins || 0) < 2)) {
+    // Clear per-match guard once a new round/match starts or P2 has 0 wins
+    if (vision.roundReset || vision.phase === "OUT_OF_MATCH" || (vision.ramActive && (vision.p2Wins || 0) === 0)) {
       this.attemptedForMatch = false;
       return false;
     }

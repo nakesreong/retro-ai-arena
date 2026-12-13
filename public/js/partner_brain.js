@@ -25,7 +25,11 @@ import {
 import { GambitEngine } from "./brain/gambit_engine.js";
 import { buildMacroSteps } from "./brain/combat_macros.js";
 import { FinisherEngine, pickFinisherForFighter } from "./brain/finisher_engine.js";
-import { PolicyRuntime } from "./brain/policy_runtime.js";
+import {
+  PolicyRuntime,
+  HUMAN_DEFAULT_DELAY_MIN_MS,
+  HUMAN_DEFAULT_DELAY_MAX_MS
+} from "./brain/policy_runtime.js";
 
 export { TACTIC_LABELS, MOOD_LABELS, GAMBIT_CATALOG, SPECIAL_MOVES, formatMoveInputForP1 };
 
@@ -612,9 +616,18 @@ export class PartnerBrain {
       this._runCortex(vision);
     }
 
-    if (!this.enabled || this.macroBusy) return;
-    if (vision.p1Hp <= 0 || vision.p2Hp <= 0) {
-      if (vision.p1Hp === 0 && vision.p2Hp > 0 && !this.finisherEngine.inFlight) {
+    if (!this.enabled) return;
+
+    // Clean FINISH HIM! takeover (v26): the instant either HP reaches 0 (or ROUND_OVER begins),
+    // freeze policy evaluation AND immediately cancel any active non-finisher policy/combo `steps`
+    // so stray hits never interrupt FINISH HIM! or spoil Fatality distance/timing!
+    const isRoundKoOrFinish = vision.p1Hp <= 0 || vision.p2Hp <= 0 || vision.ramScreen === "ROUND_OVER";
+    if (isRoundKoOrFinish) {
+      if (this.finisherEngine.inFlight) return;
+      if (this.macroBusy) {
+        this.releaseAll();
+      }
+      if (vision.p1Hp === 0 && vision.p2Hp > 0) {
         this.finisherEngine.maybeAttemptOnFinishHim(vision, {
           fighterId: this.p2FighterId || this.p2Fighter,
           romName: this.romName,
@@ -624,6 +637,8 @@ export class PartnerBrain {
       }
       return;
     }
+
+    if (this.macroBusy) return;
     if (now < this.nextThinkAt) return;
     if (now < this.teachingPauseUntil) return;
     if (now < this.holdStillUntil) {
@@ -635,8 +650,9 @@ export class PartnerBrain {
       this._release("BLK");
     }
 
-    // Freehand Programmable Cerebellum (v25): if Prefrontal hot-loaded a custom JS combat policy,
-    // let Prefrontal's own decide(v, tel, fighter, mem, helpers) drive actions, custom combos, finishers & pacing!
+    // Freehand Programmable Cerebellum (v26): if Prefrontal hot-loaded a custom JS motor engram/policy,
+    // let Prefrontal's decide(v, tel, fighter, mem, helpers) drive actions, custom combos, stances & pacing
+    // under the human neurobiology floor (>=120ms decision cadence + ~120ms perceptual lag)!
     if (this.policyRuntime.isActive()) {
       const decision = this.policyRuntime.evaluate(vision, this.lastTelemetry, {
         p1Id: this.p1FighterId,
@@ -648,11 +664,13 @@ export class PartnerBrain {
       if (decision) {
         if (decision.mood) this.setMood(decision.mood);
         if (decision.finisher) this.finisherEngine.queueFinisher(decision.finisher);
-        const policyDelay = decision.nextDelayMs ?? (75 + Math.random() * 65);
+        const policyDelay =
+          decision.nextDelayMs ??
+          (HUMAN_DEFAULT_DELAY_MIN_MS + Math.random() * (HUMAN_DEFAULT_DELAY_MAX_MS - HUMAN_DEFAULT_DELAY_MIN_MS));
         this.nextThinkAt = now + policyDelay;
 
         if (decision.steps) {
-          this.lastMove = "policy:steps";
+          this.lastMove = decision.tag ? `policy:${decision.tag}` : "policy:steps";
           this._runRelativeSteps(decision.steps, vision.p2FacesLeft);
           return;
         }
@@ -701,7 +719,8 @@ export class PartnerBrain {
     }
 
     const moodSpeedup = this.mood === "tilt" || this.mood === "hype" ? 0.88 : 1.0;
-    const delay = (prof.minDelayMs + Math.random() * (prof.maxDelayMs - prof.minDelayMs)) * moodSpeedup * flowSpeedMul;
+    const rawDelay = (prof.minDelayMs + Math.random() * (prof.maxDelayMs - prof.minDelayMs)) * moodSpeedup * flowSpeedMul;
+    const delay = Math.max(115, rawDelay);
     this.nextThinkAt = now + delay;
 
     const gambitMacro = this.gambitEngine.checkTrigger(vision, this.lastTelemetry);
@@ -1084,6 +1103,7 @@ export class PartnerBrain {
             allowAnimality: kind === "animality" || (this.lastVision.p1Wins || 0) >= 1
           });
           if (fin) {
+            if (this.macroBusy && !this.finisherEngine.inFlight) this.releaseAll();
             this.finisherEngine.attemptedForMatch = true;
             await this.finisherEngine.executeFinisher(fin, fighterObj, this.lastVision);
             break;
@@ -1103,6 +1123,23 @@ export class PartnerBrain {
           name: status.name,
           secret: status.secret,
           fighter: status.fighter,
+          stance: status.stance,
+          sourceKind: status.sourceKind,
+          error: res.ok ? null : res.error
+        });
+        if (res.ok && cmd.say) this._say(String(cmd.say), true);
+        break;
+      }
+      case "set_stance": {
+        const res = this.policyRuntime.setStance(cmd.stance, cmd.patch || null);
+        const status = this.policyRuntime.getStatus();
+        this.onPolicyChange?.(status);
+        this._pushEvent(res.ok ? `stance(${status.stance})` : "stance_ignored");
+        this.onArenaEvent?.("stance_changed", {
+          ok: res.ok,
+          stance: status.stance,
+          policyId: status.id,
+          policyName: status.name,
           error: res.ok ? null : res.error
         });
         if (res.ok && cmd.say) this._say(String(cmd.say), true);
