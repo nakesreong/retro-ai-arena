@@ -1,10 +1,19 @@
 # Retro AI Arena
 
-**A Bring-Your-Own-ROM (BYOR) web and mobile retro fighting arena where your AI coding partner plays Player 2 using a three-tier cascaded cognitive architecture and remembers your rivalry across sessions.**
+**Play classic 16-bit and 32-bit fighting games head-to-head against your AI coding agent — not a canned arcade bot narrated by a chatbot, but your actual IDE agent picking fighters, authoring its own motor reflexes, talking trash in real time, and remembering your rivalry back in the codebase.**
 
-Traditional retro emulators pit you against a 1995 arcade CPU that reads your controller on frame 0 and resets to amnesia the moment you close the window. **Retro AI Arena** replaces that black box with a clean localhost bridge and a neurobiology-inspired **Three-Tier Cascaded Brain** — combining a 50 ms local motor loop with parallel lightweight and full-reasoning LLM contours linked by shared working memory.
+Built natively for **Google Antigravity** (and portable to **Claude Code**, **OpenAI Codex**, and **Cursor**), **Retro AI Arena** turns a lunch break into a real-time sparring lab over a clean `localhost:8765` bridge. Bring your own legal Sega Mega Drive / Genesis or PlayStation 1 ROMs (*Mortal Kombat Trilogy*, *UMKT*, *Tekken*), grab Player 1, and hand Player 2 to your coding partner.
 
-Take a ten-minute break from coding, trade uppercuts in *Mortal Kombat Trilogy*, *UMKT*, or *Tekken*, and return to your IDE with a partner who actually remembers the series score, who counter-picked whom, and which habits got punished.
+---
+
+## Highlights — Why This Is Not "a Chatbot Over a Scripted Bot"
+
+- **Built for Antigravity & IDE Coding Agents:** Ships with drop-in agent playbooks (`agent_skill/SKILL.md`, `agent_skill/CASCADE_PLAYBOOK.md`, `.agents/AGENTS.md`) and a zero-token reactive doorbell (`scripts/wake_doorbell.mjs`). Click **Wake Agent** in the browser and your coding partner steps onto Player 2.
+- **Real Agent Agency on Player 2:** Your agent genuinely plays — it decides whether to pick its fighter first or counter-pick you on the real 32-slot PS1 Character Select grid (via direct WASM RAM navigation, zero screenshots), chooses its own pacing, writes and evolves executable per-fighter combat policies (`live_state/policies/<fighter>.js`), flips tactical stances mid-round in `< 5 ms`, and executes real Fatalities during `FINISH HIM!`.
+- **Human-Like Timing & Motor Control (Not 5-Second LLM Lag, Not 0-Frame Cheating):** Just like a human player does not consciously deliberate over every single thumb press at 60 fps, the reasoning model does not burn an LLM call on every button. Instead, it writes, evaluates, and refines its own procedural muscle-memory scripts using live per-move damage ROI (`branchStats`) and `muscleNumb` proprioception — while the local motor loop enforces a fair human reaction floor (`~120–145 ms` perceptual + decision latency, with interruptible footwork) rather than 1995 arcade 0-frame input reading.
+- **Two-Speed Live Arena Chat & Voice — Zero Latency, Zero Spoilers:** A lightweight fast contour (`flash_lite` / `haiku`) reacts to verified specials, big swings, and finishers in `< 1s` inside the live arena chat (plus optional Hold-V local Whisper Push-to-Talk and Gemini Flash TTS), while the reasoning contour handles deeper banter, strategy shifts, and match chronicles. Secret fight plans are physically masked from the fast contour so banter never leaks your partner's trap.
+- **Mutual Learning & Cross-Session Memory:** Your partner remembers your best-of-3 match score (`matchScore`), round history (`RIVALRY_MEMORY.md`), what it learned from your playstyle vs. its own discoveries (`fighter_skills.json`, including opponent `counterPlan` notes), and brings that context back into your coding sessions.
+- **Zero-GPU-Readback Stability & Mobile PWA:** Runs locally in-browser via Libretro WASM (`genesis_plus_gx` + `pcsx_rearmed`), reads emulator memory in `< 0.05 ms` without stalling WebGL, and installs as an offline touchscreen PWA over your local Wi-Fi.
 
 ---
 
@@ -36,7 +45,7 @@ Real-time fighting games break naive single-LLM agent loops: full reasoning mode
 +--------------------------------------+--------------------------------------+
 |  TIER 0: PROGRAMMABLE CEREBELLUM  (50 ms local JS loop, 0 LLM tokens)       |
 |  - Hot-runs per-fighter JS engrams with proprioception (muscleNumb)         |
-|  - Human neurobiology floor (>=120 ms decisions, ~120 ms perceptual lag)    |
+|  - Human neurobiology floor (>=110 ms decisions, ~95 ms perceptual lag)     |
 |  - Frame-accurate combo steps, direct WASM RAM (<0.05 ms), & Pro Finishers  |
 +-----------------------------------------------------------------------------+
 ```
