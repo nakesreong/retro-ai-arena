@@ -30,8 +30,8 @@ This playbook explains how an IDE coding agent (**Google Antigravity**, **Claude
 +--------------------------------------+--------------------------------------+
 |  TIER 0: PROGRAMMABLE CEREBELLUM (50 ms local loop, 0 LLM tokens)           |
 |  - policy_runtime.js + partner_brain.js + finisher_engine.js + ram_reader   |
-|  - Human neurobiology floor (>=120ms decisions, ~120ms perceptual lag),     |
-|    frame-accurate combo steps, proprioception telemetry, & clean FINISH HIM |
+|  - Human neurobiology floor (>=110ms fighters / >=50ms co-op), dual-thumb   |
+|    hold+tap across all 14 RetroPad buttons, universal RAM maps & scanner    |
 +-----------------------------------------------------------------------------+
 ```
 
@@ -135,6 +135,10 @@ ENVIRONMENT & PRIMITIVES:
   * `node scripts/arena_cli.mjs stance <name> [--patch '<json>'] [--mask "<voiceMask>"]` — zero-latency (<5 ms) mid-round switch of `mem.stance` WITHOUT recompiling JS (especially when `policy_numb` wakes you mid-round!).
   * `node scripts/arena_cli.mjs skills [fighter]` / `skills --set '<json>'` — read or record dual-source fighter lessons (`learnedFromPlayer`, `learnedFromSelf`, and opponent `counterPlan`) in `live_state/fighter_skills.json`.
   * `node scripts/arena_cli.mjs finisher [fatality|friendship|babality|animality|stage|auto]`
+  * `node scripts/arena_cli.mjs mode <fighting_2p|coop_2p|freehand>` — bidirectional mode switch (P1 UI and P2 agent can both flip freely).
+  * `node scripts/arena_cli.mjs pad <press|hold|release> [BTN1,BTN2,...] [--ms 120]` — direct 14-button P2 RetroPad control (UP/DOWN/LEFT/RIGHT/SQUARE/CROSS/CIRCLE/TRIANGLE/L1/R1/L2/R2/START/SELECT).
+  * `node scripts/arena_cli.mjs snap` — single on-demand PNG frame saved to `live_state/frame.png` (zero continuous GPU overhead; use for menus or unfamiliar co-op rooms).
+  * `node scripts/arena_cli.mjs ram <status|locate|snapshot|filter|read|hexdump>` & `ram-map` — discover live RAM addresses on any PS1/MD game and save declarative JSON maps (`live_state/ram_maps/<game>.json`) feeding `v.ramCustom` into `decide()`.
   * `node scripts/arena_cli.mjs say --source prefrontal --topic <pick|round_end|chat|lore|consolidate> --text "..."`
   * `node scripts/arena_cli.mjs summary "<chronicle>" --consolidate`
 
@@ -161,7 +165,8 @@ Follow the 2-3 sharp tools discipline (50-90 lines, real-ms cooldowns, minimal r
     // `nextDelayMs` clamps >=110ms (memorized `steps` combos stay frame-accurate!), and `v.nowMs` / `v.roundMs`
     // plus `helpers.takeCd(key, ms)` give exact real-time cooldowns.
     // Return: null (default reflex) | "wait" | "<macro>" | "special:<key>" |
-    //   { action?, steps?: [{hold:["HP"], ms:58, gap:24}, ...], nextDelayMs?: 110..650, tag?: "branch_name", finisher?, mood? }
+    //   { action?, steps?: [{hold:["HP"], ms:58, gap:24}, ...], rawSteps?, hold?: ["RIGHT"], tap?: ["SQUARE"], tapMs?: 75, nextDelayMs?: 110..650 (50..650 in coop_2p/freehand), tag?: "branch_name", finisher?, mood? }
+    // In coop_2p / freehand mode (or with `// @mode coop_2p`), `v.ramCustom` carries your declarative JSON RAM map fields & arrays!
   }
 Watch `liveNow.policy.proprioception` (`branchStats`, `muscleNumb`, `dmgDealt3s`, `dmgTaken3s`) and `policy_numb` events: if `muscleNumb === true` mid-round, flip `stance` in <5 ms immediately; between rounds, refine the engram using `branchStats` net damage!
 

@@ -46,14 +46,33 @@ export const HUMAN_DEFAULT_PERCEPTUAL_LAG_MS = 95;
 
 const VALID_FINISHERS = new Set(["fatality", "friendship", "babality", "animality", "stage", "auto"]);
 const VALID_MOODS = new Set(["playful", "hunter", "hype", "tilt", "respect"]);
+const VALID_MODES = new Set(["fighting_2p", "coop_2p", "freehand"]);
 const MOOD_ALIASES = { focused: "hunter", predator: "hunter", aggro: "hype", calm: "playful" };
 const VALID_BUTTONS = new Set([
   "UP", "DOWN", "LEFT", "RIGHT", "FWD", "BACK",
-  "HP", "LP", "HK", "LK", "BLK", "RUN"
+  "HP", "LP", "HK", "LK", "BLK", "RUN",
+  "A", "B", "X", "Y",
+  "CIRCLE", "CROSS", "TRIANGLE", "SQUARE",
+  "L", "L1", "R", "R1", "L2", "R2", "L3", "R3",
+  "START", "SELECT", "MODE"
 ]);
 const RESERVED_MEM_KEYS = new Set(["ticks", "round", "roundTicks", "__proto__", "constructor", "prototype"]);
 const PROP_WINDOW_MS = 3500;
 const BRANCH_ATTR_WINDOW_MS = 1400;
+
+function sanitizeButtonList(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList.slice(0, 10)) {
+    const b = String(item || "").trim().toUpperCase();
+    if (VALID_BUTTONS.has(b) && !seen.has(b)) {
+      seen.add(b);
+      out.push(b);
+    }
+  }
+  return out;
+}
 
 function clampNum(v, lo, hi, fallback) {
   const n = Number(v);
@@ -151,6 +170,8 @@ export class PolicyRuntime {
     this.stances = [];
     this.stance = "default";
     this.sourceKind = null;
+    this.mode = null; // optional "fighting_2p" | "coop_2p" | "freehand"
+    this.alwaysOn = false;
     this.secret = true;
     this.fighter = null;
     this.ttlRounds = null;
@@ -205,6 +226,10 @@ export class PolicyRuntime {
       : [];
     const initialStance = String(spec.stance || stances[0] || "default").trim().slice(0, 40) || "default";
     const secret = spec.secret !== undefined ? Boolean(spec.secret) : true;
+    const mode = spec.mode && VALID_MODES.has(String(spec.mode).trim().toLowerCase())
+      ? String(spec.mode).trim().toLowerCase()
+      : null;
+    const alwaysOn = spec.alwaysOn !== undefined ? Boolean(spec.alwaysOn) : mode === "coop_2p" || mode === "freehand";
     const fighter = spec.fighter ? String(spec.fighter).trim().toLowerCase() : null;
     const ttl = Number(spec.ttlRounds);
     const ttlRounds = Number.isFinite(ttl) && ttl > 0 ? Math.min(20, Math.round(ttl)) : null;
@@ -227,6 +252,8 @@ export class PolicyRuntime {
       this.stances = stances;
       this.stance = initialStance;
       this.sourceKind = spec.sourceKind ? String(spec.sourceKind) : "override";
+      this.mode = mode;
+      this.alwaysOn = alwaysOn;
       this.secret = secret;
       this.fighter = fighter;
       this.ttlRounds = ttlRounds;
@@ -442,7 +469,8 @@ export class PolicyRuntime {
   evaluate(vision, tel, fighterMeta = {}, nowMs = Date.now()) {
     if (!this.isActive()) return null;
 
-    if (this.fighter && fighterMeta.p2Id && fighterMeta.p2Id !== this.fighter) {
+    const isFighting = (vision.sessionMode || "fighting_2p") === "fighting_2p";
+    if (isFighting && this.fighter && fighterMeta.p2Id && fighterMeta.p2Id !== this.fighter) {
       this.fallbacks++;
       return null;
     }
@@ -500,6 +528,13 @@ export class PolicyRuntime {
       p1ActionInfo: perceived.p1ActionInfo,
       p2ActionInfo: vision.p2ActionInfo || null,
       ramActive: Boolean(vision.ramActive),
+      ramScreen: vision.ramScreen || null,
+      ramCustom: vision.ramCustom || null,
+      sessionMode: vision.sessionMode || "fighting_2p",
+      inMatch: Boolean(vision.inMatch),
+      phase: vision.phase || "OUT_OF_MATCH",
+      system: vision.system || null,
+      romName: vision.romName || null,
       perceptualLagMs: this.perceptualLagMs,
       nowMs,
       roundMs
@@ -589,8 +624,24 @@ export class PolicyRuntime {
           const cleanSteps = sanitizeSteps(raw.steps);
           if (cleanSteps) out.steps = cleanSteps;
         }
+        if (Array.isArray(raw.rawSteps)) {
+          const cleanRawSteps = sanitizeSteps(raw.rawSteps);
+          if (cleanRawSteps) out.rawSteps = cleanRawSteps;
+        }
+        const hasHold = Array.isArray(raw.hold);
+        if (hasHold) {
+          out.hold = sanitizeButtonList(raw.hold);
+        }
+        if (Array.isArray(raw.tap) || (typeof raw.tap === "string" && raw.tap.trim())) {
+          const cleanTap = sanitizeButtonList(Array.isArray(raw.tap) ? raw.tap : [raw.tap]);
+          if (cleanTap.length) {
+            out.tap = cleanTap;
+            out.tapMs = clampNum(raw.tapMs, 35, 300, 75);
+          }
+        }
         if (raw.nextDelayMs !== undefined) {
-          out.nextDelayMs = clampNum(raw.nextDelayMs, HUMAN_MIN_DECISION_MS, HUMAN_MAX_DECISION_MS, null);
+          const minDelay = isFighting ? HUMAN_MIN_DECISION_MS : 50;
+          out.nextDelayMs = clampNum(raw.nextDelayMs, minDelay, HUMAN_MAX_DECISION_MS, null);
         }
         if (typeof raw.finisher === "string" && VALID_FINISHERS.has(raw.finisher.toLowerCase())) {
           out.finisher = raw.finisher.toLowerCase();
@@ -603,7 +654,15 @@ export class PolicyRuntime {
         if (typeof raw.tag === "string" && raw.tag.trim()) {
           out.tag = raw.tag.trim().slice(0, 48);
         }
-        if (!out.action && !out.steps && !out.finisher && out.nextDelayMs === undefined) {
+        if (
+          !out.action &&
+          !out.steps &&
+          !out.rawSteps &&
+          !hasHold &&
+          !out.tap &&
+          !out.finisher &&
+          out.nextDelayMs === undefined
+        ) {
           this.fallbacks++;
           this._recordProprioception({
             nowMs,
@@ -615,9 +674,16 @@ export class PolicyRuntime {
           });
           return null;
         }
-        const resolvedAction = out.action || (out.steps ? "custom_steps" : out.finisher || "pace");
+        const resolvedAction =
+          out.action ||
+          (out.steps ? "custom_steps" : out.rawSteps ? "raw_steps" : out.tap ? `tap:${out.tap.join("+")}` : hasHold ? `hold:${out.hold.join("+") || "none"}` : out.finisher || "pace");
         const resolvedTag = out.tag || resolvedAction;
-        const isPassive = resolvedAction === "wait" || resolvedAction === "idle" || resolvedAction === "pace";
+        const isPassive =
+          !isFighting ||
+          resolvedAction === "wait" ||
+          resolvedAction === "idle" ||
+          resolvedAction === "pace" ||
+          (hasHold && !out.tap && !out.steps && !out.rawSteps && !out.action);
         this.customActions++;
         this.lastAction = resolvedAction;
         this.lastTag = resolvedTag;
@@ -655,6 +721,8 @@ export class PolicyRuntime {
       intent: this.intent || null,
       voiceMask: this.voiceMask || null,
       fighter: this.fighter,
+      mode: this.mode || null,
+      alwaysOn: Boolean(this.alwaysOn),
       sourceKind: this.sourceKind || null,
       stance: this.mem?.stance || this.stance || "default",
       stances: this.stances,

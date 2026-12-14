@@ -1,8 +1,8 @@
 # Retro AI Arena
 
-**Play classic 16-bit and 32-bit fighting games head-to-head against your AI coding agent — not a canned arcade bot narrated by a chatbot, but your actual IDE agent picking fighters, authoring its own motor reflexes, talking trash in real time, and remembering your rivalry back in the codebase.**
+**Play classic 16-bit and 32-bit fighting AND 2-player co-op console games with your AI coding agent — not a canned arcade bot narrated by a chatbot, but your actual IDE agent holding a full Player 2 controller, authoring its own motor reflexes, mapping live console RAM, talking in real time, and remembering your sessions back in the codebase.**
 
-Built natively for **Google Antigravity** (and portable to **Claude Code**, **OpenAI Codex**, and **Cursor**), **Retro AI Arena** turns a lunch break into a real-time sparring lab over a clean `localhost:8765` bridge. Bring your own legal Sega Mega Drive / Genesis or PlayStation 1 ROMs (*Mortal Kombat Trilogy*, *UMKT*, *Tekken*), grab Player 1, and hand Player 2 to your coding partner.
+Built natively for **Google Antigravity** (and portable to **Claude Code**, **OpenAI Codex**, and **Cursor**), **Retro AI Arena** turns a lunch break into a real-time sparring and co-op lab over a clean `localhost:8765` bridge. Bring your own legal Sega Mega Drive / Genesis or PlayStation 1 ROMs (*Mortal Kombat Trilogy*, *UMKT*, *Tekken*, *Metal Slug X*, *Diablo* PS1 2P Co-op, *Streets of Rage*, *TMNT*, *Contra*), grab Player 1, and hand Player 2 to your coding partner.
 
 ---
 
@@ -13,6 +13,7 @@ Built natively for **Google Antigravity** (and portable to **Claude Code**, **Op
 - **Human-Like Timing & Motor Control (Not 5-Second LLM Lag, Not 0-Frame Cheating):** Just like a human player does not consciously deliberate over every single thumb press at 60 fps, the reasoning model does not burn an LLM call on every button. Instead, it writes, evaluates, and refines its own procedural muscle-memory scripts using live per-move damage ROI (`branchStats`) and `muscleNumb` proprioception — while the local motor loop enforces a fair human reaction floor (`~120–145 ms` perceptual + decision latency, with interruptible footwork) rather than 1995 arcade 0-frame input reading.
 - **Two-Speed Live Arena Chat & Voice — Zero Latency, Zero Spoilers:** A lightweight fast contour (`flash_lite` / `haiku`) reacts to verified specials, big swings, and finishers in `< 1s` inside the live arena chat (plus optional Hold-V local Whisper Push-to-Talk and Gemini Flash TTS), while the reasoning contour handles deeper banter, strategy shifts, and match chronicles. Secret fight plans are physically masked from the fast contour so banter never leaks your partner's trap.
 - **Mutual Learning & Cross-Session Memory:** Your partner remembers your best-of-3 match score (`matchScore`), round history (`RIVALRY_MEMORY.md`), what it learned from your playstyle vs. its own discoveries (`fighter_skills.json`, including opponent `counterPlan` notes), and brings that context back into your coding sessions.
+- **Universal Console Freehand & 2P Co-op Symmetry (v27.0):** Beyond 2D fighters, Player 2 has full console symmetry across all 14 physical RetroPad buttons (`D-Pad + Square/Cross/Circle/Triangle + L1/R1/L2/R2 + Start/Select`), dual-thumb continuous `hold` + simultaneous `tap` control (e.g., holding `RIGHT` while tapping jump/shoot in *Metal Slug X* or clearing dungeons together in *PS1 Diablo*), a bidirectional session-mode switch (`fighting_2p` / `coop_2p` / `freehand`) usable by both Player 1 and Player 2, on-demand single-frame snapshots (`arena_cli.mjs snap`, zero background GPU readbacks), and a universal PS1/MD WASM RAM scanner + declarative JSON RAM maps (`live_state/ram_maps/*.json`).
 - **Zero-GPU-Readback Stability & Mobile PWA:** Runs locally in-browser via Libretro WASM (`genesis_plus_gx` + `pcsx_rearmed`), reads emulator memory in `< 0.05 ms` without stalling WebGL, and installs as an offline touchscreen PWA over your local Wi-Fi.
 
 ---
@@ -67,9 +68,11 @@ IDE agent orchestration is optional. Inside the browser Settings panel, you can 
 - Runs **Sega Mega Drive / Genesis** (`genesis_plus_gx`, 6-button arcade pad) and **PlayStation 1** (`pcsx_rearmed`, `.chd`, `.pbp`, `.iso`, `.cue` + `.bin`, built-in HLE BIOS plus optional user BIOS in `./bios/`) via [Nostalgist.js](https://nostalgist.js.org/).
 - Switching between Sega cartridges and 700 MB PlayStation discs tears down Emscripten WASM instances and tracked `AudioContext` handles cleanly without memory or audio leaks, while preserving active chat, fighter state, and bridge sessions.
 
-### Direct WASM RAM Telemetry & Zero-GPU-Readback Mode
-- Reads emulator memory (`Module.HEAPU8`) directly in `< 0.05 ms` on supported ROMs (gracefully falling back to paired scanline-locked pixel HUD parsing on arbitrary ROMs).
-- **Zero-GPU-Readback Mode:** When direct RAM reading is active (PS1 *Mortal Kombat Trilogy*), the loop skips `preserveDrawingBuffer: true` canvas patching and disables periodic WebGL `toDataURL` readbacks entirely, eliminating GPU driver overhead and TDR stalls.
+### Direct WASM RAM Telemetry, Universal RAM Scanner & Zero-GPU-Readback Mode
+- Reads emulator memory (`Module.HEAPU8`) directly in `< 0.05 ms` on supported ROMs (gracefully falling back to paired scanline-locked pixel HUD parsing on arbitrary fighters, and disabling pixel readbacks completely in `coop_2p` / `freehand`).
+- **Universal PS1 / Sega MD RAM Locator & Declarative JSON RAM Maps (`live_state/ram_maps/*.json`):** Locates PlayStation 1 2 MB `psxM` and Sega Mega Drive 64 KB `work_ram` inside `Module.HEAPU8` for any game via a one-shot `saveState()` cross-match (no per-game binary fingerprints required). Agents can discover live memory addresses interactively using the built-in **Cheat-Engine-style RAM scanner** (`POST /api/ram/scan` / `arena_cli.mjs ram snapshot|filter|read|hexdump`), save a declarative JSON map (scalars, pointer chains, and strided entity arrays) to `live_state/ram_maps/<game>.json`, and auto-stream `v.ramCustom` into `decide(v, ...)` on future boots.
+- **Bidirectional Session Modes & Symmetric 14-Button Player 2 Pad:** Both Player 1 (top-bar dropdown) and Player 2 (`arena_cli.mjs mode <fighting_2p|coop_2p|freehand>` or `// @mode` policy header) can switch modes at any time. In `coop_2p` / `freehand`, fighting gates (`inMatch`, `FinisherEngine`, `GambitEngine`) step aside cleanly while Player 2 uses all 14 RetroPad buttons, dual-thumb `hold` + simultaneous `tap`, direct `arena_cli.mjs pad press|hold|release`, and zero-overhead on-demand screenshots (`arena_cli.mjs snap`).
+- **Zero-GPU-Readback Mode:** When direct RAM reading is active (PS1 *Mortal Kombat Trilogy*, custom RAM maps) or in `coop_2p` / `freehand` mode, the loop avoids continuous WebGL readbacks completely, eliminating GPU driver overhead and TDR stalls.
 - Provides exact `0-166` HP values, live fighter cursor sync on Character Select, **RAM-verified special move detection** (no phantom specials when inputs whiff), **Arcade Tower CPU isolation** (`TOWER_P1_VS_CPU` / `TOWER_P2_VS_CPU` never pollute PvP score or trigger fake gambits), and **closed-loop BFS `pick_fighter`** navigating all 32 PS1 MKT slots in ~0.8 seconds without screenshots.
 
 ### Procedural Motor Engrams, Human Neurobiology Floor & Proprioception
@@ -112,7 +115,7 @@ IDE agent orchestration is optional. Inside the browser Settings panel, you can 
 | :--- | :--- | :--- |
 | **Tier 1: Native WASM RAM Telemetry** | *Mortal Kombat Trilogy* (PS1, USA Rev 1) | Zero-GPU-readback RAM HP & coordinates, live Character Select move guide sync, closed-loop 32-slot BFS `pick_fighter`, RAM-verified specials, Arcade Tower CPU isolation, autonomous & commanded Finishers Engine |
 | **Tier 2: Full Move Guides + Pixel Vision** | *UMKT* / *UMK3* / *MK3* (Sega Mega Drive), *Tekken 1* & *Tekken 3* (PS1) | Complete collapsible move sheets (33 MK / 10 Tekken fighters), auto-remapped 6-button controls, paired scanline-locked HUD parser, Auto-2P Copilot, live dual-brain chat |
-| **Tier 3: Universal BYOR** | Any Sega Mega Drive or PlayStation 1 fighting ROM | Libretro WASM core, custom keyboard and touch PWA controls, local Cerebellum + Live Agent commentary |
+| **Tier 3: Universal Co-op & Freehand BYOR** | *Metal Slug X* (PS1), *Diablo* (PS1 2P Co-op), *Streets of Rage*, *TMNT*, *Contra*, or any Sega MD / PS1 ROM | Auto-detected `coop_2p` / `freehand` mode (bidirectional P1/P2 switch), full 14-button symmetric P2 RetroPad, continuous `hold` + simultaneous `tap`, on-demand `snap`, universal WASM RAM scanner & declarative `live_state/ram_maps/*.json` |
 
 ---
 
@@ -202,6 +205,17 @@ node scripts/arena_cli.mjs cmd '{"type":"show_move","validOnlyInPhase":"IN_ROUND
 # Calibrate Cerebellum reflex weights after reviewing match telemetry
 node scripts/arena_cli.mjs tune '{"crouchPunishBias":0.78,"antiAirAggression":1.15,"notes":"Punish low sweep strings."}'
 
+# Universal Co-op / Freehand controls (v27.0): mode switch, direct 14-button P2 pad, on-demand snap & live RAM scanner
+node scripts/arena_cli.mjs mode coop_2p
+node scripts/arena_cli.mjs pad hold RIGHT
+node scripts/arena_cli.mjs pad press SQUARE --ms 90
+node scripts/arena_cli.mjs pad release
+node scripts/arena_cli.mjs snap
+node scripts/arena_cli.mjs ram locate
+node scripts/arena_cli.mjs ram snapshot --type u16 --op eq --val 100
+node scripts/arena_cli.mjs ram filter --op dec
+node scripts/arena_cli.mjs ram-map --file live_state/ram_maps/metal_slug_x.json --save
+
 # Persist a match chronicle to live_state/match_history/ and update live_state/RIVALRY_MEMORY.md
 node scripts/arena_cli.mjs summary "2-1 set in MK Trilogy — Sub-Zero freeze reads held up under pressure." --consolidate
 ```
@@ -215,8 +229,12 @@ node scripts/arena_cli.mjs summary "2-1 set in MK Trilogy — Sub-Zero freeze re
 | `GET /api/events/wait` | Event-driven long-poll (`since`, `timeout`, `role`, `compact`, `knownStateVer`, `types`) returning grounded events (`ageSec`), `recentChat`, `cortexBoard`, and `liveNow` |
 | `GET /api/dossier` | Persistent series score, per-fighter stats, gambit stats, opponent habits, notes |
 | `GET /api/telemetry` | Rolling 10-second opponent habits, verified specials, active gambit, and mood |
-| `GET /api/frame.png` | Latest rendered arena frame (pixel-vision ROMs only; disabled in Zero-GPU RAM mode) |
-| `POST /api/partner/command` | Send live commands (`say`, `claim_p2`, `pick_fighter`, `set_policy`, `clear_policy`, `finisher`, `set_gambit`, `show_move`, `hold_still`, `pause`, `set_flow`, `tactic`, `load_rom`, `macro`, `press`) with optional `validOnlyInPhase` guard |
+| `GET /api/frame.png` | Latest captured arena frame (`live_state/frame.png`) |
+| `POST /api/frame/capture` | On-demand single-frame PNG snapshot from the browser canvas (zero background GPU overhead) |
+| `GET /api/ram/maps` | List declarative JSON RAM maps stored in `live_state/ram_maps/` and report the active map |
+| `POST /api/ram/map` | Load, save (`save: true`), or clear (`clear: true`) a declarative JSON RAM map for any PS1/MD game |
+| `POST /api/ram/scan` | Live WASM RAM scanner RPC (`status`, `locate`, `snapshot`, `filter`, `read`, `hexdump`) for discovering addresses |
+| `POST /api/partner/command` | Send live commands (`say`, `set_mode`, `pad_press`, `pad_hold`, `pad_release`, `claim_p2`, `pick_fighter`, `set_policy`, `clear_policy`, `finisher`, `set_gambit`, `show_move`, `hold_still`, `pause`, `set_flow`, `tactic`, `load_rom`, `macro`, `press`) with optional `validOnlyInPhase` guard |
 | `GET /api/policies` | List all persistent per-fighter motor engrams in `live_state/policies/` with parsed human-readable gameplans |
 | `GET/POST/DELETE /api/policy` | Inspect, hot-load, save (`saveFighter: true`), or clear a Freehand sandboxed JS combat engram/policy |
 | `POST /api/policy/stance` | Switch `mem.stance` (and optional `patch` / `voiceMask`) mid-round in `< 5 ms` without recompiling JS |

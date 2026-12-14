@@ -133,6 +133,9 @@ window.__arenaDebug = () => ({
   hasNostalgist: Boolean(nostalgist),
   system: activeSystem,
   romName: currentRomName,
+  sessionMode: partner.sessionMode,
+  customRamMap: ramReader.customMap?.name || null,
+  policyHeld: Array.from(partner.policyHeld || []),
   heapLen: nostalgist?.getEmscriptenModule?.()?.HEAPU8?.byteLength || 0,
   mdWramBase: ramReader.mdWramBase,
   ramBase: ramReader.ramBase,
@@ -245,6 +248,10 @@ const partner = new PartnerBrain({
   },
   onArenaEvent: (eventType, payload = {}) => bridge.send({ kind: "arena_event", eventType, payload }),
   onPolicyChange: (status) => updatePolicyBadge(status),
+  onSessionModeChange: (mode) => {
+    const sel = $("sel-session-mode");
+    if (sel) sel.value = mode;
+  },
   onFightersChange: ({ p1Id, p1Name, p2Id, source }) => {
     if (p1Id) p1FighterId = p1Id;
     if (p1Name) {
@@ -285,6 +292,35 @@ const bridge = createBridgeClient({
     } else if (msg.type === "pause") {
       setPausedState(msg.paused === undefined || msg.paused === "toggle" ? !isPaused : Boolean(msg.paused));
       if (msg.say) chatPanel.showPartnerLine(String(msg.say), { speak: true, forceSpeak: true, pushFeed: true });
+    } else if (msg.type === "capture_frame") {
+      const reqId = msg.requestId || null;
+      const maxWidth = Math.min(800, Math.max(240, Number(msg.maxWidth) || 512));
+      const doCapture = () => {
+        const dataUrl = nostalgist ? vision.captureFrameDataUrl(maxWidth) : null;
+        bridge.send({ kind: "frame", tabId, dataUrl: dataUrl || "", requestId: reqId, onDemand: true });
+      };
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(doCapture);
+      else doCapture();
+    } else if (msg.type === "set_ram_map") {
+      const res = ramReader.setCustomRamMap(msg.map || null);
+      bridge.send({
+        kind: "arena_event",
+        eventType: "ram_map_loaded",
+        payload: { name: res.name, active: res.active }
+      });
+    } else if (msg.type === "ram_scan") {
+      const reqId = msg.requestId || null;
+      ramReader
+        .runRamScan(nostalgist, msg)
+        .then((result) => bridge.send({ kind: "ram_scan_result", tabId, requestId: reqId, result }))
+        .catch((err) =>
+          bridge.send({
+            kind: "ram_scan_result",
+            tabId,
+            requestId: reqId,
+            result: { ok: false, error: err?.message || String(err) }
+          })
+        );
     }
   },
   onDossier: (dossier) => chatPanel.updateScoreBadge(dossier),
@@ -696,6 +732,10 @@ function onVisionTick() {
       roundWinner: ram.roundWinner,
       ramActive: true,
       ramScreen: ram.screen,
+      ramCustom: ram.ramCustom || null,
+      sessionMode: partner.sessionMode,
+      system: activeSystem,
+      romName: currentRomName,
       matchMode: ram.matchMode,
       p1Human: ram.p1Human,
       p2Human: ram.p2Human,
@@ -705,7 +745,7 @@ function onVisionTick() {
     vision.state.inMatch = v.inMatch;
     vision.state.p2FacesLeft = v.p2FacesLeft;
 
-    if (ram.screen === "CHAR_SELECT" || ram.screen === "VS_SCREEN" || ram.inMatch) {
+    if (partner.sessionMode === "fighting_2p" && (ram.screen === "CHAR_SELECT" || ram.screen === "VS_SCREEN" || ram.inMatch)) {
       const nextP1 = ram.p1FighterId && ram.p1FighterId !== p1FighterId ? ram.p1FighterId : null;
       const nextP2 =
         ram.p2FighterId && ram.p2FighterId !== p2FighterId && (ram.p2Human || ram.inMatch || ram.screen === "VS_SCREEN")
@@ -714,18 +754,20 @@ function onVisionTick() {
       if (nextP1 || nextP2) partner.setFighters({ p1: nextP1, p2: nextP2, source: "ram" });
     }
 
-    if (ram.screen === "CHAR_SELECT" && !ram.p2Human && partner.enabled && partner.autoJoinP2 && p1ActiveInSession) {
+    if (partner.sessionMode === "fighting_2p" && ram.screen === "CHAR_SELECT" && !ram.p2Human && partner.enabled && partner.autoJoinP2 && p1ActiveInSession) {
       partner.menuCopilot.onRamCharSelectNeedsP2();
     }
 
     if (ram.screen !== lastRamScreen) {
       const prevScreen = lastRamScreen;
       lastRamScreen = ram.screen;
-      partner.menuCopilot.onRamScreenChanged(ram.screen, {
-        p1Human: ram.p1Human,
-        p2Human: ram.p2Human,
-        winnerStays: ram.winnerStays
-      });
+      if (partner.sessionMode === "fighting_2p") {
+        partner.menuCopilot.onRamScreenChanged(ram.screen, {
+          p1Human: ram.p1Human,
+          p2Human: ram.p2Human,
+          winnerStays: ram.winnerStays
+        });
+      }
       if (prevScreen !== null && bridge.isOpen() && !document.hidden) {
         bridge.send({
           kind: "arena_event",
@@ -743,8 +785,37 @@ function onVisionTick() {
         });
       }
     }
+  } else if (partner.sessionMode !== "fighting_2p") {
+    // v27.0 Co-op / Freehand Zero-GPU-Readback Mode:
+    // Never waste 10Hz WebGL readbacks hunting for fighting health bars on Metal Slug / Diablo / platformers!
+    // Use declarative JSON RAM maps (`ramCustom`) for 0-cost state and on-demand `capture_frame` (`snap`) when looking at menus.
+    v = {
+      inMatch: true,
+      phase: "IN_ROUND",
+      p1Hp: 100,
+      p2Hp: 100,
+      p1DeltaHp: 0,
+      p2DeltaHp: 0,
+      p1X: 0.35,
+      p2X: 0.65,
+      distance: "mid",
+      p1Airborne: false,
+      p2FacesLeft: true,
+      p1Motion: 0,
+      p2Motion: 0,
+      screenStatic: false,
+      roundReset: false,
+      roundEnded: false,
+      roundWinner: null,
+      ramActive: false,
+      ramScreen: null,
+      ramCustom: null,
+      sessionMode: partner.sessionMode,
+      system: activeSystem,
+      romName: currentRomName
+    };
   } else {
-    // Pixel-only ROMs (Sega UMKT, Tekken, etc.): never do WebGL readback while tab is hidden,
+    // Pixel-only fighting ROMs (Sega UMKT, Tekken, etc.): never do WebGL readback while tab is hidden,
     // and throttle GPU readbacks to 10Hz (100ms) instead of 20Hz to keep RTX/WebGL drivers rock-solid.
     if (document.hidden && lastPixVision) {
       v = lastPixVision;
@@ -755,6 +826,7 @@ function onVisionTick() {
     } else {
       v = { ...lastPixVision, p1DeltaHp: 0, p2DeltaHp: 0, roundReset: false, roundEnded: false, roundWinner: null };
     }
+    v = { ...v, sessionMode: partner.sessionMode, ramCustom: null, system: activeSystem, romName: currentRomName };
   }
 
   hudP1Hp.style.width = `${v.p1Hp}%`;
@@ -809,8 +881,12 @@ function onVisionTick() {
           tabId,
           documentHidden: document.hidden,
           p1ActiveInSession: activeSession,
+          sessionMode: partner.sessionMode,
           ramActive: Boolean(ram.supported),
+          ramReady: ramReader.isRamReady(nostalgist),
           ramScreen: ram.supported ? ram.screen : null,
+          customRamMap: ramReader.customMap?.name || null,
+          ramCustom: ram.ramCustom || null,
           matchMode: ram.supported ? ram.matchMode : null,
           p1Human: ram.supported ? ram.p1Human : null,
           p2Human: ram.supported ? ram.p2Human : null,
@@ -848,9 +924,16 @@ function onVisionTick() {
       });
     }
 
-    // v22.2: Never stall WebGL with periodic toDataURL GPU readbacks while native RAM reader is active!
+    // v22.2 / v27.0: Never stall WebGL with periodic toDataURL GPU readbacks while native RAM reader is active
+    // OR in Co-op/Freehand mode (where agents use zero-overhead on-demand `capture_frame` / `snap`!).
     const frameInterval = v.inMatch ? 2800 : 2400;
-    if (prefs.streamFrames && !ram.supported && !ramReader.usesZeroGpuRamMode() && now - lastFrameSentAt >= frameInterval) {
+    if (
+      prefs.streamFrames &&
+      partner.sessionMode === "fighting_2p" &&
+      !ram.supported &&
+      !ramReader.usesZeroGpuRamMode() &&
+      now - lastFrameSentAt >= frameInterval
+    ) {
       lastFrameSentAt = now;
       const dataUrl = vision.captureFrameDataUrl(384);
       if (dataUrl) bridge.send({ kind: "frame", tabId, dataUrl });
@@ -968,6 +1051,12 @@ function bindUiEvents() {
           : `Wake signal sent to Antigravity / IDE — ${prefs.partnerName} is joining Player 2.`;
       chatPanel.appendPlayerChatBubble(prefs.playerName, prefs.lang === "ru" ? "⚡ Разбудила партнёра в Antigravity" : "⚡ Woke AI partner");
     } catch {}
+  });
+
+  $("sel-session-mode")?.addEventListener("change", (e) => {
+    partner.setSessionMode(e.target.value, { source: "player" });
+    e.target.blur();
+    if (nostalgist) emuCanvas.focus();
   });
 
   $("sel-difficulty").addEventListener("change", (e) => {

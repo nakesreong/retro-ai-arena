@@ -97,6 +97,50 @@ const TEKKEN_PSX_ACTION_TO_RETROPAD = {
 
 const TEKKEN_PSX_SUB_LABELS = { HP: "□/1", LP: "△/2", HK: "○/4", LK: "✕/3", BLK: "L1", RUN: "L2" };
 
+export const VALID_SESSION_MODES = Object.freeze(["fighting_2p", "coop_2p", "freehand"]);
+
+// Universal physical RetroPad & PlayStation button aliases (all 14 standard console buttons!)
+// Used by P2 Freehand policies, direct `pad_*` commands, and Co-op 2P games (Metal Slug X, PS1 Diablo, TMNT, etc.)
+export const RAW_RETROPAD_ALIASES = Object.freeze({
+  UP: "up",
+  DOWN: "down",
+  LEFT: "left",
+  RIGHT: "right",
+  A: "a",
+  B: "b",
+  X: "x",
+  Y: "y",
+  CIRCLE: "a",
+  CROSS: "b",
+  TRIANGLE: "x",
+  SQUARE: "y",
+  L: "l",
+  L1: "l",
+  R: "r",
+  R1: "r",
+  L2: "l2",
+  R2: "r2",
+  L3: "l3",
+  R3: "r3",
+  START: "start",
+  SELECT: "select",
+  MODE: "select"
+});
+
+const FIGHTING_ROM_RE =
+  /mortal[\s._-]*kombat|trilogy|\bumkt\b|\bumk3\b|\bmk[1-4]\b|tekken|street[\s._-]*fighter|king[\s._-]*of[\s._-]*fighters|\bkof\b|samurai[\s._-]*shodown|fatal[\s._-]*fury|darkstalkers|soul[\s._-]*blade|dead[\s._-]*or[\s._-]*alive|virtua[\s._-]*fighter|killer[\s._-]*instinct|primal[\s._-]*rage|bloody[\s._-]*roar|rival[\s._-]*schools|guilty[\s._-]*gear|marvel[\s._-]*vs/i;
+
+const COOP_ROM_RE =
+  /metal[\s._-]*slug|diablo|contra|streets[\s._-]*of[\s._-]*rage|bare[\s._-]*knuckle|\btmnt\b|turtles|golden[\s._-]*axe|sunset[\s._-]*riders|gunstar|gauntlet|battletoads|double[\s._-]*dragon|final[\s._-]*fight|cadillacs|alien[\s._-]*storm|fighting[\s._-]*force|bomberman|worms|micro[\s._-]*machines|bubble[\s._-]*bobble|snow[\s._-]*bros|gradius|r-type|g-darius|crisis[\s._-]*beat|gekido|panzer[\s._-]*bandit|future[\s._-]*cop|loaded|re-loaded/i;
+
+export function detectSessionMode(romName = "") {
+  const name = String(romName || "").trim();
+  if (!name) return "fighting_2p";
+  if (FIGHTING_ROM_RE.test(name)) return "fighting_2p";
+  if (COOP_ROM_RE.test(name)) return "coop_2p";
+  return "freehand";
+}
+
 export function isTekkenRomName(romName = "") {
   return /tekken/i.test(String(romName || ""));
 }
@@ -318,6 +362,36 @@ export function buildRetroarchInputConfig(consoleId, presetId, customKeys = null
   for (const [action, rpBtn] of Object.entries(actionMap)) {
     if (p1Map[action]) cfg[`input_player1_${rpBtn}`] = p1Map[action];
     if (p2Map[action]) cfg[`input_player2_${rpBtn}`] = p2Map[action];
+  }
+
+  // Full 14-button PS1 RetroPad symmetry (v27.0): also bind R1 (`r`) and R2 (`r2`) for BOTH P1 & P2
+  // using unused collision-free keys so Co-op / ARPG titles (Diablo potions/skills, Metal Slug, etc.)
+  // can access every physical controller button without touching any fighting keybind!
+  if (consoleId === "psx") {
+    const usedKeys = new Set(Object.values(p1Map || {}));
+    for (const k of Object.values(p2Map || {})) usedKeys.add(k);
+    usedKeys.add("m");
+    usedKeys.add("p");
+    usedKeys.add("t");
+    usedKeys.add("v");
+
+    const p1ExtraPool = ["pageup", "pagedown", "home", "end", "insert", "del"];
+    for (const extraRp of ["r", "r2"]) {
+      if (cfg[`input_player1_${extraRp}`] === "nul") {
+        const pickP1 = p1ExtraPool.find((k) => !usedKeys.has(k));
+        if (pickP1) {
+          cfg[`input_player1_${extraRp}`] = pickP1;
+          usedKeys.add(pickP1);
+        }
+      }
+      if (cfg[`input_player2_${extraRp}`] === "nul") {
+        const pickP2 = P2_CANDIDATE_POOL.find((k) => !usedKeys.has(k));
+        if (pickP2) {
+          cfg[`input_player2_${extraRp}`] = pickP2;
+          usedKeys.add(pickP2);
+        }
+      }
+    }
   }
 
   return cfg;

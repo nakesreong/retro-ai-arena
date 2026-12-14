@@ -26,6 +26,7 @@ const ROMS_DIR = path.join(ROOT_DIR, "roms");
 const BIOS_DIR = path.join(ROOT_DIR, "bios");
 const LIVE_DIR = path.join(ROOT_DIR, "live_state");
 const POLICIES_DIR = path.join(LIVE_DIR, "policies");
+const RAM_MAPS_DIR = path.join(LIVE_DIR, "ram_maps");
 const HISTORY_DIR = path.join(LIVE_DIR, "match_history");
 const LOCAL_PERSONA_DIR = path.join(ROOT_DIR, "local_persona");
 const CORES_DIR = path.join(PUBLIC_DIR, "cores");
@@ -33,6 +34,7 @@ const CORES_DIR = path.join(PUBLIC_DIR, "cores");
 fs.mkdirSync(ROMS_DIR, { recursive: true });
 fs.mkdirSync(BIOS_DIR, { recursive: true });
 fs.mkdirSync(POLICIES_DIR, { recursive: true });
+fs.mkdirSync(RAM_MAPS_DIR, { recursive: true });
 loadEnvFile(ROOT_DIR);
 
 const dossierStore = new DossierStore({
@@ -98,8 +100,12 @@ let latestState = {
   p2Fighter: null,
   menuState: "IDLE",
   flowMode: "sport",
+  sessionMode: "fighting_2p",
   ramActive: false,
+  ramReady: false,
   ramScreen: null,
+  customRamMap: null,
+  ramCustom: null,
   matchMode: null,
   p1Human: null,
   p2Human: null,
@@ -140,10 +146,115 @@ let activeTabUpdatedAt = 0;
 let lastEmittedSpecialKey = "";
 let lastEmittedSpecialMs = 0;
 let activePolicyPayload = null;
+let activeRamMap = null;
 let lastAutoLoadedP2Fighter = null;
 let lastPolicyNumbEmitMs = 0;
+const pendingRpcs = new Map();
 const POLICY_JS_FILE = path.join(LIVE_DIR, "fight_policy.js");
 const POLICY_JSON_FILE = path.join(LIVE_DIR, "fight_policy.json");
+
+function requestBrowserRpc(cmd, { timeoutMs = 6000 } = {}) {
+  if (wsClients.size === 0) {
+    return Promise.resolve({ ok: false, statusCode: 503, error: "No browser arena tab connected" });
+  }
+  const requestId = `rpc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingRpcs.delete(requestId);
+      resolve({ ok: false, statusCode: 504, error: "Browser RPC timed out" });
+    }, timeoutMs);
+    pendingRpcs.set(requestId, { resolve, timer });
+    const delivered = broadcastCommand({ ...cmd, requestId });
+    if (delivered === 0) {
+      clearTimeout(timer);
+      pendingRpcs.delete(requestId);
+      resolve({ ok: false, statusCode: 503, error: "No active WebSocket client accepted command" });
+    }
+  });
+}
+
+function resolveBrowserRpc(requestId, payload) {
+  if (!requestId || !pendingRpcs.has(requestId)) return false;
+  const entry = pendingRpcs.get(requestId);
+  pendingRpcs.delete(requestId);
+  clearTimeout(entry.timer);
+  entry.resolve(payload);
+  return true;
+}
+
+function listRamMaps() {
+  try {
+    if (!fs.existsSync(RAM_MAPS_DIR)) return [];
+    const files = fs.readdirSync(RAM_MAPS_DIR).filter((f) => f.toLowerCase().endsWith(".json")).sort();
+    const out = [];
+    for (const file of files) {
+      const fullPath = path.join(RAM_MAPS_DIR, file);
+      try {
+        const parsed = JSON.parse(fs.readFileSync(fullPath, "utf8"));
+        const st = fs.statSync(fullPath);
+        const slug = sanitizeFighterSlug(path.basename(file, ".json"));
+        out.push({
+          slug,
+          file: `live_state/ram_maps/${file}`,
+          name: parsed.name || slug,
+          system: parsed.system || null,
+          romMatch: parsed.romMatch || null,
+          fieldsCount: Object.keys(parsed.fields || {}).length,
+          arraysCount: Object.keys(parsed.arrays || {}).length,
+          updatedAt: st.mtime.toISOString(),
+          map: parsed
+        });
+      } catch {
+        // Skip invalid JSON map
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function saveRamMapFile(slugHint, mapDef) {
+  const slug = sanitizeFighterSlug(slugHint || mapDef?.name || "custom_map");
+  if (!slug) throw new Error("Invalid slug for RAM map");
+  fs.mkdirSync(RAM_MAPS_DIR, { recursive: true });
+  const filePath = path.join(RAM_MAPS_DIR, `${slug}.json`);
+  const tmp = filePath + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(mapDef, null, 2) + "\n", "utf8");
+  fs.renameSync(tmp, filePath);
+  return { slug, filePath, relPath: `live_state/ram_maps/${slug}.json` };
+}
+
+function findMatchingRamMap(romName, system) {
+  const target = String(romName || "").trim();
+  if (!target) return null;
+  for (const item of listRamMaps()) {
+    if (item.system && system && item.system !== system) continue;
+    const pat = item.romMatch;
+    if (!pat) continue;
+    if (typeof pat === "string" && pat.startsWith("/") && pat.lastIndexOf("/") > 0) {
+      const last = pat.lastIndexOf("/");
+      try {
+        const re = new RegExp(pat.slice(1, last), pat.slice(last + 1) || "i");
+        if (re.test(target)) return item;
+      } catch {}
+    } else if (target.toLowerCase().includes(String(pat).toLowerCase())) {
+      return item;
+    }
+  }
+  return null;
+}
+
+function applyActiveRamMap(mapDef) {
+  activeRamMap = mapDef && typeof mapDef === "object" ? mapDef : null;
+  latestState.customRamMap = activeRamMap ? activeRamMap.name || "Custom RAM Map" : null;
+  const delivered = broadcastCommand({ type: "set_ram_map", map: activeRamMap });
+  dossierStore.appendMatchLog({
+    event: activeRamMap ? "ram_map_loaded" : "ram_map_cleared",
+    name: activeRamMap?.name || null
+  });
+  return { ok: true, delivered, activeMap: activeRamMap };
+}
 
 function sanitizeFighterSlug(fighterId) {
   return String(fighterId || "")
@@ -169,6 +280,8 @@ function parsePolicySourceMetadata(rawCode, overrides = {}) {
     voiceMask: overrides.voiceMask || "",
     stance: overrides.stance || "",
     stances: Array.isArray(overrides.stances) ? [...overrides.stances] : [],
+    mode: overrides.mode ? String(overrides.mode).trim().toLowerCase() : null,
+    alwaysOn: overrides.alwaysOn !== undefined ? Boolean(overrides.alwaysOn) : null,
     fighter: overrides.fighter ? sanitizeFighterSlug(overrides.fighter) : null,
     secret: overrides.secret !== undefined ? Boolean(overrides.secret) : true,
     ttlRounds: overrides.ttlRounds !== undefined ? Number(overrides.ttlRounds) : null,
@@ -195,7 +308,12 @@ function parsePolicySourceMetadata(rawCode, overrides = {}) {
     else if (key === "stances" && meta.stances.length === 0) {
       meta.stances = val.split(/[,|]+/).map((s) => s.trim()).filter(Boolean).slice(0, 8);
     } else if (key === "fighter" && !meta.fighter) meta.fighter = sanitizeFighterSlug(val);
-    else if (key === "secret" && overrides.secret === undefined) meta.secret = val.toLowerCase() !== "false";
+    else if (key === "mode" && !meta.mode) {
+      const mLow = val.toLowerCase();
+      if (["fighting_2p", "coop_2p", "freehand"].includes(mLow)) meta.mode = mLow;
+    } else if (key === "alwayson" && meta.alwaysOn === null) {
+      meta.alwaysOn = val.toLowerCase() === "true";
+    } else if (key === "secret" && overrides.secret === undefined) meta.secret = val.toLowerCase() !== "false";
     else if ((key === "ttl" || key === "ttlrounds") && meta.ttlRounds === null) {
       const n = Number(val);
       if (Number.isFinite(n) && n > 0) meta.ttlRounds = n;
@@ -217,6 +335,8 @@ function parsePolicySourceMetadata(rawCode, overrides = {}) {
     voiceMask: meta.voiceMask ? meta.voiceMask.slice(0, 160) : null,
     stance: defaultStance,
     stances: meta.stances,
+    mode: meta.mode || null,
+    alwaysOn: meta.alwaysOn !== null ? Boolean(meta.alwaysOn) : meta.mode === "coop_2p" || meta.mode === "freehand",
     fighter: meta.fighter || null,
     secret: Boolean(meta.secret),
     ttlRounds: Number.isFinite(meta.ttlRounds) && meta.ttlRounds > 0 ? Math.round(meta.ttlRounds) : null,
@@ -240,6 +360,8 @@ function buildCortexActivePolicyCard(pol) {
     stances: pol.stances || [],
     learnedFrom: pol.learnedFrom || null,
     fighter: pol.fighter,
+    mode: pol.mode || null,
+    alwaysOn: Boolean(pol.alwaysOn),
     sourceKind: pol.sourceKind || "override",
     secret: pol.secret,
     ttlRounds: pol.ttlRounds,
@@ -587,8 +709,12 @@ function buildLiveNowSnapshot(nowMs = Date.now(), { role = "agent" } = {}) {
     p2Tactic: latestTelemetry.p2Tactic || latestState.tactic || "playful",
     p2Mood: latestTelemetry.p2Mood || latestState.mood || "playful",
     flowMode: latestState.flowMode || "sport",
+    sessionMode: latestState.sessionMode || "fighting_2p",
     ramActive: Boolean(latestState.ramActive),
+    ramReady: Boolean(latestState.ramReady),
     ramScreen: latestState.ramScreen || null,
+    customRamMap: latestState.customRamMap || activeRamMap?.name || null,
+    ramCustom: latestState.ramCustom || null,
     matchMode: latestState.matchMode || null,
     p1Human: latestState.p1Human ?? null,
     p2Human: latestState.p2Human ?? null,
@@ -680,7 +806,7 @@ const server = http.createServer(async (req, res) => {
     const agentStatus = eventBus.getAgentStatus();
     return sendJson(res, 200, {
       name: "Retro AI Arena",
-      version: "26.1",
+      version: "27.0",
       port: PORT,
       lanIps: getLanIps(),
       wsClients: wsClients.size,
@@ -692,6 +818,8 @@ const server = http.createServer(async (req, res) => {
       localPersonaLoaded: Boolean(dossierStore.loadLocalPersona()),
       romsCount: listLocalRoms(ROMS_DIR).length,
       engramsCount: listFighterEngrams().length,
+      ramMapsCount: listRamMaps().length,
+      sessionMode: latestState.sessionMode || "fighting_2p",
       skillsCount: Object.keys(dossierStore.fighterSkills?.fighters || {}).length,
       agentActive: agentStatus.agentActive,
       agentStatus
@@ -1052,6 +1180,71 @@ const server = http.createServer(async (req, res) => {
     return res.end(latestFrameBuffer);
   }
 
+  // On-demand single-frame capture (v27.0): zero background GPU overhead!
+  if (req.method === "POST" && pathname === "/api/frame/capture") {
+    try {
+      eventBus.noteAgentActivity();
+      const body = await readJsonBody(req);
+      const maxWidth = Math.min(800, Math.max(240, Number(body.maxWidth) || 512));
+      const rpcRes = await requestBrowserRpc({ type: "capture_frame", maxWidth }, { timeoutMs: 6000 });
+      const status = rpcRes.ok ? 200 : rpcRes.statusCode || 500;
+      return sendJson(res, status, rpcRes);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Universal Declarative JSON RAM Maps & Live RAM Scanner ("Mini Cheat Engine") (v27.0)
+  if (req.method === "GET" && pathname === "/api/ram/maps") {
+    const maps = listRamMaps().map(({ map, ...summary }) => summary);
+    return sendJson(res, 200, {
+      ok: true,
+      dir: "live_state/ram_maps",
+      count: maps.length,
+      maps,
+      activeMap: activeRamMap
+    });
+  }
+
+  if (req.method === "POST" && pathname === "/api/ram/map") {
+    try {
+      eventBus.noteAgentActivity();
+      const body = await readJsonBody(req);
+      if (body.clear) {
+        const cleared = applyActiveRamMap(null);
+        return sendJson(res, 200, { ...cleared, liveNow: buildLiveNowSnapshot() });
+      }
+      const mapDef = body.map || (body.fields || body.arrays ? body : null);
+      if (!mapDef || typeof mapDef !== "object" || (!mapDef.fields && !mapDef.arrays)) {
+        return sendJson(res, 400, { ok: false, error: "Invalid RAM map: requires fields or arrays object" });
+      }
+      let saved = null;
+      if (body.save) {
+        saved = saveRamMapFile(body.slug || mapDef.slug || mapDef.name, mapDef);
+      }
+      const applied = applyActiveRamMap(mapDef);
+      return sendJson(res, 200, {
+        ...applied,
+        savedFile: saved ? saved.relPath : null,
+        liveNow: buildLiveNowSnapshot()
+      });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (req.method === "POST" && pathname === "/api/ram/scan") {
+    try {
+      eventBus.noteAgentActivity();
+      const body = await readJsonBody(req);
+      const rpcRes = await requestBrowserRpc({ type: "ram_scan", ...body }, { timeoutMs: 8000 });
+      const status = rpcRes.ok ? 200 : rpcRes.statusCode || 200;
+      return sendJson(res, status, rpcRes);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
   if (req.method === "GET" && pathname === "/api/log") {
     const limit = Math.min(200, Math.max(10, Number(reqUrl.searchParams.get("limit") || 60)));
     return sendJson(res, 200, { entries: dossierStore.readRecentMatchLog(limit) });
@@ -1249,6 +1442,9 @@ const server = http.createServer(async (req, res) => {
         if (cmd.p1) latestState.p1Fighter = String(cmd.p1);
         if (cmd.p2) latestState.p2Fighter = String(cmd.p2);
         dossierStore.persistLiveState(latestState);
+      } else if (cmd.type === "set_mode" && ["fighting_2p", "coop_2p", "freehand"].includes(String(cmd.mode || "").toLowerCase())) {
+        latestState.sessionMode = String(cmd.mode).toLowerCase();
+        dossierStore.persistLiveState(latestState);
       } else if (cmd.type === "tune_reflex" && cmd.tuning) {
         dossierStore.saveReflexTuning(cmd.tuning);
       }
@@ -1341,6 +1537,9 @@ wss.on("connection", (ws) => {
   ws.send(JSON.stringify({ kind: "command", type: "tune_reflex", tuning: dossierStore.reflexTuning }));
   if (activePolicyPayload) {
     ws.send(JSON.stringify({ kind: "command", type: "set_policy", ...activePolicyPayload }));
+  }
+  if (activeRamMap) {
+    ws.send(JSON.stringify({ kind: "command", type: "set_ram_map", map: activeRamMap }));
   }
   ws.send(JSON.stringify({ kind: "agent_status", ...eventBus.getAgentStatus() }));
 
@@ -1566,13 +1765,42 @@ wss.on("connection", (ws) => {
         ) {
           maybeAutoLoadFighterEngram(evPayload.p2Fighter);
         }
+        // Sync sessionMode & auto-load matching declarative RAM map on ROM boot (v27.0)
+        if (evType === "rom_loaded") {
+          if (evPayload.sessionMode) latestState.sessionMode = evPayload.sessionMode;
+          const matchedMap = findMatchingRamMap(evPayload.romName, evPayload.system);
+          if (matchedMap) {
+            applyActiveRamMap(matchedMap.map);
+          } else if (activeRamMap) {
+            applyActiveRamMap(null);
+          }
+        }
+        if (evType === "session_mode_changed" && evPayload.mode) {
+          latestState.sessionMode = String(evPayload.mode);
+          dossierStore.persistLiveState(latestState);
+        }
+      } else if (msg.kind === "ram_scan_result") {
+        resolveBrowserRpc(msg.requestId, msg.result || { ok: false, error: "Empty ram_scan result" });
       } else if (msg.kind === "frame" && typeof msg.dataUrl === "string") {
-        if (!isAcceptedTabMessage(msg, ws)) return;
+        if (!msg.onDemand && !msg.requestId && !isAcceptedTabMessage(msg, ws)) return;
         const comma = msg.dataUrl.indexOf(",");
-        if (comma !== -1) {
+        if (comma !== -1 && msg.dataUrl.length > comma + 16) {
           latestFrameBuffer = Buffer.from(msg.dataUrl.slice(comma + 1), "base64");
           latestFrameUpdatedAt = new Date().toISOString();
           dossierStore.persistLiveFrame(latestFrameBuffer);
+          if (msg.requestId) {
+            resolveBrowserRpc(msg.requestId, {
+              ok: true,
+              bytes: latestFrameBuffer.length,
+              updatedAt: latestFrameUpdatedAt,
+              path: "live_state/frame.png"
+            });
+          }
+        } else if (msg.requestId) {
+          resolveBrowserRpc(msg.requestId, {
+            ok: false,
+            error: "No active game canvas to capture"
+          });
         }
       }
     } catch {

@@ -176,6 +176,13 @@ export function createSettingsUi({
     if ($("btn-quick-go")) $("btn-quick-go").textContent = tr.chatQuickGo;
     onUpdateBadges?.();
 
+    const modeSel = $("sel-session-mode");
+    if (modeSel && modeSel.options.length >= 3) {
+      modeSel.options[0].textContent = tr.modeFighting;
+      modeSel.options[1].textContent = tr.modeCoop;
+      modeSel.options[2].textContent = tr.modeFreehand;
+    }
+
     const diffSel = $("sel-difficulty");
     diffSel.options[0].textContent = tr.diffKitten;
     diffSel.options[1].textContent = tr.diffBalanced;

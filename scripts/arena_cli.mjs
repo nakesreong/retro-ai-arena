@@ -16,7 +16,7 @@ const STREAM_PROFILES = {
     role: "agent",
     compact: "0",
     timeout: 25,
-    types: "rom_loaded,char_select_entered,p1_fighter_locked,round_end,match_exited,callout,escalate_chat,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed,policy_numb"
+    types: "rom_loaded,char_select_entered,p1_fighter_locked,round_end,match_exited,callout,escalate_chat,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed,policy_numb,session_mode_changed,ram_map_loaded"
   },
   all: {
     role: "agent",
@@ -85,10 +85,15 @@ Usage:
   node scripts/arena_cli.mjs finisher [kind=auto] [--say "<msg>"]
   node scripts/arena_cli.mjs triage --seq <seq> --action <handled|escalate> [--text "<msg>"] [--reason "<reason>"]
   node scripts/arena_cli.mjs board '<json>'
-  node scripts/arena_cli.mjs policy [--file <path> | --code '<js>' | -] [--name "<name>"] [--intent "<secret>"] [--mask "<voiceMask>"] [--fighter <id>] [--stance <name>] [--save] [--secret true|false] [--ttl <rounds>]
+  node scripts/arena_cli.mjs policy [--file <path> | --code '<js>' | -] [--name "<name>"] [--mode <fighting_2p|coop_2p|freehand>] [--intent "<secret>"] [--mask "<voiceMask>"] [--fighter <id>] [--stance <name>] [--save] [--secret true|false] [--ttl <rounds>]
   node scripts/arena_cli.mjs policy --clear | --status
   node scripts/arena_cli.mjs policies
   node scripts/arena_cli.mjs stance <name> [--patch '<json>'] [--mask "<voiceMask>"] [--say "<msg>"]
+  node scripts/arena_cli.mjs mode <fighting_2p|coop_2p|freehand> [--say "<msg>"]
+  node scripts/arena_cli.mjs pad <press|hold|release> [BTN1,BTN2,...] [--ms 120] [--merge]
+  node scripts/arena_cli.mjs snap [--width 512]
+  node scripts/arena_cli.mjs ram <status|locate|snapshot|filter|read|hexdump> [--op <eq|neq|gt|lt|inc|dec|changed|unchanged|range|delta>] [--val <n>] [--min <n>] [--max <n>] [--type <u8|s8|u16|s16|u32|u16be>] [--offset <0x...>] [--len 64] [--limit 40] [--fields '<json>']
+  node scripts/arena_cli.mjs ram-map [--list | --file <path> | --json '<json>' | --save | --clear]
   node scripts/arena_cli.mjs skills [fighter]
   node scripts/arena_cli.mjs skills --set '<json>'       (or pass - to read JSON from stdin)
   node scripts/arena_cli.mjs tune '<json>'
@@ -268,6 +273,7 @@ async function main() {
     }
     const payload = { code: code.trim() };
     if (flags.name) payload.name = String(flags.name);
+    if (flags.mode) payload.mode = String(flags.mode).trim().toLowerCase();
     if (flags.intent) payload.intent = String(flags.intent);
     if (flags.mask) payload.voiceMask = String(flags.mask);
     if (flags.fighter) payload.fighter = String(flags.fighter);
@@ -302,6 +308,101 @@ async function main() {
     if (flags.say) payload.say = String(flags.say);
     const resp = await httpJson("POST", "/api/policy/stance", payload);
     console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "mode") {
+    const mode = String(positional[0] || flags.mode || "").trim().toLowerCase();
+    if (!["fighting_2p", "coop_2p", "freehand"].includes(mode)) {
+      console.error("Usage: node scripts/arena_cli.mjs mode <fighting_2p|coop_2p|freehand> [--say \"...\"]");
+      process.exit(2);
+    }
+    const body = { type: "set_mode", mode, source: "agent" };
+    if (flags.say) body.say = String(flags.say);
+    const resp = await httpJson("POST", "/api/partner/command", body);
+    console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "pad") {
+    const action = String(positional[0] || "").trim().toLowerCase();
+    if (!["press", "hold", "release"].includes(action)) {
+      console.error("Usage: node scripts/arena_cli.mjs pad <press|hold|release> [BTN1,BTN2,...] [--ms 120] [--merge]");
+      process.exit(2);
+    }
+    const rawBtns = positional.slice(1).join(",");
+    const buttons = rawBtns
+      ? rawBtns.split(/[,\s+]+/).map((s) => s.trim().toUpperCase()).filter(Boolean)
+      : [];
+    const body = { type: `pad_${action}`, buttons };
+    if (flags.ms !== undefined) body.durationMs = Number(flags.ms);
+    if (flags.merge) body.merge = true;
+    const resp = await httpJson("POST", "/api/partner/command", body);
+    console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "snap") {
+    const body = {};
+    if (flags.width !== undefined) body.maxWidth = Number(flags.width);
+    const resp = await httpJson("POST", "/api/frame/capture", body);
+    console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "ram") {
+    const action = String(positional[0] || "status").trim().toLowerCase();
+    const body = { action };
+    if (flags.op) body.op = String(flags.op);
+    if (flags.val !== undefined) body.value = Number(flags.val);
+    if (flags.value !== undefined) body.value = Number(flags.value);
+    if (flags.min !== undefined) body.min = Number(flags.min);
+    if (flags.max !== undefined) body.max = Number(flags.max);
+    if (flags.type) body.type = String(flags.type);
+    if (flags.offset !== undefined) body.offset = flags.offset;
+    else if (positional[1] && (action === "hexdump" || action === "read")) body.offset = positional[1];
+    if (flags.len !== undefined) body.len = Number(flags.len);
+    if (flags.start !== undefined) body.start = flags.start;
+    if (flags.end !== undefined) body.end = flags.end;
+    if (flags.limit !== undefined) body.limit = Number(flags.limit);
+    if (flags["keep-prev"]) body.keepPrev = true;
+    if (flags.fields) {
+      const rawFields = flags.fields === "-" ? await readStdin() : String(flags.fields);
+      body.fields = JSON.parse(rawFields);
+    }
+    const resp = await httpJson("POST", "/api/ram/scan", body);
+    console.log(JSON.stringify(resp, null, 2));
+    return;
+  }
+
+  if (subcmd === "ram-map") {
+    if (flags.list || (!flags.file && !flags.json && !flags.clear && !positional[0])) {
+      const data = await httpJson("GET", "/api/ram/maps");
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    if (flags.clear) {
+      const data = await httpJson("POST", "/api/ram/map", { clear: true });
+      console.log(JSON.stringify(data));
+      return;
+    }
+    let raw;
+    if (flags.file) {
+      const fs = await import("fs");
+      raw = fs.readFileSync(String(flags.file), "utf8");
+    } else if (flags.json === "-" || positional[0] === "-") {
+      raw = await readStdin();
+    } else if (flags.json) {
+      raw = String(flags.json);
+    } else if (positional[0]) {
+      const fs = await import("fs");
+      raw = fs.existsSync(positional[0]) ? fs.readFileSync(positional[0], "utf8") : positional.join(" ");
+    }
+    const mapDef = JSON.parse(raw);
+    const payload = { map: mapDef, save: Boolean(flags.save) };
+    if (flags.slug) payload.slug = String(flags.slug);
+    const resp = await httpJson("POST", "/api/ram/map", payload);
+    console.log(JSON.stringify(resp, null, 2));
     return;
   }
 

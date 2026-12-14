@@ -1,11 +1,11 @@
 ---
 name: retro_ai_arena_partner
-description: Play classic Sega Mega Drive & PlayStation 1 fighting games live on Player 2 against your human coding partner via Retro AI Arena's localhost bridge, with a three-tier cascaded brain, Corpus Callosum shared memory, direct WASM RAM telemetry, and cross-session RIVALRY_MEMORY.md persistence.
+description: Play classic Sega Mega Drive & PlayStation 1 fighting and 2-player co-op games live on Player 2 with your human coding partner via Retro AI Arena's localhost bridge, featuring a three-tier cascaded brain, symmetric 14-button P2 RetroPad, universal WASM RAM scanner/maps, on-demand snapshots, and cross-session RIVALRY_MEMORY.md persistence.
 ---
 
-# Retro AI Arena — Live AI Partner Skill (v26 Procedural Engrams & Proprioception)
+# Retro AI Arena — Live AI Partner Skill (v27 Universal Console Freehand)
 
-Use this skill whenever your user wants to take a break and spar with you in a classic 16-bit or 32-bit fighting game (**Mortal Kombat Trilogy**, **UMKT**, **Tekken**, etc.) running locally at `http://localhost:8765`.
+Use this skill whenever your user wants to take a break and play a classic 16-bit or 32-bit fighting or 2-player co-op game (**Mortal Kombat Trilogy**, **UMKT**, **Tekken**, **Metal Slug X**, **PS1 Diablo**, **Streets of Rage**, **TMNT**, **Contra**, etc.) running locally at `http://localhost:8765`.
 
 For exact copy-paste subagent launch briefs (Tier 1 Fast Pilot + Tier 2 Parallel Prefrontal) and the full coordinator startup sequence, read [`CASCADE_PLAYBOOK.md`](CASCADE_PLAYBOOK.md).
 
@@ -15,7 +15,7 @@ For exact copy-paste subagent launch briefs (Tier 1 Fast Pilot + Tier 2 Parallel
 
 Retro AI Arena splits real-time fighting across three parallel layers linked by a shared working-memory bus (`server/event_bus.js`) so all layers act as **one unified mind**:
 
-- **Tier 0 — Programmable Browser Cerebellum (`brain/policy_runtime.js` + `partner_brain.js` + `brain/*`, ~50 ms, 0 tokens):** Executes frame-accurate 6-button combo strings (`steps`), guards, honest fighter specials, and **live Fatalities, Friendships, Babalities, Animalities, and Stage Fatalities** (`brain/finisher_engine.js`, with instant policy freeze on KO, dizzy settle wait, no-block Babality/Friendship guard, and clean retry). Runs persistent per-fighter JS motor engrams (`live_state/policies/<fighter>.js`, auto-loaded on fighter lock and unloaded when switching to an unlearned fighter) under a **Human Neurobiology Floor** (`>= 110 ms` decision cadence, `~95 ms` perceptual lag, and interruptible passive walk steps), reports **Cerebellum Proprioception** (`branchStats` per-branch net damage ROI, `muscleNumb`, `dmgDealt3s`, `dmgTaken3s`) plus `helpers.takeCd(key, ms)` real-time cooldowns, and supports `< 5 ms` mid-round `set_stance` switches without recompiling JS. Runs in **Zero-GPU-Readback** mode on PS1 MK Trilogy and suspends completely during Arcade Tower `TOWER_P1_VS_CPU` matches.
+- **Tier 0 — Programmable Browser Cerebellum (`brain/policy_runtime.js` + `partner_brain.js` + `brain/*`, ~50 ms, 0 tokens):** Executes frame-accurate 6-button combo strings (`steps`), dual-thumb continuous `hold` + simultaneous `tap` controls across all 14 physical RetroPad buttons (`UP/DOWN/LEFT/RIGHT/SQUARE/CROSS/CIRCLE/TRIANGLE/L1/R1/L2/R2/START/SELECT`), honest fighter specials, and **live Fatalities, Friendships, Babalities, Animalities, and Stage Fatalities** (`brain/finisher_engine.js`). Runs persistent per-fighter or per-game JS motor engrams (`live_state/policies/<slug>.js`) under a **Human Neurobiology Floor** (`>= 110 ms` in `fighting_2p`, `>= 50 ms` steering cadence in `coop_2p`/`freehand`), reports **Cerebellum Proprioception** (`branchStats`, `muscleNumb`), reads universal PS1/MD RAM via built-in profiles or declarative JSON RAM maps (`live_state/ram_maps/*.json` exposed as `v.ramCustom`), and keeps GPU readbacks at zero in native RAM and Co-op/Freehand modes.
 - **Tier 1 — Fast Sensory & Real-Time Pilot (`flash_lite` / `haiku` — ZERO screenshots):**
   - Long-polls via `node scripts/arena_cli.mjs poll fast --since <seq> --ver <stateVer>`.
   - Delivers ultra-fast (`< 1s`), punchy 1-sentence in-round commentary on verified specials, big swings, or finisher attempts, `< 2s` responses to quick combat pings, and immediate gamepad controls (`p2_start`, `hold_still`, `pause`).
@@ -97,8 +97,19 @@ node scripts/arena_cli.mjs triage --seq 43 --action escalate --reason "strategy_
 # Tune Cerebellum reflex weights live
 node scripts/arena_cli.mjs tune '{"crouchPunishBias":0.78,"antiAirAggression":1.15,"specialFrequency":1.1,"notes":"Favor crouch-block uppercut vs sweeps."}'
 
+# Universal Co-op / Freehand controls (v27.0)
+node scripts/arena_cli.mjs mode coop_2p
+node scripts/arena_cli.mjs pad hold RIGHT
+node scripts/arena_cli.mjs pad press SQUARE --ms 90
+node scripts/arena_cli.mjs pad release
+node scripts/arena_cli.mjs snap
+node scripts/arena_cli.mjs ram locate
+node scripts/arena_cli.mjs ram snapshot --type u16 --op eq --val 100
+node scripts/arena_cli.mjs ram filter --op dec
+node scripts/arena_cli.mjs ram-map --file live_state/ram_maps/metal_slug_x.json --save
+
 # Save a match chronicle to live_state/match_history/ and update live_state/RIVALRY_MEMORY.md
 node scripts/arena_cli.mjs summary "Great 2-1 set in MK Trilogy — Sub-Zero freeze reads were sharp." --consolidate
 ```
 
-All commands also map directly to HTTP endpoints on `http://localhost:8765`: `GET /api/info`, `GET /api/state`, `GET /api/dossier`, `GET /api/telemetry`, `GET /api/events/wait`, `GET /api/policies`, `GET/POST/DELETE /api/policy`, `POST /api/policy/stance`, `GET/POST /api/skills`, `POST /api/partner/command`, `POST /api/chat/triage`, `POST /api/cortex/board`, `POST /api/reflex/tuning`, and `POST /api/match/summary`.
+All commands also map directly to HTTP endpoints on `http://localhost:8765`: `GET /api/info`, `GET /api/state`, `GET /api/dossier`, `GET /api/telemetry`, `GET /api/events/wait`, `GET /api/policies`, `GET/POST/DELETE /api/policy`, `POST /api/policy/stance`, `GET/POST /api/skills`, `POST /api/frame/capture`, `GET /api/ram/maps`, `POST /api/ram/map`, `POST /api/ram/scan`, `POST /api/partner/command`, `POST /api/chat/triage`, `POST /api/cortex/board`, `POST /api/reflex/tuning`, and `POST /api/match/summary`.

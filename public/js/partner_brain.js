@@ -2,7 +2,12 @@
 // Contour 1: Cerebellum (Reflex + 6-Button Sequencer + GambitEngine + Tower Isolation)
 // Contour 2: Cortex (Live Dual-Brain Agent Bridge + Optional Gemini API / Local Ollama)
 
-import { getActionToRetroPad } from "./consoles.js";
+import {
+  getActionToRetroPad,
+  RAW_RETROPAD_ALIASES,
+  VALID_SESSION_MODES,
+  detectSessionMode
+} from "./consoles.js";
 import { MenuCopilot } from "./menu_copilot.js";
 import {
   findFighterByQuery,
@@ -49,6 +54,7 @@ export class PartnerBrain {
     onArenaEvent,
     onFightersChange,
     onPolicyChange,
+    onSessionModeChange,
     getP1KeyLabels,
     getRamSnapshot
   }) {
@@ -62,10 +68,12 @@ export class PartnerBrain {
     this.onArenaEvent = onArenaEvent;
     this.onFightersChange = onFightersChange;
     this.onPolicyChange = onPolicyChange;
+    this.onSessionModeChange = onSessionModeChange;
     this.getP1KeyLabels = getP1KeyLabels;
     this.getRamSnapshot = getRamSnapshot;
 
     this.enabled = true;
+    this.sessionMode = "fighting_2p"; // "fighting_2p" | "coop_2p" | "freehand" (bidirectional P1 & P2 switchable!)
     this.system = "md";
     this.romName = "";
     this.lang = "en";
@@ -140,6 +148,8 @@ export class PartnerBrain {
     this.customModel = "";
 
     this.heldP2 = new Set();
+    this.policyHeld = new Set();
+    this._tapTimers = new Map();
     this.macroBusy = false;
     this.macroInterruptible = false;
     this.macroToken = 0;
@@ -196,6 +206,31 @@ export class PartnerBrain {
       this.flowMode = mode;
       this._pushEvent(`flow(${mode})`);
     }
+  }
+
+  setSessionMode(mode, { source = "agent", say = "" } = {}) {
+    const clean = String(mode || "").trim().toLowerCase();
+    if (!VALID_SESSION_MODES.includes(clean)) return false;
+    const changed = this.sessionMode !== clean;
+    this.sessionMode = clean;
+    if (changed) {
+      this.releaseAll();
+      if (clean !== "fighting_2p") {
+        this.gambitEngine.clear();
+        this.finisherEngine.resetMatch();
+      }
+      this._pushEvent(`mode(${clean})`);
+      this.onSessionModeChange?.(clean, source);
+      this.onArenaEvent?.("session_mode_changed", {
+        mode: clean,
+        source,
+        romName: this.romName || null
+      });
+    } else {
+      this.onSessionModeChange?.(clean, source);
+    }
+    if (say) this._say(String(say), true);
+    return true;
   }
 
   setHoldStill({ durationSec = 12, guard = false, say = "" } = {}) {
@@ -274,10 +309,15 @@ export class PartnerBrain {
   }
 
   onRomLoaded(system, romName) {
+    this.system = system || this.system;
     this.romName = romName || "";
+    const detectedMode = detectSessionMode(this.romName);
+    this.sessionMode = detectedMode;
+    this.onSessionModeChange?.(detectedMode, "rom_loaded");
     this.menuCopilot.onRomLoaded();
     this.gambitEngine.clear();
     this.finisherEngine.resetAll();
+    this.releaseAll();
     this.p1WinStreak = 0;
     this.p2WinStreak = 0;
     this.p2WinsAtRoundStart = 0;
@@ -299,7 +339,7 @@ export class PartnerBrain {
       p2Name: null,
       source: "rom_loaded"
     });
-    this.onArenaEvent?.("rom_loaded", { system, romName });
+    this.onArenaEvent?.("rom_loaded", { system, romName, sessionMode: detectedMode });
   }
 
   onP1MenuAction(action) {
@@ -338,29 +378,88 @@ export class PartnerBrain {
   }
 
   _actionToRp(action) {
+    if (!action) return null;
+    const upper = String(action).trim().toUpperCase();
     const map = getActionToRetroPad(this.system, this.romName);
-    return map[action] || null;
+    if (map[upper]) return map[upper];
+    if (RAW_RETROPAD_ALIASES[upper]) return RAW_RETROPAD_ALIASES[upper];
+    const low = upper.toLowerCase();
+    if (Object.values(RAW_RETROPAD_ALIASES).includes(low)) return low;
+    return null;
   }
 
-  _press(action) {
-    if (action === "BLK") this.p2BlockedInRound = true;
-    const rp = this._actionToRp(action);
+  _pressRp(rp) {
     if (!rp || this.heldP2.has(rp)) return;
     this.heldP2.add(rp);
     this.onPressP2(rp);
   }
 
-  _release(action) {
-    const rp = this._actionToRp(action);
+  _releaseRp(rp) {
     if (!rp || !this.heldP2.has(rp)) return;
     this.heldP2.delete(rp);
     this.onReleaseP2(rp);
+  }
+
+  _press(action) {
+    if (action === "BLK") this.p2BlockedInRound = true;
+    const rp = this._actionToRp(action);
+    this._pressRp(rp);
+  }
+
+  _release(action) {
+    const rp = this._actionToRp(action);
+    this._releaseRp(rp);
+  }
+
+  // Dual-thumb continuous hold manager (v27.0): smoothly diffs sustained buttons (e.g. holding RIGHT
+  // across ticks in Metal Slug X / PS1 Diablo) without dropping or re-triggering held directions!
+  _syncPolicyHold(buttons = [], { merge = false } = {}) {
+    const nextSet = merge ? new Set(this.policyHeld) : new Set();
+    for (const btn of buttons || []) {
+      const rp = this._actionToRp(btn);
+      if (rp) nextSet.add(rp);
+    }
+    for (const prevRp of Array.from(this.policyHeld)) {
+      if (!nextSet.has(prevRp)) {
+        this.policyHeld.delete(prevRp);
+        if (!this._tapTimers.has(prevRp)) {
+          this._releaseRp(prevRp);
+        }
+      }
+    }
+    for (const nextRp of nextSet) {
+      this.policyHeld.add(nextRp);
+      this._pressRp(nextRp);
+    }
+  }
+
+  // Simultaneous overlay tap: taps shoot/jump/action on top of sustained `policyHeld` directions
+  // without ever releasing held D-pad buttons!
+  _triggerOverlayTap(buttons = [], durationMs = 75) {
+    const ms = Math.min(2500, Math.max(35, Number(durationMs) || 75));
+    for (const btn of buttons || []) {
+      const rp = this._actionToRp(btn);
+      if (!rp) continue;
+      const existing = this._tapTimers.get(rp);
+      if (existing) clearTimeout(existing);
+      this._pressRp(rp);
+      const timer = setTimeout(() => {
+        this._tapTimers.delete(rp);
+        if (!this.policyHeld.has(rp)) {
+          this._releaseRp(rp);
+        }
+      }, ms);
+      this._tapTimers.set(rp, timer);
+    }
   }
 
   releaseAll() {
     this.macroToken++;
     this.macroBusy = false;
     this.macroInterruptible = false;
+    for (const timer of this._tapTimers.values()) clearTimeout(timer);
+    this._tapTimers.clear();
+    this.policyHeld.clear();
     for (const rp of Array.from(this.heldP2)) {
       this.onReleaseP2(rp);
     }
@@ -553,6 +652,59 @@ export class PartnerBrain {
     if (prevTelemetry) this.lastTelemetry = prevTelemetry;
     const now = performance.now();
 
+    // Universal Co-op / Freehand Console Mode (v27.0):
+    // Bypass fighting-only inMatch/HP/Finisher/Gambit rails so P2 has full console symmetry
+    // in Metal Slug X, PS1 Diablo, TMNT, Streets of Rage, or arbitrary RetroPad games!
+    if (this.sessionMode !== "fighting_2p") {
+      if (!this.enabled) {
+        if (this.heldP2.size > 0 || this.policyHeld.size > 0) this.releaseAll();
+        return;
+      }
+      if (now < this.holdStillUntil) {
+        if (this.policyHeld.size > 0) this._syncPolicyHold([]);
+        return;
+      }
+      if (this.macroBusy || now < this.nextThinkAt) return;
+      if (this.policyRuntime.isActive()) {
+        const decision = this.policyRuntime.evaluate(
+          { ...vision, sessionMode: this.sessionMode, system: this.system, romName: this.romName },
+          this.lastTelemetry,
+          {
+            p1Id: this.p1FighterId,
+            p1Name: this.p1Fighter,
+            p2Id: this.p2FighterId,
+            p2Name: this.p2Fighter,
+            specials: []
+          }
+        );
+        if (decision) {
+          if (decision.mood) this.setMood(decision.mood);
+          this.nextThinkAt = now + (decision.nextDelayMs ?? 80);
+          if (decision.hold !== undefined) {
+            this._syncPolicyHold(decision.hold);
+          }
+          if (decision.tap?.length) {
+            this._triggerOverlayTap(decision.tap, decision.tapMs);
+          }
+          if (decision.rawSteps) {
+            this.lastMove = decision.tag ? `policy:${decision.tag}` : "policy:raw_steps";
+            this.runSequence(decision.rawSteps);
+            return;
+          }
+          if (decision.steps) {
+            this.lastMove = decision.tag ? `policy:${decision.tag}` : "policy:steps";
+            this._runRelativeSteps(decision.steps, vision.p2FacesLeft ?? true);
+            return;
+          }
+          if (decision.action && decision.action !== "wait" && decision.action !== "idle") {
+            const rp = this._actionToRp(decision.action);
+            if (rp) this._triggerOverlayTap([decision.action], decision.tapMs || 90);
+          }
+        }
+      }
+      return;
+    }
+
     if (!this.p1ActiveInSession) {
       if (this.wasInMatch) {
         this.wasInMatch = false;
@@ -710,6 +862,17 @@ export class PartnerBrain {
           (HUMAN_DEFAULT_DELAY_MIN_MS + Math.random() * (HUMAN_DEFAULT_DELAY_MAX_MS - HUMAN_DEFAULT_DELAY_MIN_MS));
         this.nextThinkAt = now + policyDelay;
 
+        if (decision.hold !== undefined) {
+          this._syncPolicyHold(decision.hold);
+        }
+        if (decision.tap?.length) {
+          this._triggerOverlayTap(decision.tap, decision.tapMs);
+        }
+        if (decision.rawSteps) {
+          this.lastMove = decision.tag ? `policy:${decision.tag}` : "policy:raw_steps";
+          this.runSequence(decision.rawSteps);
+          return;
+        }
         if (decision.steps) {
           this.lastMove = decision.tag ? `policy:${decision.tag}` : "policy:steps";
           this._runRelativeSteps(decision.steps, vision.p2FacesLeft);
@@ -1044,12 +1207,41 @@ export class PartnerBrain {
       case "macro":
         if (cmd.move) await this.performMacro(cmd.move, this.lastVision?.p2FacesLeft ?? true);
         break;
+      case "set_mode":
+        if (cmd.mode) {
+          this.setSessionMode(cmd.mode, {
+            source: cmd.source || "agent",
+            say: cmd.say || ""
+          });
+        }
+        break;
       case "press":
+      case "pad_press":
         if (Array.isArray(cmd.buttons) && cmd.buttons.length > 0) {
-          const duration = Math.min(1200, Math.max(40, Number(cmd.durationMs) || 120));
-          for (const b of cmd.buttons) this.onPressP2(b);
-          await new Promise((r) => setTimeout(r, duration));
-          for (const b of cmd.buttons) this.onReleaseP2(b);
+          const duration = Math.min(2500, Math.max(40, Number(cmd.durationMs) || 120));
+          this._triggerOverlayTap(cmd.buttons, duration);
+        }
+        break;
+      case "pad_hold":
+        if (Array.isArray(cmd.buttons)) {
+          this._syncPolicyHold(cmd.buttons, { merge: Boolean(cmd.merge) });
+        }
+        break;
+      case "pad_release":
+        if (Array.isArray(cmd.buttons) && cmd.buttons.length > 0) {
+          for (const btn of cmd.buttons) {
+            const rp = this._actionToRp(btn);
+            if (!rp) continue;
+            const timer = this._tapTimers.get(rp);
+            if (timer) {
+              clearTimeout(timer);
+              this._tapTimers.delete(rp);
+            }
+            this.policyHeld.delete(rp);
+            this._releaseRp(rp);
+          }
+        } else {
+          this.releaseAll();
         }
         break;
       case "p2_start":
@@ -1162,12 +1354,16 @@ export class PartnerBrain {
       case "set_policy": {
         const res = this.policyRuntime.load(cmd);
         const status = this.policyRuntime.getStatus();
+        if (res.ok && status.mode && VALID_SESSION_MODES.includes(status.mode) && status.mode !== this.sessionMode) {
+          this.setSessionMode(status.mode, { source: "policy" });
+        }
         this.onPolicyChange?.(status);
         this._pushEvent(res.ok ? `policy_armed(${status.name})` : "policy_compile_err");
         this.onArenaEvent?.("policy_loaded", {
           ok: res.ok,
           id: status.id,
           name: status.name,
+          mode: status.mode,
           secret: status.secret,
           fighter: status.fighter,
           stance: status.stance,
@@ -1194,6 +1390,7 @@ export class PartnerBrain {
       }
       case "clear_policy": {
         this.policyRuntime.clear();
+        this._syncPolicyHold([]);
         const status = this.policyRuntime.getStatus();
         this.onPolicyChange?.(status);
         this._pushEvent("policy_cleared");

@@ -1,6 +1,6 @@
-# Retro AI Arena — Workspace Agent Guide (v26 Procedural Engrams)
+# Retro AI Arena — Workspace Agent Guide (v27 Universal Console Freehand)
 
-This repository hosts **Retro AI Arena**, a Bring-Your-Own-ROM (BYOR) web and mobile retro fighting emulator (**Sega Mega Drive / Genesis** via `genesis_plus_gx` and **PlayStation 1** via `pcsx_rearmed`) paired with a **Three-Tier Cascaded AI Partner** on Player 2 and a localhost REST/WebSocket Agent Bridge (`http://localhost:8765`).
+This repository hosts **Retro AI Arena**, a Bring-Your-Own-ROM (BYOR) web and mobile retro console emulator (**Sega Mega Drive / Genesis** via `genesis_plus_gx` and **PlayStation 1** via `pcsx_rearmed`) for 2P fighting, 2P co-op (*Metal Slug X*, *PS1 Diablo*, *Streets of Rage*, *TMNT*), and Freehand play — paired with a **Three-Tier Cascaded AI Partner** on Player 2 and a localhost REST/WebSocket Agent Bridge (`http://localhost:8765`).
 
 ## Quick Start
 
@@ -41,6 +41,10 @@ Use `node scripts/arena_cli.mjs` for cross-platform UTF-8 JSON commands on Windo
 - `node scripts/arena_cli.mjs stance <name> [--patch '<json>'] [--mask "<voiceMask>"]` (zero-latency mid-round stance switch)
 - `node scripts/arena_cli.mjs skills [fighter]` / `skills --set '<json>'` (dual-source `learnedFromPlayer` + `learnedFromSelf` fighter knowledge)
 - `node scripts/arena_cli.mjs finisher [fatality|friendship|babality|animality|stage|auto]`
+- `node scripts/arena_cli.mjs mode <fighting_2p|coop_2p|freehand>` (bidirectional session mode switch — both P1 and P2 can toggle freely)
+- `node scripts/arena_cli.mjs pad <press|hold|release> [BTN1,BTN2,...] [--ms 120] [--merge]` (full symmetric 14-button P2 RetroPad control)
+- `node scripts/arena_cli.mjs snap` (zero-background-load on-demand single-frame capture to `live_state/frame.png`)
+- `node scripts/arena_cli.mjs ram <status|locate|snapshot|filter|read|hexdump>` and `ram-map [--list|--file|--save|--clear]` (universal PS1/MD RAM scanner & declarative JSON maps)
 - `node scripts/arena_cli.mjs cmd '<json>'`
 - `node scripts/arena_cli.mjs summary "<chronicle>" --consolidate`
 
