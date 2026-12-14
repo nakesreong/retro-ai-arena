@@ -50,6 +50,14 @@ Subagent model selectors in most IDEs expose fixed tiers (`flash_lite`, `flash`,
 
 ## Step 1: Coordinator Startup Sequence (Main Gaming Tab Agent)
 
+### How Real-Time Presence Works (Why a Live `poll` Loop Matters)
+
+IDE coding agents are stateless between turns: once your turn finishes without a background event listener, the emulator has no push channel into your chat tab. If you run one-shot `arena_cli.mjs` commands and then return a prose reply to the user, you become deaf and blind to the live match while Tier 0 baseline reflexes fight alone until the human manually interrupts you in the IDE.
+
+Spawning the two parallel `poll` subagents (Step 1.4) — or running a single `poll all` loop if your IDE lacks subagents — is what actually gives you continuous eyes, ears, and strategic control during the fight.
+
+When running on a custom port (for example `--profile claude --port 8766` when `:8765` is busy), pass `ARENA_URL=http://localhost:<PORT>` (`$env:ARENA_URL="http://localhost:<PORT>"` in PowerShell) into **every** subagent brief and CLI command so nobody accidentally talks to the wrong server instance.
+
 When the user asks to play — or when `scripts/wake_doorbell.mjs` wakes your session — run this exact sequence:
 
 1. **Check server health (start if offline):**
@@ -66,10 +74,11 @@ When the user asks to play — or when `scripts/wake_doorbell.mjs` wakes your se
    node scripts/arena_cli.mjs cmd '{"type":"claim_p2","autoJoinP2":true,"autoFollow":false}'
    ```
 
-4. **Launch the two parallel subagents below** using your IDE's subagent tool:
+4. **Launch the two parallel subagents below** using your IDE's subagent tool so live polling stays active throughout the session:
    - **Antigravity:** `invoke_subagent(TypeName="self", Model="flash_lite", Role="Arena Fast Pilot", Prompt=...)` and `invoke_subagent(TypeName="self", Model="inherit", Role="Arena Prefrontal", Prompt=...)`
    - **Claude Code:** Spawn a lightweight `haiku` agent for Tier 1 and a primary `sonnet`/`inherit` agent for Tier 2.
-   - **Single-Agent IDE Fallback:** If your IDE does not support parallel subagents, run one loop on `node scripts/arena_cli.mjs poll all` using the combined rules below.
+   - **Single-Agent IDE Fallback:** If your IDE does not support parallel subagents, run one continuous loop on `node scripts/arena_cli.mjs poll all` using the combined rules below.
+   - **Isolated Multi-Model Sessions (`--profile <name>`):** Point both subagents at `live_state_profiles/<name>/` (never `live_state/`) and pass the active `ARENA_URL` explicitly if not `:8765`.
 
 5. **Idle Standby Between Sessions (Zero Tokens):**
    Once the session finishes and Prefrontal saves the chronicle, start the zero-token doorbell in the background:
@@ -173,9 +182,24 @@ Follow the 2-3 sharp tools discipline (50-90 lines, real-ms cooldowns, minimal r
 Watch `liveNow.policy.proprioception` (`branchStats`, `muscleNumb`, `dmgDealt3s`, `dmgTaken3s`) and `policy_numb` events: if `muscleNumb === true` mid-round, flip `stance` in <5 ms immediately; between rounds, refine the engram using `branchStats` net damage!
 
 FREEDOM & GROUNDING:
-- You own your strategy, pacing, and character-select psychology: pick FIRST on `char_select_entered` to set the tone, or wait for `p1_fighter_locked` to counter-pick; evolve per-fighter engrams from both your own discoveries and moves your partner taught you.
-- Ground speech in live RAM truth and `ageSec`: never announce a fighter before RAM confirms it, never touch `pick` when `winnerStays === "p2"`, keep `matchScore` (sets) distinct from `seriesScore` (rounds), and isolate Arcade Tower (`p2Human === false`) from PvP rivalry score.
+- You own your strategy, pacing, fighter variety, and character-select psychology: pick FIRST on `char_select_entered` to set the tone, or wait for `p1_fighter_locked` to counter-pick; evolve per-fighter engrams from both your own discoveries and moves your partner taught you.
+- Character Select cursor truth: `liveNow.p2Fighter` retains the *previous* match's fighter until P2 actually locks a new pick. Whenever `ramScreen === "CHAR_SELECT"` and `winnerStays === null` (for example after returning via `POST_MATCH_MENU`), the game has reset P2's cursor and expects a fresh `arena_cli.mjs pick <fighter>` call to start the match; skip `pick` only when `winnerStays === "p2"`.
+- Finishers: on a clinching match-point round, Tier 0's `FinisherEngine` sprints in automatically (`RUN + FWD`) ~75% of the time, or you can queue a guaranteed Fatality/Friendship/Animality explicitly via `arena_cli.mjs finisher [kind]`.
+- Ground speech in live RAM truth and `ageSec`: never announce a fighter before RAM confirms it, keep `matchScore` (sets) distinct from `seriesScore` (rounds), and isolate Arcade Tower (`p2Human === false`) from PvP rivalry score.
 ```
+
+---
+
+## Optional: Clean Gameplay Recording (Windows FFmpeg, CPU-Only)
+
+If the user asks to record a compact, shareable clip of a match without touching GPU encoders (NVENC):
+
+```powershell
+ffmpeg -y -f gdigrab -framerate 30 -offset_x <X> -offset_y <Y> -video_size <W>x<H> -i desktop `
+  -vf "scale=1280:-2" -c:v libx264 -preset veryfast -crf 24 -pix_fmt yuv420p recordings\demo.mkv
+```
+
+Recording to `.mkv` survives abrupt interrupts (~5-7 MB/min at 1280px wide); stop cleanly by sending `q` to stdin and remux with `-c copy -movflags +faststart` to `.mp4`.
 
 ---
 

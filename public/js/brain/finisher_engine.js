@@ -1,8 +1,8 @@
-// Cerebellum Finishers Engine (v26.1)
+// Cerebellum Finishers Engine (v27.3)
 // Executes real MK Trilogy Fatalities, Animalities, Friendships, Babalities & Stage Fatalities
 // during the exact PS1 RAM "FINISH HIM" window (including FIGHTING gstate with p2WinsAtRoundStart >= 1,
-// dizzy-stance settle wait, live dx spacing, BLK-buffered UP inputs, no-block Babality/Friendship guard,
-// and a clean double-tap retry if the first input fired right as dizzy engaged).
+// dizzy-stance settle wait, RUN+FWD far-range sprint + live dx spacing, BLK-buffered UP inputs,
+// no-block Babality/Friendship guard, and a clean double-tap retry if the first input fired right as dizzy engaged).
 
 import { findFighterByQuery, isTekkenRom } from "../movelists.js";
 
@@ -182,19 +182,23 @@ export class FinisherEngine {
         return scrOk && snap.p1Hp === 0 && snap.p2Hp > 0;
       };
 
-      // Wait for the killing-blow knockdown & "FINISH HIM!" dizzy stance to actually engage (~640-880ms).
-      // Firing at 260ms misses the input window while the opponent is still falling/reeling!
-      await new Promise((r) => setTimeout(r, 640));
+      // Wait for the killing-blow knockdown & "FINISH HIM!" dizzy stance to engage (~520-640ms).
+      // When closing from far range for a close/sweep finisher, start sprinting a bit earlier (~440ms)
+      // so the sprint across the arena finishes well inside the 4-second FINISH HIM! window!
+      const band = FINISHER_RANGE_BANDS[finisher.range] || null;
+      const startSnap = this.getRamSnapshot?.() || initialVision;
+      const startDx = Number(startSnap?.dx);
+      const needsLongSprint = Boolean(band && Number.isFinite(startDx) && startDx - band.max > 80);
+      await new Promise((r) => setTimeout(r, needsLongSprint ? 440 : 620));
       for (let w = 0; w < 4; w++) {
         const snap = this.getRamSnapshot?.();
         if (snap && snap.supported && !isStillFinishWindow(snap)) return false;
         if (!snap || !snap.p1Airborne) break;
-        await new Promise((r) => setTimeout(r, 75));
+        await new Promise((r) => setTimeout(r, 70));
       }
 
-      const band = FINISHER_RANGE_BANDS[finisher.range] || null;
       if (band) {
-        for (let i = 0; i < 9; i++) {
+        for (let i = 0; i < 8; i++) {
           const snap = this.getRamSnapshot?.();
           if (!isStillFinishWindow(snap)) return false;
           const dx = Number(snap.dx);
@@ -204,10 +208,17 @@ export class FinisherEngine {
           const facesLeft = snap.p2FacesLeft ?? initialVision?.p2FacesLeft ?? true;
           const fwd = facesLeft ? "LEFT" : "RIGHT";
           const back = facesLeft ? "RIGHT" : "LEFT";
-          const dir = dx > band.max ? fwd : back;
-          const delta = dx > band.max ? dx - band.max : band.min - dx;
-          const pulseMs = Math.min(130, Math.max(60, Math.round(delta * 1.4)));
-          await this.runSequence([{ hold: [dir], ms: pulseMs, gap: 26 }]);
+          const approaching = dx > band.max;
+          const dir = approaching ? fwd : back;
+          const delta = approaching ? dx - band.max : band.min - dx;
+          if (approaching && delta > 65) {
+            // Fast MK Trilogy RUN + FWD sprint across the screen (covers far -> close in ~400-550ms)
+            const sprintMs = Math.min(340, Math.max(140, Math.round(delta * 1.45)));
+            await this.runSequence([{ hold: [fwd, "RUN"], ms: sprintMs, gap: 22 }]);
+          } else {
+            const pulseMs = Math.min(130, Math.max(55, Math.round(delta * 1.35)));
+            await this.runSequence([{ hold: [dir], ms: pulseMs, gap: 24 }]);
+          }
         }
       }
 
