@@ -33,6 +33,10 @@ import {
 
 export { TACTIC_LABELS, MOOD_LABELS, GAMBIT_CATALOG, SPECIAL_MOVES, formatMoveInputForP1 };
 
+// Passive movement steps that a real player can instantly cancel into block/jump when a projectile or jump appears.
+// Real attacks, specials, dial-a-combos, and finishers remain non-interruptible for fair frame recovery!
+const INTERRUPTIBLE_MOVES = new Set(["advance", "retreat", "run_in"]);
+
 export class PartnerBrain {
   constructor({
     onPressP2,
@@ -137,12 +141,15 @@ export class PartnerBrain {
 
     this.heldP2 = new Set();
     this.macroBusy = false;
+    this.macroInterruptible = false;
     this.macroToken = 0;
     this.nextThinkAt = 0;
     this.nextCortexAt = 0;
     this.lastQuipAt = 0;
 
     this.wasInMatch = false;
+    this.p2WinsAtRoundStart = 0;
+    this.p2BlockedInRound = false;
     this.recentJumps = 0;
     this.recentEvents = [];
     this.lastVision = null;
@@ -273,6 +280,8 @@ export class PartnerBrain {
     this.finisherEngine.resetAll();
     this.p1WinStreak = 0;
     this.p2WinStreak = 0;
+    this.p2WinsAtRoundStart = 0;
+    this.p2BlockedInRound = false;
     this.p1ActiveInSession = false;
     this.holdStillUntil = 0;
     this.holdStillGuard = false;
@@ -334,6 +343,7 @@ export class PartnerBrain {
   }
 
   _press(action) {
+    if (action === "BLK") this.p2BlockedInRound = true;
     const rp = this._actionToRp(action);
     if (!rp || this.heldP2.has(rp)) return;
     this.heldP2.add(rp);
@@ -350,6 +360,7 @@ export class PartnerBrain {
   releaseAll() {
     this.macroToken++;
     this.macroBusy = false;
+    this.macroInterruptible = false;
     for (const rp of Array.from(this.heldP2)) {
       this.onReleaseP2(rp);
     }
@@ -361,10 +372,11 @@ export class PartnerBrain {
     return token === this.macroToken;
   }
 
-  async runSequence(steps) {
+  async runSequence(steps, { interruptible = false } = {}) {
     this.releaseAll();
     const token = ++this.macroToken;
     this.macroBusy = true;
+    this.macroInterruptible = Boolean(interruptible);
     try {
       for (const step of steps) {
         if (token !== this.macroToken) return;
@@ -386,13 +398,16 @@ export class PartnerBrain {
         for (const rp of Array.from(this.heldP2)) this.onReleaseP2(rp);
         this.heldP2.clear();
         this.macroBusy = false;
+        this.macroInterruptible = false;
       }
     }
   }
 
   async performMacro(move, facesLeft = true) {
     this.lastMove = move;
-    return this.runSequence(buildMacroSteps(move, facesLeft));
+    return this.runSequence(buildMacroSteps(move, facesLeft), {
+      interruptible: INTERRUPTIBLE_MOVES.has(move)
+    });
   }
 
   async pressStartP2() {
@@ -550,6 +565,8 @@ export class PartnerBrain {
     if (!vision.inMatch) {
       if (this.wasInMatch && vision.phase === "OUT_OF_MATCH") {
         this.wasInMatch = false;
+        this.p2WinsAtRoundStart = 0;
+        this.p2BlockedInRound = false;
         this.gambitEngine.clear();
         this.finisherEngine.resetMatch();
         this.releaseAll();
@@ -580,6 +597,8 @@ export class PartnerBrain {
     if (!this.wasInMatch || vision.roundReset) {
       const isNewMatch = !this.wasInMatch;
       this.wasInMatch = true;
+      this.p2WinsAtRoundStart = vision.ramActive ? Number(vision.p2Wins || 0) : 0;
+      this.p2BlockedInRound = false;
       this.finisherEngine.resetMatch();
       if (this.policyRuntime.onRoundReset(isNewMatch)) {
         this.onPolicyChange?.(this.policyRuntime.getStatus());
@@ -589,6 +608,10 @@ export class PartnerBrain {
       this.consecutiveHitsLanded = 0;
       this._pushEvent(vision.roundReset ? "round_reset" : "match_start");
       if (!vision.roundReset) this._sayBanter("matchStart", true);
+    } else if (vision.ramActive && vision.p1Hp >= 95 && vision.p2Hp >= 95 && (vision.p2Wins || 0) > this.p2WinsAtRoundStart) {
+      // Catch cases where round transition did not flag roundReset but both fighters are fresh at full HP
+      this.p2WinsAtRoundStart = Number(vision.p2Wins || 0);
+      this.p2BlockedInRound = false;
     }
 
     if (vision.p1Airborne) this.recentJumps = Math.min(20, this.recentJumps + 1);
@@ -632,13 +655,31 @@ export class PartnerBrain {
           fighterId: this.p2FighterId || this.p2Fighter,
           romName: this.romName,
           flowMode: this.flowMode,
-          enabled: this.enabled
+          enabled: this.enabled,
+          p2WinsAtRoundStart: this.p2WinsAtRoundStart,
+          p2BlockedInRound: this.p2BlockedInRound
         });
       }
       return;
     }
 
-    if (this.macroBusy) return;
+    // Crisp human reaction: passive movement steps (advance/retreat/run_in) can be immediately cancelled
+    // when an incoming projectile, special, sweep, or jump appears — just like a real player dropping
+    // the walk arrow to hit Block! Active attacks/combos remain non-interruptible.
+    const incomingThreat = Boolean(
+      vision.p1Airborne ||
+      vision.p1ActionInfo?.isProjectile ||
+      vision.p1ActionInfo?.isSpecial ||
+      vision.p1ActionInfo?.isSweep
+    );
+    if (this.macroBusy) {
+      if (this.macroInterruptible && incomingThreat) {
+        this.releaseAll();
+        this.nextThinkAt = Math.min(this.nextThinkAt, now);
+      } else {
+        return;
+      }
+    }
     if (now < this.nextThinkAt) return;
     if (now < this.teachingPauseUntil) return;
     if (now < this.holdStillUntil) {
@@ -1095,12 +1136,18 @@ export class PartnerBrain {
         }
         break;
       case "finisher": {
-        const kind = cmd.kind || "auto";
+        const kind = cmd.finisherKind || (cmd.kind && cmd.kind !== "command" ? cmd.kind : "auto");
         if (cmd.say) this._say(String(cmd.say), true);
-        if (this.lastVision && this.finisherEngine.isFinishWindowActive(this.lastVision)) {
+        if (
+          this.lastVision &&
+          this.finisherEngine.isFinishWindowActive(this.lastVision, {
+            p2WinsAtRoundStart: this.p2WinsAtRoundStart
+          })
+        ) {
           const fighterObj = findFighterByQuery(this.p2FighterId || this.p2Fighter, this.romName);
           const fin = pickFinisherForFighter(fighterObj, kind, {
-            allowAnimality: kind === "animality" || (this.lastVision.p1Wins || 0) >= 1
+            allowAnimality: kind === "animality" || (this.lastVision.p1Wins || 0) >= 1,
+            allowNoBlockFinishers: !this.p2BlockedInRound
           });
           if (fin) {
             if (this.macroBusy && !this.finisherEngine.inFlight) this.releaseAll();

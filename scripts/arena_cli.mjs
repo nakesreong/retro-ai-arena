@@ -16,7 +16,7 @@ const STREAM_PROFILES = {
     role: "agent",
     compact: "0",
     timeout: 25,
-    types: "rom_loaded,char_select_entered,p1_fighter_locked,round_end,match_exited,callout,escalate_chat,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed"
+    types: "rom_loaded,char_select_entered,p1_fighter_locked,round_end,match_exited,callout,escalate_chat,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed,policy_numb"
   },
   all: {
     role: "agent",
@@ -210,7 +210,7 @@ async function main() {
 
   if (subcmd === "finisher") {
     const kind = positional[0] || "auto";
-    const body = { type: "finisher", kind };
+    const body = { type: "finisher", finisherKind: kind };
     if (flags.say) body.say = String(flags.say);
     const resp = await httpJson("POST", "/api/partner/command", body);
     console.log(JSON.stringify(resp));

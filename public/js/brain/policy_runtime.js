@@ -1,10 +1,11 @@
-// Freehand Programmable Cerebellum Runtime for Retro AI Arena (v26.0)
+// Freehand Programmable Cerebellum Runtime for Retro AI Arena (v26.1)
 // Compiles and executes hot-loaded pure JS combat engrams authored by Tier 2 Prefrontal.
 // Features:
 //   - Helper functions & constants allowed above `function decide(...)`
-//   - Human Neurobiology Floor: >=120ms inter-decision cadence + ~120ms perceptual lag on new p1Action transitions
-//     (committed combo/special `steps` still execute at frame-accurate muscle-memory speed!)
-//   - Cerebellum Proprioception: rolling 3.5s branch counts, damage dealt/taken, whiffStreak & `muscleNumb` detection
+//   - Human Neurobiology Floor: >=110ms inter-decision cadence + ~95ms perceptual lag on new p1Action transitions
+//     (combined with 50ms tick loop = ~120-145ms crisp trained-player reaction; combo `steps` stay frame-accurate!)
+//   - Real-millisecond cooldown helpers: `helpers.cdReady(key, ms)`, `helpers.cdMark(key)`, `helpers.takeCd(key, ms)`
+//   - Cerebellum Proprioception: rolling 3.5s `muscleNumb` detection + per-branch КПД (`branchStats`: uses, dmgDealt, dmgTaken, net)
 //   - Zero-latency mid-round `setStance(stance, patch)` without JS recompilation
 //   - Zero DOM / zero network / zero eval access with safe fallback + `lastError` self-repair telemetry
 
@@ -37,19 +38,22 @@ export const BUILTIN_MACROS = Object.freeze([
   "taunt"
 ]);
 
-export const HUMAN_MIN_DECISION_MS = 120;
+export const HUMAN_MIN_DECISION_MS = 110;
 export const HUMAN_MAX_DECISION_MS = 650;
-export const HUMAN_DEFAULT_DELAY_MIN_MS = 125;
-export const HUMAN_DEFAULT_DELAY_MAX_MS = 210;
-export const HUMAN_DEFAULT_PERCEPTUAL_LAG_MS = 120;
+export const HUMAN_DEFAULT_DELAY_MIN_MS = 115;
+export const HUMAN_DEFAULT_DELAY_MAX_MS = 185;
+export const HUMAN_DEFAULT_PERCEPTUAL_LAG_MS = 95;
 
 const VALID_FINISHERS = new Set(["fatality", "friendship", "babality", "animality", "stage", "auto"]);
+const VALID_MOODS = new Set(["playful", "hunter", "hype", "tilt", "respect"]);
+const MOOD_ALIASES = { focused: "hunter", predator: "hunter", aggro: "hype", calm: "playful" };
 const VALID_BUTTONS = new Set([
   "UP", "DOWN", "LEFT", "RIGHT", "FWD", "BACK",
   "HP", "LP", "HK", "LK", "BLK", "RUN"
 ]);
 const RESERVED_MEM_KEYS = new Set(["ticks", "round", "roundTicks", "__proto__", "constructor", "prototype"]);
 const PROP_WINDOW_MS = 3500;
+const BRANCH_ATTR_WINDOW_MS = 1400;
 
 function clampNum(v, lo, hi, fallback) {
   const n = Number(v);
@@ -102,16 +106,12 @@ export function compilePolicySource(rawCode) {
 
   let body;
   if (/^(?:async\s+)?function\s*\(/.test(cleaned) || /^(?:async\s+)?(?:\([^)]*\)|[a-zA-Z_$][\w$]*)\s*=>/.test(cleaned)) {
-    // Anonymous function or arrow expression
     body = `"use strict";\nconst __decide = (${cleaned});\nreturn __decide(v, tel, fighter, mem, helpers);`;
   } else if (/\b(?:async\s+)?function\s+decide\b/.test(cleaned)) {
-    // Named `function decide(...)` anywhere in the file (supports helper functions & constants declared above!)
     body = `"use strict";\n${cleaned}\nreturn decide(v, tel, fighter, mem, helpers);`;
   } else if (/(?:^|[;\r\n])\s*(?:const|let|var)\s+decide\s*=/.test(cleaned)) {
-    // Variable-bound `const decide = (...) => ...` anywhere in the file
     body = `"use strict";\n${cleaned}\nreturn decide(v, tel, fighter, mem, helpers);`;
   } else {
-    // Bare statement body returning a decision directly
     body = `"use strict";\n${cleaned}`;
   }
 
@@ -173,7 +173,11 @@ export class PolicyRuntime {
   _resetPerceptionAndProprioception() {
     this._perceptionHistory = [];
     this._propWindow = [];
+    this._cooldowns = {};
+    this._roundStartMs = null;
+    this._lastActiveBranch = null;
     this.branchCounts = {};
+    this.branchStats = {};
     this.whiffStreak = 0;
     this._lastEvalP1Hp = null;
     this._lastEvalP2Hp = null;
@@ -184,7 +188,8 @@ export class PolicyRuntime {
       whiffStreak: 0,
       muscleNumb: false,
       branchCounts3s: {},
-      topBranches: []
+      topBranches: [],
+      branchStats: []
     };
   }
 
@@ -205,7 +210,7 @@ export class PolicyRuntime {
     const ttlRounds = Number.isFinite(ttl) && ttl > 0 ? Math.min(20, Math.round(ttl)) : null;
     const perceptualLagMs = clampNum(
       spec.perceptualLagMs,
-      90,
+      80,
       260,
       HUMAN_DEFAULT_PERCEPTUAL_LAG_MS
     );
@@ -275,12 +280,19 @@ export class PolicyRuntime {
     if (!this.active) return false;
     this.mem.round = isNewMatch ? 1 : (this.mem.round || 0) + 1;
     this.mem.roundTicks = 0;
-    // Clear short-term perceptual lag & rolling damage window at round start so prior round never bleeds in
+    // Reset short-term perception, cooldowns & rolling damage window at round start
     this._perceptionHistory = [];
     this._propWindow = [];
+    this._cooldowns = {};
+    this._roundStartMs = null;
+    this._lastActiveBranch = null;
     this.whiffStreak = 0;
     this._lastEvalP1Hp = null;
     this._lastEvalP2Hp = null;
+    if (isNewMatch) {
+      this.branchCounts = {};
+      this.branchStats = {};
+    }
     if (this.roundsRemaining !== null && !isNewMatch) {
       this.roundsRemaining--;
       if (this.roundsRemaining <= 0) {
@@ -292,7 +304,7 @@ export class PolicyRuntime {
   }
 
   // Human visual-motor perception buffer: newly initiated opponent attacks / jumps / specials
-  // become visible to `decide()` only after `perceptualLagMs` (~120ms), preventing 0-frame input reading!
+  // become visible to `decide()` only after `perceptualLagMs` (~95ms + 50ms tick loop = ~120-145ms total).
   _samplePerceivedOpponent(vision, nowMs) {
     const cur = {
       ts: nowMs,
@@ -316,7 +328,6 @@ export class PolicyRuntime {
       }
     }
     if (!chosen) {
-      // Within the first ~120ms of seeing a round/policy, human eyes have not yet registered an opening attack
       return {
         p1Action: 0,
         p1ActionInfo: null,
@@ -327,6 +338,13 @@ export class PolicyRuntime {
     return chosen;
   }
 
+  _ensureBranchStat(tag) {
+    if (!this.branchStats[tag]) {
+      this.branchStats[tag] = { uses: 0, dmgDealt: 0, dmgTaken: 0, net: 0 };
+    }
+    return this.branchStats[tag];
+  }
+
   _recordProprioception({ nowMs, p1Hp, p2Hp, tag, isCustom, isPassive }) {
     const prevP1 = this._lastEvalP1Hp;
     const prevP2 = this._lastEvalP2Hp;
@@ -334,6 +352,16 @@ export class PolicyRuntime {
     const dmgTaken = prevP2 !== null && Number.isFinite(p2Hp) && p2Hp < prevP2 ? prevP2 - p2Hp : 0;
     this._lastEvalP1Hp = Number.isFinite(p1Hp) ? p1Hp : prevP1;
     this._lastEvalP2Hp = Number.isFinite(p2Hp) ? p2Hp : prevP2;
+
+    // Credit Assignment: attribute HP swings within 1.4s back to the exact branch/combo that triggered them!
+    if ((dmgDealt > 0 || dmgTaken > 0) && this._lastActiveBranch) {
+      if (nowMs - this._lastActiveBranch.ts <= BRANCH_ATTR_WINDOW_MS) {
+        const rec = this._ensureBranchStat(this._lastActiveBranch.tag);
+        rec.dmgDealt += dmgDealt;
+        rec.dmgTaken += dmgTaken;
+        rec.net = rec.dmgDealt - rec.dmgTaken;
+      }
+    }
 
     if (dmgDealt > 0) {
       this.whiffStreak = 0;
@@ -343,6 +371,11 @@ export class PolicyRuntime {
 
     if (isCustom && tag) {
       this.branchCounts[tag] = (this.branchCounts[tag] || 0) + 1;
+      if (!isPassive) {
+        const rec = this._ensureBranchStat(tag);
+        rec.uses++;
+        this._lastActiveBranch = { tag, ts: nowMs };
+      }
     }
 
     this._propWindow.push({
@@ -383,6 +416,17 @@ export class PolicyRuntime {
       .slice(0, 6)
       .map(([k, count]) => ({ tag: k, count }));
 
+    const branchStats = Object.entries(this.branchStats)
+      .sort((a, b) => b[1].uses - a[1].uses)
+      .slice(0, 8)
+      .map(([k, s]) => ({
+        tag: k,
+        uses: s.uses,
+        dmgDealt: s.dmgDealt,
+        dmgTaken: s.dmgTaken,
+        net: s.net
+      }));
+
     this._lastPropSnapshot = {
       actions3s,
       dmgDealt3s,
@@ -390,28 +434,48 @@ export class PolicyRuntime {
       whiffStreak: this.whiffStreak,
       muscleNumb,
       branchCounts3s,
-      topBranches
+      topBranches,
+      branchStats
     };
   }
 
   evaluate(vision, tel, fighterMeta = {}, nowMs = Date.now()) {
     if (!this.isActive()) return null;
 
-    // Optional fighter scope: if policy targets a specific fighter (e.g. "ermac") and P2 switched away, fall back cleanly
     if (this.fighter && fighterMeta.p2Id && fighterMeta.p2Id !== this.fighter) {
       this.fallbacks++;
       return null;
     }
 
+    if (this._roundStartMs === null) this._roundStartMs = nowMs;
+    const roundMs = Math.max(0, nowMs - this._roundStartMs);
     const perceived = this._samplePerceivedOpponent(vision, nowMs);
 
     const specials = Array.isArray(fighterMeta.specials) ? fighterMeta.specials : [];
     const specialSet = new Set(specials);
+    const cdReady = (key, ms) => {
+      const k = String(key || "");
+      const last = this._cooldowns[k];
+      return last === undefined || nowMs - last >= Number(ms || 0);
+    };
+    const cdMark = (key) => {
+      this._cooldowns[String(key || "")] = nowMs;
+    };
+    const takeCd = (key, ms) => {
+      if (!cdReady(key, ms)) return false;
+      cdMark(key);
+      return true;
+    };
+
     const helpers = {
       pick: (arr) => (Array.isArray(arr) && arr.length ? arr[Math.floor(Math.random() * arr.length)] : null),
       chance: (p) => Math.random() < Number(p),
       clamp: (x, lo, hi) => clampNum(x, lo, hi, lo),
       hasSpecial: (key) => specialSet.has(key),
+      cd: cdReady,
+      cdReady,
+      cdMark,
+      takeCd,
       specials,
       macros: BUILTIN_MACROS,
       humanMinDelayMs: HUMAN_MIN_DECISION_MS
@@ -436,7 +500,9 @@ export class PolicyRuntime {
       p1ActionInfo: perceived.p1ActionInfo,
       p2ActionInfo: vision.p2ActionInfo || null,
       ramActive: Boolean(vision.ramActive),
-      perceptualLagMs: this.perceptualLagMs
+      perceptualLagMs: this.perceptualLagMs,
+      nowMs,
+      roundMs
     };
 
     const safeFighter = {
@@ -450,6 +516,7 @@ export class PolicyRuntime {
     this.ticks++;
     this.mem.ticks = this.ticks;
     this.mem.roundTicks = (this.mem.roundTicks || 0) + 1;
+    this.mem.roundMs = roundMs;
     if (!this.mem.stance) this.mem.stance = this.stance || "default";
 
     try {
@@ -467,7 +534,6 @@ export class PolicyRuntime {
       }
       this.consecutiveErrors = 0;
 
-      // Sync stance if policy updated mem.stance autonomously
       if (typeof this.mem.stance === "string" && this.mem.stance.trim()) {
         this.stance = this.mem.stance.trim().slice(0, 40);
       }
@@ -523,7 +589,6 @@ export class PolicyRuntime {
           const cleanSteps = sanitizeSteps(raw.steps);
           if (cleanSteps) out.steps = cleanSteps;
         }
-        // Human Neurobiology Floor: clamp inter-decision delay to >= 120ms (strategy & tactics, not 45ms robot spam!)
         if (raw.nextDelayMs !== undefined) {
           out.nextDelayMs = clampNum(raw.nextDelayMs, HUMAN_MIN_DECISION_MS, HUMAN_MAX_DECISION_MS, null);
         }
@@ -531,7 +596,9 @@ export class PolicyRuntime {
           out.finisher = raw.finisher.toLowerCase();
         }
         if (typeof raw.mood === "string" && raw.mood.trim()) {
-          out.mood = raw.mood.trim();
+          const mLow = raw.mood.trim().toLowerCase();
+          const mapped = VALID_MOODS.has(mLow) ? mLow : MOOD_ALIASES[mLow] || null;
+          if (mapped) out.mood = mapped;
         }
         if (typeof raw.tag === "string" && raw.tag.trim()) {
           out.tag = raw.tag.trim().slice(0, 48);

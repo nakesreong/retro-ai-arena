@@ -70,10 +70,9 @@ export function parseFinisherSteps(inputStr) {
 
   const isDirOnly = (parts) => parts.every((p) => ["UP", "DOWN", "FWD", "BACK"].includes(p));
   const hasUpDir = parsed.some((p) => p.includes("UP"));
-  const usesExplicitBlk = parsed.some((p) => p.includes("BLK"));
-  const bufferBlkForUp = hasUpDir && !usesExplicitBlk;
-
-  const useBlk = parsed.map((parts) => bufferBlkForUp && isDirOnly(parts));
+  // Always buffer BLK across UP-containing directional chains (even when the final strike is BLK,
+  // e.g. Ermac's ↓ ↑ ↓ ↓ ↓ BLK!) — release BLK cleanly before an explicit BLK strike token!
+  const useBlk = parsed.map((parts) => hasUpDir && isDirOnly(parts));
 
   const steps = [];
   for (let i = 0; i < parsed.length; i++) {
@@ -82,10 +81,11 @@ export function parseFinisherSteps(inputStr) {
     const prevBlk = i > 0 && useBlk[i - 1];
     const curBlk = useBlk[i];
     const nextBlk = i + 1 < parsed.length && useBlk[i + 1];
+    const nextExplicitBlk = i + 1 < parsed.length && !nextBlk && parsed[i + 1].includes("BLK");
 
-    // Pre-hold BLK for 2 frames right before entering a BLK-buffered UP/directional block
+    // Pre-hold BLK for ~2-3 frames right before entering a BLK-buffered UP/directional block
     if (curBlk && !prevBlk) {
-      steps.push({ hold: ["BLK"], keep: ["BLK"], ms: 36, gap: 0 });
+      steps.push({ hold: ["BLK"], keep: ["BLK"], ms: 42, gap: 0 });
     }
 
     const hold = curBlk ? ["BLK", ...parts] : parts;
@@ -93,8 +93,8 @@ export function parseFinisherSteps(inputStr) {
     steps.push({
       hold,
       ...(keepBlk ? { keep: ["BLK"] } : {}),
-      ms: isLast ? 120 : 58,
-      ...(isLast ? {} : { gap: 38 })
+      ms: isLast ? 130 : 72,
+      ...(isLast ? {} : { gap: curBlk && nextExplicitBlk ? 65 : 44 })
     });
   }
   return steps;
@@ -719,8 +719,8 @@ export const MK_FIGHTERS = defineRoster([
       { nameEn: "Kick Chain", nameRu: "Ноги", input: "HK, HK, LK, ← + HK" }
     ],
     finishers: [
-      { kind: "fatality", range: "mid", nameEn: "Fatality 1 — Tele-Slam Rip (Mid)", nameRu: "Fatality 1 — Телекинез (Средняя)", input: "RUN, BLK, RUN, RUN, HK" },
-      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Uppercut Decap (Close)", nameRu: "Fatality 2 — Апперкот (Вплотную)", input: "↓ ↑ ↓ ↓ ↓ BLK" },
+      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Tele-Slam Rip (Close)", nameRu: "Fatality 1 — Телекинез (Вплотную)", input: "RUN, BLK, RUN, RUN, HK" },
+      { kind: "fatality", range: "sweep", nameEn: "Fatality 2 — Uppercut Decap (Sweep)", nameRu: "Fatality 2 — Апперкот (Подсечка)", input: "↓ ↑ ↓ ↓ ↓ BLK" },
       { kind: "animality", range: "close", nameEn: "Animality — Frog (Close)", nameRu: "Animality — Лягушка (Вплотную)", input: "← ← → → LK" },
       { kind: "friendship", range: "any", nameEn: "Friendship — Magic Rabbit", nameRu: "Friendship — Фокус", input: "→ → → HP" },
       { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ ↓ ← → HP" },

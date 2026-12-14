@@ -57,7 +57,13 @@ function broadcastMessage(obj) {
 }
 
 function broadcastCommand(cmd) {
-  return broadcastMessage({ kind: "command", ...cmd });
+  // Always place `kind: "command"` AFTER `...cmd` so commands carrying their own `kind` field
+  // (e.g. legacy `{ type: "finisher", kind: "fatality" }`) NEVER overwrite the WebSocket envelope kind!
+  const payload = { ...cmd, kind: "command" };
+  if (cmd && cmd.type === "finisher" && cmd.kind && cmd.kind !== "command" && !cmd.finisherKind) {
+    payload.finisherKind = cmd.kind;
+  }
+  return broadcastMessage(payload);
 }
 
 const eventBus = new ArenaEventBus({
@@ -135,6 +141,7 @@ let lastEmittedSpecialKey = "";
 let lastEmittedSpecialMs = 0;
 let activePolicyPayload = null;
 let lastAutoLoadedP2Fighter = null;
+let lastPolicyNumbEmitMs = 0;
 const POLICY_JS_FILE = path.join(LIVE_DIR, "fight_policy.js");
 const POLICY_JSON_FILE = path.join(LIVE_DIR, "fight_policy.json");
 
@@ -366,7 +373,14 @@ function maybeAutoLoadFighterEngram(fighterId, { force = false } = {}) {
     return false;
   }
   const filePath = getFighterEngramPath(slug);
-  if (!filePath || !fs.existsSync(filePath)) return false;
+  if (!filePath || !fs.existsSync(filePath)) {
+    // If P2 switched to a fighter with no saved engram yet, cleanly unload any stale policy scoped to a DIFFERENT fighter
+    if (activePolicyPayload && activePolicyPayload.fighter && activePolicyPayload.fighter !== slug) {
+      clearActivePolicy();
+      lastAutoLoadedP2Fighter = slug;
+    }
+    return false;
+  }
 
   // Respect an explicit non-engram Prefrontal override already armed for this same fighter (or global fresh override)
   if (!force && activePolicyPayload && activePolicyPayload.sourceKind === "override") {
@@ -666,7 +680,7 @@ const server = http.createServer(async (req, res) => {
     const agentStatus = eventBus.getAgentStatus();
     return sendJson(res, 200, {
       name: "Retro AI Arena",
-      version: "26.0",
+      version: "26.1",
       port: PORT,
       lanIps: getLanIps(),
       wsClients: wsClients.size,
@@ -1378,7 +1392,12 @@ wss.on("connection", (ws) => {
               p2Fighter: latestState.p2Fighter,
               matchMode: latestState.matchMode
             });
-          } else if (prevInMatch && !latestState.inMatch && latestState.phase === "OUT_OF_MATCH") {
+          } else if (
+            prevInMatch &&
+            !latestState.inMatch &&
+            latestState.phase === "OUT_OF_MATCH" &&
+            !["ROUND_PREP", "ROUND_INTRO", "ROUND_VICTORY", "ROUND_OVER", "FIGHTING"].includes(latestState.ramScreen)
+          ) {
             dossierStore.resetCurrentSet();
             dossierStore.appendMatchLog({ event: "match_ended", rom: latestState.romName, p1Hp: prevP1, p2Hp: prevP2 });
             eventBus.emit("match_exited", { rom: latestState.romName, prevP1Hp: prevP1, prevP2Hp: prevP2 });
@@ -1398,6 +1417,34 @@ wss.on("connection", (ws) => {
                 d1,
                 d2,
                 distance: latestState.distance
+              });
+            }
+          }
+
+          if (latestState.inMatch) {
+            const prop = latestState.policy?.proprioception;
+            if (
+              latestState.policy?.active &&
+              prop?.muscleNumb === true &&
+              Date.now() - lastPolicyNumbEmitMs > 6000
+            ) {
+              lastPolicyNumbEmitMs = Date.now();
+              dossierStore.appendMatchLog({
+                event: "policy_numb",
+                fighter: latestState.p2Fighter,
+                stance: latestState.policy.stance,
+                whiffStreak: prop.whiffStreak,
+                dmgDealt3s: prop.dmgDealt3s,
+                dmgTaken3s: prop.dmgTaken3s
+              });
+              eventBus.emit("policy_numb", {
+                fighter: latestState.p2Fighter,
+                policyName: latestState.policy.name || null,
+                stance: latestState.policy.stance || "default",
+                stances: latestState.policy.stances || [],
+                proprioception: prop,
+                p1Hp: latestState.p1Hp,
+                p2Hp: latestState.p2Hp
               });
             }
           }
@@ -1552,7 +1599,7 @@ server.listen(PORT, HOST, () => {
   dossierStore.persistRivalryMemoryMd();
   const ips = getLanIps();
   const cores = getInstalledCores(CORES_DIR);
-  console.log(`\n🕹️  RETRO AI ARENA v26.0 ONLINE!`);
+  console.log(`\n🕹️  RETRO AI ARENA v26.1 ONLINE!`);
   console.log(`   PC:    http://localhost:${PORT}`);
   for (const { iface, ip } of ips) {
     console.log(`   Phone: http://${ip}:${PORT}  (${iface})`);

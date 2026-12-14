@@ -1,18 +1,24 @@
-// Cerebellum Finishers Engine (v23)
+// Cerebellum Finishers Engine (v26.1)
 // Executes real MK Trilogy Fatalities, Animalities, Friendships, Babalities & Stage Fatalities
-// during the exact PS1 RAM "FINISH HIM" window (with live dx spacing & BLK-buffered UP inputs).
+// during the exact PS1 RAM "FINISH HIM" window (including FIGHTING gstate with p2WinsAtRoundStart >= 1,
+// dizzy-stance settle wait, live dx spacing, BLK-buffered UP inputs, no-block Babality/Friendship guard,
+// and a clean double-tap retry if the first input fired right as dizzy engaged).
 
 import { findFighterByQuery, isTekkenRom } from "../movelists.js";
 
 export const FINISHER_RANGE_BANDS = {
-  close: { min: 0, max: 72 },
-  sweep: { min: 82, max: 126 },
-  mid: { min: 118, max: 175 },
+  close: { min: 0, max: 82 },
+  sweep: { min: 82, max: 134 },
+  mid: { min: 120, max: 182 },
   far: { min: 180, max: 999 },
   any: null
 };
 
-export function pickFinisherForFighter(fighterObj, preferredKind = "auto", { allowAnimality = false } = {}) {
+export function pickFinisherForFighter(
+  fighterObj,
+  preferredKind = "auto",
+  { allowAnimality = false, allowNoBlockFinishers = false } = {}
+) {
   if (!fighterObj || !Array.isArray(fighterObj.finishers)) return null;
   const runnable = fighterObj.finishers.filter(
     (m) => Array.isArray(m.steps) && m.steps.length > 0 && m.kind !== "throw"
@@ -30,20 +36,24 @@ export function pickFinisherForFighter(fighterObj, preferredKind = "auto", { all
     if (byName.length) return byName[Math.floor(Math.random() * byName.length)];
   }
 
-  // Autonomous weighted pick: Fatalities always execute cleanly; Friendships/Babalities/Stage add variety.
+  // Autonomous weighted pick:
+  // In MK Trilogy, Babality & Friendship are engine-rejected if P2 pressed BLK during the winning round!
+  // Only allow them autonomously when P2 truly did not block in the round; otherwise prefer clean Fatalities!
   const fatalities = runnable.filter((m) => m.kind === "fatality");
-  const fun = runnable.filter((m) => m.kind === "friendship" || m.kind === "babality");
+  const fun = allowNoBlockFinishers
+    ? runnable.filter((m) => m.kind === "friendship" || m.kind === "babality")
+    : [];
   const stage = runnable.filter((m) => m.kind === "stage");
   const animalities = allowAnimality ? runnable.filter((m) => m.kind === "animality") : [];
 
   const roll = Math.random();
-  if (fatalities.length && roll < 0.72) {
+  if (fatalities.length && roll < 0.84) {
     return fatalities[Math.floor(Math.random() * fatalities.length)];
   }
-  if (fun.length && roll < 0.87) {
+  if (fun.length && roll < 0.92) {
     return fun[Math.floor(Math.random() * fun.length)];
   }
-  if (stage.length && roll < 0.96) {
+  if (stage.length && roll < 0.97) {
     return stage[Math.floor(Math.random() * stage.length)];
   }
   if (animalities.length) {
@@ -89,34 +99,47 @@ export class FinisherEngine {
   }
 
   queueFinisher(kind = "auto") {
-    this.queuedKind = String(kind || "auto").trim().toLowerCase() || "auto";
+    const clean = String(kind || "auto").trim().toLowerCase();
+    // Guard against legacy bug where WS envelope `kind: "command"` leaked into cmd.kind
+    this.queuedKind = clean && clean !== "command" ? clean : "auto";
     this.onPushEvent?.(`finisher_queued(${this.queuedKind})`);
   }
 
-  isFinishWindowActive(vision) {
+  isFinishWindowActive(vision, { p2WinsAtRoundStart = 0 } = {}) {
     if (!vision || !vision.ramActive) return false;
     if (vision.p2Human === false) return false;
     const screenOk = vision.ramScreen === "ROUND_OVER" || vision.ramScreen === "FIGHTING";
-    // PS1 MKT RAM can lag incrementing p2Wins from 1->2 by ~1-2s when the clinching KO lands,
-    // while ramScreen === "ROUND_OVER" (gstate 0x08) marks the true FINISH HIM! window.
-    const clinchingWin =
+    if (!screenOk || vision.p1Hp !== 0 || vision.p2Hp <= 0) return false;
+
+    // On PS1 MK Trilogy, FINISH HIM! runs inside gstate 0x02 (FIGHTING), while RAM p2Wins can still lag at 1
+    // until FINISH HIM! finishes. Checking p2WinsAtRoundStart >= 1 guarantees 100% detection on the clinching
+    // round (R2/R3) with zero false triggers on Round 1 (where p2WinsAtRoundStart === 0)!
+    return (
       (vision.p2Wins || 0) >= 2 ||
-      (vision.ramScreen === "ROUND_OVER" && (vision.p2Wins || 0) >= 1);
-    return screenOk && vision.p1Hp === 0 && vision.p2Hp > 0 && clinchingWin;
+      p2WinsAtRoundStart >= 1 ||
+      (vision.ramScreen === "ROUND_OVER" && (vision.p2Wins || 0) >= 1)
+    );
   }
 
-  maybeAttemptOnFinishHim(vision, { fighterId, romName, flowMode, enabled }) {
+  maybeAttemptOnFinishHim(
+    vision,
+    { fighterId, romName, flowMode, enabled, p2WinsAtRoundStart = 0, p2BlockedInRound = true }
+  ) {
     if (!vision) return false;
 
     // Clear per-match guard once a new round/match starts or P2 has 0 wins
-    if (vision.roundReset || vision.phase === "OUT_OF_MATCH" || (vision.ramActive && (vision.p2Wins || 0) === 0)) {
+    if (
+      vision.roundReset ||
+      vision.phase === "OUT_OF_MATCH" ||
+      (vision.ramActive && (vision.p2Wins || 0) === 0 && p2WinsAtRoundStart === 0)
+    ) {
       this.attemptedForMatch = false;
       return false;
     }
 
     if (!enabled || this.inFlight || this.attemptedForMatch) return false;
     if (isTekkenRom(romName)) return false;
-    if (!this.isFinishWindowActive(vision)) return false;
+    if (!this.isFinishWindowActive(vision, { p2WinsAtRoundStart })) return false;
 
     const now = performance.now();
     if (now - this.lastAttemptAt < 4000) return false;
@@ -125,17 +148,21 @@ export class FinisherEngine {
     const requestedKind = this.queuedKind;
     this.queuedKind = null;
 
-    // Autonomous frequency: 62% pro showmanship (0% in Mentor mode unless explicitly ordered by Cortex)
+    // Autonomous frequency: 75% pro showmanship (0% in Mentor mode unless explicitly ordered by Cortex)
     if (!requestedKind) {
       if (flowMode === "mentor") return false;
-      if (Math.random() > 0.62) return false;
+      if (Math.random() > 0.75) return false;
     }
 
     const fighterObj = findFighterByQuery(fighterId, romName);
     if (!fighterObj) return false;
 
     const allowAnimality = (vision.p1Wins || 0) >= 1;
-    const finisher = pickFinisherForFighter(fighterObj, requestedKind || "auto", { allowAnimality });
+    const allowNoBlockFinishers = !p2BlockedInRound;
+    const finisher = pickFinisherForFighter(fighterObj, requestedKind || "auto", {
+      allowAnimality,
+      allowNoBlockFinishers
+    });
     if (!finisher) return false;
 
     this.executeFinisher(finisher, fighterObj, vision);
@@ -145,21 +172,29 @@ export class FinisherEngine {
   async executeFinisher(finisher, fighterObj, initialVision = null) {
     if (this.inFlight || !finisher?.steps?.length) return false;
     this.inFlight = true;
-    this.lastAttemptAt = performance.now();
+    const startedAt = performance.now();
+    this.lastAttemptAt = startedAt;
 
     try {
-      // Wait briefly for the killing-blow recovery & dizzy stagger to engage
-      await new Promise((r) => setTimeout(r, 260));
-
       const isStillFinishWindow = (snap) => {
         if (!snap || !snap.supported) return false;
         const scrOk = snap.screen === "ROUND_OVER" || snap.screen === "FIGHTING";
         return scrOk && snap.p1Hp === 0 && snap.p2Hp > 0;
       };
 
+      // Wait for the killing-blow knockdown & "FINISH HIM!" dizzy stance to actually engage (~640-880ms).
+      // Firing at 260ms misses the input window while the opponent is still falling/reeling!
+      await new Promise((r) => setTimeout(r, 640));
+      for (let w = 0; w < 4; w++) {
+        const snap = this.getRamSnapshot?.();
+        if (snap && snap.supported && !isStillFinishWindow(snap)) return false;
+        if (!snap || !snap.p1Airborne) break;
+        await new Promise((r) => setTimeout(r, 75));
+      }
+
       const band = FINISHER_RANGE_BANDS[finisher.range] || null;
       if (band) {
-        for (let i = 0; i < 8; i++) {
+        for (let i = 0; i < 9; i++) {
           const snap = this.getRamSnapshot?.();
           if (!isStillFinishWindow(snap)) return false;
           const dx = Number(snap.dx);
@@ -171,15 +206,16 @@ export class FinisherEngine {
           const back = facesLeft ? "RIGHT" : "LEFT";
           const dir = dx > band.max ? fwd : back;
           const delta = dx > band.max ? dx - band.max : band.min - dx;
-          const pulseMs = Math.min(135, Math.max(65, Math.round(delta * 1.45)));
-          await this.runSequence([{ hold: [dir], ms: pulseMs, gap: 24 }]);
+          const pulseMs = Math.min(130, Math.max(60, Math.round(delta * 1.4)));
+          await this.runSequence([{ hold: [dir], ms: pulseMs, gap: 26 }]);
         }
       }
 
       const snap = this.getRamSnapshot?.();
       if (snap && snap.supported && !isStillFinishWindow(snap)) return false;
 
-      await new Promise((r) => setTimeout(r, 70));
+      // Short neutral settle pause after walking so the game reads step 0 cleanly
+      await new Promise((r) => setTimeout(r, 85));
       const facesLeft = snap?.p2FacesLeft ?? initialVision?.p2FacesLeft ?? true;
       const resolved = resolveFinisherSteps(finisher.steps, facesLeft);
 
@@ -197,6 +233,22 @@ export class FinisherEngine {
       });
 
       await this.runSequence(resolved);
+
+      // Clean double-tap retry: if the opponent is still standing dizzy (e.g. dizzy engaged 100ms late)
+      // and P2 has not entered a finisher animation yet, fire the input once more cleanly!
+      await new Promise((r) => setTimeout(r, 220));
+      const afterSnap = this.getRamSnapshot?.();
+      const elapsed = performance.now() - startedAt;
+      if (
+        elapsed < 2600 &&
+        afterSnap &&
+        afterSnap.supported &&
+        isStillFinishWindow(afterSnap) &&
+        !afterSnap.p2ActionInfo?.isFinisher
+      ) {
+        const retryFacesLeft = afterSnap.p2FacesLeft ?? facesLeft;
+        await this.runSequence(resolveFinisherSteps(finisher.steps, retryFacesLeft));
+      }
       return true;
     } catch {
       return false;

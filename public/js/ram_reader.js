@@ -354,11 +354,15 @@ export class ArenaRamReader {
     }
 
     // Keep inMatch continuous across FIGHTING (0x02), ROUND_VICTORY (0x05), ROUND_PREP (0x06),
-    // ROUND_INTRO (0x07), and ROUND_OVER (0x08) so inter-round poses never drop out of match!
+    // ROUND_INTRO (0x07), and ROUND_OVER (0x08) even if fighter object pointers briefly re-init for 1-2 frames
+    // during the 50ms ROUND_PREP transition (prevents false match_ended & currentSet wipe mid-set!).
     const inFight = gstate === 0x02 && hasObjs;
     const inMatch =
-      (gstate === 0x02 || gstate === 0x05 || gstate === 0x06 || gstate === 0x07 || gstate === 0x08) &&
-      hasObjs;
+      inFight ||
+      gstate === 0x05 ||
+      gstate === 0x06 ||
+      gstate === 0x07 ||
+      gstate === 0x08;
 
     const activeP1CharNum = hasObjs && inMatch && p1ObjChar >= 0 && p1ObjChar <= 0x24 ? p1ObjChar : p1SelectChar;
     const activeP2CharNum = hasObjs && inMatch && p2ObjChar >= 0 && p2ObjChar <= 0x24 ? p2ObjChar : p2SelectChar;
