@@ -45,10 +45,12 @@ function writeAtomicSynced(filePath, content, keepBackup = false) {
 }
 
 class DossierStore {
-  constructor({ liveDir, historyDir, localPersonaDir }) {
+  constructor({ liveDir, historyDir, localPersonaDir, disableLocalPersona = false, defaultPartnerName = "Partner AI" }) {
     this.liveDir = liveDir;
     this.historyDir = historyDir;
     this.localPersonaDir = localPersonaDir;
+    this.disableLocalPersona = Boolean(disableLocalPersona);
+    this.defaultPartnerName = defaultPartnerName || "Partner AI";
     this.matchLogPath = path.join(liveDir, "match_log.jsonl");
     this.telemetryPath = path.join(liveDir, "telemetry.json");
     this.dossierPath = path.join(liveDir, "session_dossier.json");
@@ -95,6 +97,7 @@ class DossierStore {
   }
 
   loadLocalPersona() {
+    if (this.disableLocalPersona && !process.env.ARENA_PERSONA_FILE) return null;
     const personaFile = (
       process.env.ARENA_PERSONA_FILE ||
       path.join(this.localPersonaDir, "gaming_persona.json")
@@ -283,7 +286,7 @@ class DossierStore {
       updatedAt: new Date().toISOString(),
       romName: null,
       playerName: "Player 1",
-      partnerName: "Partner AI",
+      partnerName: this.defaultPartnerName || "Partner AI",
       matchScore: { p1: 0, p2: 0 },
       matchesPlayed: 0,
       currentSet: { p1: 0, p2: 0 },

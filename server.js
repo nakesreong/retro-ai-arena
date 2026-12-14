@@ -18,14 +18,32 @@ const { ArenaEventBus, classifyPlayerChatRoute } = require("./server/event_bus")
 const { queryCortex } = require("./server/cortex_proxy");
 const { VoiceBridge } = require("./server/voice_bridge");
 
-const PORT = Number(process.env.PORT || 8765);
+function readCliArg(flag) {
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === flag && argv[i + 1]) return argv[i + 1];
+    if (argv[i].startsWith(flag + "=")) return argv[i].slice(flag.length + 1);
+  }
+  return "";
+}
+
+const RAW_PROFILE = readCliArg("--profile") || process.env.ARENA_PROFILE || "";
+const ACTIVE_PROFILE = RAW_PROFILE
+  ? String(RAW_PROFILE).trim().toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32)
+  : "";
+const IS_ISOLATED_PROFILE = Boolean(ACTIVE_PROFILE && ACTIVE_PROFILE !== "default");
+
+const PORT = Number(readCliArg("--port") || process.env.PORT || 8765);
 const HOST = process.env.HOST || "0.0.0.0";
 
 const ROOT_DIR = __dirname;
 const PUBLIC_DIR = path.join(ROOT_DIR, "public");
 const ROMS_DIR = path.join(ROOT_DIR, "roms");
 const BIOS_DIR = path.join(ROOT_DIR, "bios");
-const LIVE_DIR = path.join(ROOT_DIR, "live_state");
+const LIVE_REL_DIR = IS_ISOLATED_PROFILE ? `live_state_profiles/${ACTIVE_PROFILE}` : "live_state";
+const LIVE_DIR = IS_ISOLATED_PROFILE
+  ? path.join(ROOT_DIR, "live_state_profiles", ACTIVE_PROFILE)
+  : path.join(ROOT_DIR, "live_state");
 const POLICIES_DIR = path.join(LIVE_DIR, "policies");
 const RAM_MAPS_DIR = path.join(LIVE_DIR, "ram_maps");
 const HISTORY_DIR = path.join(LIVE_DIR, "match_history");
@@ -38,10 +56,20 @@ fs.mkdirSync(POLICIES_DIR, { recursive: true });
 fs.mkdirSync(RAM_MAPS_DIR, { recursive: true });
 loadEnvFile(ROOT_DIR);
 
+const DEFAULT_PARTNER_NAME = IS_ISOLATED_PROFILE
+  ? ACTIVE_PROFILE === "claude"
+    ? "Claude"
+    : ACTIVE_PROFILE === "gpt"
+    ? "GPT"
+    : ACTIVE_PROFILE.charAt(0).toUpperCase() + ACTIVE_PROFILE.slice(1)
+  : "Partner AI";
+
 const dossierStore = new DossierStore({
   liveDir: LIVE_DIR,
   historyDir: HISTORY_DIR,
-  localPersonaDir: LOCAL_PERSONA_DIR
+  localPersonaDir: LOCAL_PERSONA_DIR,
+  disableLocalPersona: IS_ISOLATED_PROFILE,
+  defaultPartnerName: DEFAULT_PARTNER_NAME
 });
 const agencyLedger = new AgencyLedger({ liveDir: LIVE_DIR });
 const voiceBridge = new VoiceBridge({ rootDir: ROOT_DIR });
@@ -91,7 +119,7 @@ let latestState = {
   distance: "mid",
   p1Airborne: false,
   partnerEnabled: true,
-  partnerName: "Partner AI",
+  partnerName: DEFAULT_PARTNER_NAME,
   playerName: "Player 1",
   difficulty: "kitten",
   tactic: "adaptive",
@@ -197,7 +225,7 @@ function listRamMaps() {
         const slug = sanitizeFighterSlug(path.basename(file, ".json"));
         out.push({
           slug,
-          file: `live_state/ram_maps/${file}`,
+          file: `${LIVE_REL_DIR}/ram_maps/${file}`,
           name: parsed.name || slug,
           system: parsed.system || null,
           romMatch: parsed.romMatch || null,
@@ -224,7 +252,7 @@ function saveRamMapFile(slugHint, mapDef) {
   const tmp = filePath + ".tmp";
   fs.writeFileSync(tmp, JSON.stringify(mapDef, null, 2) + "\n", "utf8");
   fs.renameSync(tmp, filePath);
-  return { slug, filePath, relPath: `live_state/ram_maps/${slug}.json` };
+  return { slug, filePath, relPath: `${LIVE_REL_DIR}/ram_maps/${slug}.json` };
 }
 
 function findMatchingRamMap(romName, system) {
@@ -494,7 +522,7 @@ function listFighterEngrams() {
         const meta = parsePolicySourceMetadata(raw, { fighter: slug, sourceKind: "engram" });
         out.push({
           fighter: meta.fighter || slug,
-          file: `live_state/policies/${file}`,
+          file: `${LIVE_REL_DIR}/policies/${file}`,
           name: meta.name,
           archetype: meta.archetype || null,
           gameplan: meta.gameplan || null,
@@ -567,7 +595,7 @@ function maybeAutoLoadFighterEngram(fighterId, { force = false } = {}) {
       archetype: res.policy?.archetype || null,
       stance: res.policy?.stance || "default",
       stances: res.policy?.stances || [],
-      file: `live_state/policies/${slug}.js`
+      file: `${LIVE_REL_DIR}/policies/${slug}.js`
     });
     return true;
   } catch (err) {
@@ -838,7 +866,10 @@ const server = http.createServer(async (req, res) => {
     const agentStatus = eventBus.getAgentStatus();
     return sendJson(res, 200, {
       name: "Retro AI Arena",
-      version: "27.1",
+      version: "27.2",
+      profile: IS_ISOLATED_PROFILE ? ACTIVE_PROFILE : "default",
+      isolatedProfile: IS_ISOLATED_PROFILE,
+      liveDir: LIVE_REL_DIR,
       port: PORT,
       lanIps: getLanIps(),
       wsClients: wsClients.size,
@@ -1233,7 +1264,7 @@ const server = http.createServer(async (req, res) => {
     const maps = listRamMaps().map(({ map, ...summary }) => summary);
     return sendJson(res, 200, {
       ok: true,
-      dir: "live_state/ram_maps",
+      dir: `${LIVE_REL_DIR}/ram_maps`,
       count: maps.length,
       maps,
       activeMap: activeRamMap
@@ -1298,7 +1329,7 @@ const server = http.createServer(async (req, res) => {
     const limit = Math.min(80, Math.max(5, Number(reqUrl.searchParams.get("limit") || 25)));
     return sendJson(res, 200, {
       ok: true,
-      journalFile: "live_state/agency_journal.jsonl",
+      journalFile: `${LIVE_REL_DIR}/agency_journal.jsonl`,
       ...agencyLedger.getSummary({ limit })
     });
   }
@@ -1361,7 +1392,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && pathname === "/api/policies") {
     return sendJson(res, 200, {
       ok: true,
-      policiesDir: "live_state/policies",
+      policiesDir: `${LIVE_REL_DIR}/policies`,
       count: listFighterEngrams().length,
       engrams: listFighterEngrams(),
       activePolicy: buildCortexActivePolicyCard(activePolicyPayload)
@@ -1433,7 +1464,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         delivered: resObj.delivered,
-        savedFile: savedEngramPath ? `live_state/policies/${path.basename(savedEngramPath)}` : null,
+        savedFile: savedEngramPath ? `${LIVE_REL_DIR}/policies/${path.basename(savedEngramPath)}` : null,
         policy: buildCortexActivePolicyCard(resObj.policy),
         liveNow: buildLiveNowSnapshot()
       });
@@ -1943,7 +1974,7 @@ wss.on("connection", (ws) => {
               ok: true,
               bytes: latestFrameBuffer.length,
               updatedAt: latestFrameUpdatedAt,
-              path: "live_state/frame.png"
+              path: `${LIVE_REL_DIR}/frame.png`
             });
           }
         } else if (msg.requestId) {
@@ -1977,13 +2008,13 @@ server.listen(PORT, HOST, () => {
   dossierStore.persistRivalryMemoryMd();
   const ips = getLanIps();
   const cores = getInstalledCores(CORES_DIR);
-  console.log(`\n🕹️  RETRO AI ARENA v26.1 ONLINE!`);
+  console.log(`\n🕹️  RETRO AI ARENA v27.2 ONLINE!${IS_ISOLATED_PROFILE ? ` [ISOLATED PROFILE: ${ACTIVE_PROFILE}]` : ""}`);
   console.log(`   PC:    http://localhost:${PORT}`);
   for (const { iface, ip } of ips) {
     console.log(`   Phone: http://${ip}:${PORT}  (${iface})`);
   }
   console.log(`   Cores: Sega MD=${cores.md ? "OK" : "MISSING"} | PlayStation 1=${cores.psx ? "OK" : "MISSING"}`);
-  console.log(`   Persona: ${dossierStore.loadLocalPersona() ? "LOCAL PACK LOADED" : "DEFAULT PUBLIC"}`);
+  console.log(`   Persona: ${dossierStore.loadLocalPersona() ? "LOCAL PACK LOADED" : IS_ISOLATED_PROFILE ? `ISOLATED (${ACTIVE_PROFILE})` : "DEFAULT PUBLIC"}`);
   console.log(`   ROMs:  ${ROMS_DIR}`);
   console.log(`   Live:  ${LIVE_DIR}\n`);
 });

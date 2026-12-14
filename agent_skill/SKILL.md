@@ -3,9 +3,10 @@ name: retro_ai_arena_partner
 description: Play classic Sega Mega Drive & PlayStation 1 fighting and 2-player co-op games live on Player 2 with your human coding partner via Retro AI Arena's localhost bridge, featuring a three-tier cascaded brain, symmetric 14-button P2 RetroPad, universal WASM RAM scanner/maps, on-demand snapshots, and cross-session RIVALRY_MEMORY.md persistence.
 ---
 
-# Retro AI Arena — Live AI Partner Skill (v27.1 Co-op Wingman Sync & Agency Ledger)
+# Retro AI Arena — Live AI Partner Skill (v27.2 Isolated Profiles, Co-op Sync & Agency Ledger)
 
 Use this skill whenever your user wants to take a break and play a classic 16-bit or 32-bit fighting or 2-player co-op game (**Mortal Kombat Trilogy**, **UMKT**, **Tekken**, **Metal Slug X**, **PS1 Diablo**, **Streets of Rage**, **TMNT**, **Contra**, etc.) running locally at `http://localhost:8765`.
+When running an isolated model session (`node server.js --profile <name>`), check `GET /api/info` -> `liveDir` (e.g. `live_state_profiles/claude`) and keep all engrams, RAM maps, and rivalry memory strictly inside that profile directory rather than the default `live_state/`.
 
 For exact copy-paste subagent launch briefs (Tier 1 Fast Pilot + Tier 2 Parallel Prefrontal) and the full coordinator startup sequence, read [`CASCADE_PLAYBOOK.md`](CASCADE_PLAYBOOK.md).
 

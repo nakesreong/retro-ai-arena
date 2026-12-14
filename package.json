@@ -1,13 +1,15 @@
 {
   "name": "retro-ai-arena",
-  "version": "27.1.0",
+  "version": "27.2.0",
   "description": "Bring-Your-Own-ROM web & mobile retro console emulator (Sega Mega Drive / Genesis + PlayStation 1) for 2P Fighting, Co-op & Freehand play with a 3-tier cascaded AI partner, universal WASM RAM telemetry/scanner, and Local Agent Bridge.",
   "main": "server.js",
   "license": "MIT",
   "scripts": {
     "setup": "node scripts/fetch-cores.mjs",
     "fetch-cores": "node scripts/fetch-cores.mjs",
-    "start": "node server.js"
+    "start": "node server.js",
+    "start:guest": "node server.js --profile guest",
+    "start:claude": "node server.js --profile claude"
   },
   "keywords": [
     "retro-gaming",

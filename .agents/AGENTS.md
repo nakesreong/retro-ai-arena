@@ -8,6 +8,8 @@ This repository hosts **Retro AI Arena**, a Bring-Your-Own-ROM (BYOR) web and mo
 npm install
 npm run setup   # Fetches open-source Sega MD & PS1 Libretro WASM cores into public/cores/
 npm start       # Serves http://localhost:8765 and LAN URL for fullscreen mobile PWA
+# Isolated profile for benchmarking another AI model without mixing score, engrams, or memory:
+node server.js --profile claude   # stores everything in live_state_profiles/claude/ (0:0 clean slate)
 ```
 
 ## Recommended Workflow: Dedicated Coding Tab vs Gaming Tab

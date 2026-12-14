@@ -129,6 +129,8 @@ cd retro-ai-arena
 npm install
 npm run setup   # Fetches open-source Sega MD & PS1 Libretro WASM cores into public/cores/
 npm start       # Starts http://localhost:8765 and prints your LAN URL for mobile PWA
+# Optional isolated profile (clean 0:0 score, separate engrams/memory in live_state_profiles/<name>/):
+node server.js --profile claude   # or ARENA_PROFILE=gpt node server.js --port 8766
 ```
 
 On Windows, you can also start the server by double-clicking `Start_Retro_AI_Arena.bat`.

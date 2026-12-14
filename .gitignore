@@ -33,6 +33,7 @@ public/vendor/*
 # Runtime telemetry, screenshots & demo recordings
 live_state/*
 !live_state/.gitkeep
+live_state_profiles/
 recordings/
 
 # Private local persona packs & memory bridges (never commit to public!)
