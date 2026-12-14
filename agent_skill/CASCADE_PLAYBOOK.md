@@ -132,13 +132,14 @@ ENVIRONMENT & PRIMITIVES:
   * `node scripts/arena_cli.mjs pick <fighter>` — RAM BFS pick (works on CHAR_SELECT or queues ahead of time; pick BEFORE rewriting an engram if CHAR_SELECT is open so the timer never picks for you).
   * `node scripts/arena_cli.mjs policies` — inspect saved per-fighter motor engrams (`live_state/policies/<fighter>.js`) with readable headers so you can naturally explain how to play any fighter in your own words.
   * `node scripts/arena_cli.mjs policy --file live_state/policies/<fighter>.js --save` (or write `live_state/policies/<fighter>.js` directly for persistent per-fighter memory that auto-loads whenever P2 selects that fighter, or `live_state/fight_policy.js` for a one-off override; `--clear` reverts to baseline reflexes).
-  * `node scripts/arena_cli.mjs stance <name> [--patch '<json>'] [--mask "<voiceMask>"]` — zero-latency (<5 ms) mid-round switch of `mem.stance` WITHOUT recompiling JS (especially when `policy_numb` wakes you mid-round!).
+  * `node scripts/arena_cli.mjs stance <name> [--patch '<json>'] [--mask "<voiceMask>"] [--why "<rationale>"] [--say "<msg>"]` — zero-latency (<5 ms) mid-round switch of `mem.stance` WITHOUT recompiling JS (automatically logged in the hidden Agency Ledger with outcome attribution!).
   * `node scripts/arena_cli.mjs skills [fighter]` / `skills --set '<json>'` — read or record dual-source fighter lessons (`learnedFromPlayer`, `learnedFromSelf`, and opponent `counterPlan`) in `live_state/fighter_skills.json`.
   * `node scripts/arena_cli.mjs finisher [fatality|friendship|babality|animality|stage|auto]`
   * `node scripts/arena_cli.mjs mode <fighting_2p|coop_2p|freehand>` — bidirectional mode switch (P1 UI and P2 agent can both flip freely).
-  * `node scripts/arena_cli.mjs pad <press|hold|release> [BTN1,BTN2,...] [--ms 120]` — direct 14-button P2 RetroPad control (UP/DOWN/LEFT/RIGHT/SQUARE/CROSS/CIRCLE/TRIANGLE/L1/R1/L2/R2/START/SELECT).
+  * `node scripts/arena_cli.mjs pad <press|hold|release|seq> [BTN1,BTN2,... | "LEFT:120:150,CROSS:160"] [--ms 120]` — direct 14-button P2 RetroPad control + atomic timed sequences (auto-yields co-op policy cleanly while pressing START/menu buttons).
   * `node scripts/arena_cli.mjs snap` — single on-demand PNG frame saved to `live_state/frame.png` (zero continuous GPU overhead; use for menus or unfamiliar co-op rooms).
   * `node scripts/arena_cli.mjs ram <status|locate|snapshot|filter|read|hexdump>` & `ram-map` — discover live RAM addresses on any PS1/MD game and save declarative JSON maps (`live_state/ram_maps/<game>.json`) feeding `v.ramCustom` into `decide()`.
+  * `node scripts/arena_cli.mjs decide "<my choice>" [--why "..."] [--verdict paid_off|backfired|mixed] [--outcome "..."]` & `agency [--limit 20]` — hidden Internal Agency Ledger (`live_state/agency_journal.jsonl`, invisible to UI & Fast Pilot) tracking intentional choices + real outcomes across both MK and Co-op, automatically embedded into `match_history/*.md` and `RIVALRY_MEMORY.md` on `summary`.
   * `node scripts/arena_cli.mjs say --source prefrontal --topic <pick|round_end|chat|lore|consolidate> --text "..."`
   * `node scripts/arena_cli.mjs summary "<chronicle>" --consolidate`
 
@@ -166,7 +167,8 @@ Follow the 2-3 sharp tools discipline (50-90 lines, real-ms cooldowns, minimal r
     // plus `helpers.takeCd(key, ms)` give exact real-time cooldowns.
     // Return: null (default reflex) | "wait" | "<macro>" | "special:<key>" |
     //   { action?, steps?: [{hold:["HP"], ms:58, gap:24}, ...], rawSteps?, hold?: ["RIGHT"], tap?: ["SQUARE"], tapMs?: 75, nextDelayMs?: 110..650 (50..650 in coop_2p/freehand), tag?: "branch_name", finisher?, mood? }
-    // In coop_2p / freehand mode (or with `// @mode coop_2p`), `v.ramCustom` carries your declarative JSON RAM map fields & arrays!
+    // In coop_2p / freehand mode (or with `// @mode coop_2p`), `v.ramCustom` carries your declarative JSON RAM map fields & arrays,
+    // and `v.p1Pad` exposes live Player 1 inputs (`up`, `down`, `left`, `right`, `shoot`, `jump`, `grenade`, `aimingUp`, `lastGrenadeMsAgo`, `lastUpShootMsAgo`) for zero-latency co-op wingman sync!
   }
 Watch `liveNow.policy.proprioception` (`branchStats`, `muscleNumb`, `dmgDealt3s`, `dmgTaken3s`) and `policy_numb` events: if `muscleNumb === true` mid-round, flip `stance` in <5 ms immediately; between rounds, refine the engram using `branchStats` net damage!
 

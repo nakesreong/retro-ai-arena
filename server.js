@@ -13,6 +13,7 @@ const {
   listBiosFiles
 } = require("./server/roms");
 const { DossierStore } = require("./server/dossier_store");
+const { AgencyLedger } = require("./server/agency_ledger");
 const { ArenaEventBus, classifyPlayerChatRoute } = require("./server/event_bus");
 const { queryCortex } = require("./server/cortex_proxy");
 const { VoiceBridge } = require("./server/voice_bridge");
@@ -42,6 +43,7 @@ const dossierStore = new DossierStore({
   historyDir: HISTORY_DIR,
   localPersonaDir: LOCAL_PERSONA_DIR
 });
+const agencyLedger = new AgencyLedger({ liveDir: LIVE_DIR });
 const voiceBridge = new VoiceBridge({ rootDir: ROOT_DIR });
 
 const wsClients = new Set();
@@ -265,6 +267,14 @@ function sanitizeFighterSlug(fighterId) {
     .slice(0, 40);
 }
 
+function romNameToPolicySlug(romName) {
+  const base = String(romName || "")
+    .replace(/\.[^.]+$/, "")
+    .replace(/\s*(\([^)]*\)|\[[^\]]*\])/g, " ")
+    .trim();
+  return sanitizeFighterSlug(base);
+}
+
 function parsePolicySourceMetadata(rawCode, overrides = {}) {
   const code = String(rawCode || "").trim();
   const meta = {
@@ -390,16 +400,28 @@ function applyActivePolicy(spec, { say = "" } = {}) {
     sourceKind: activePolicyPayload.sourceKind,
     secret: activePolicyPayload.secret
   });
+  agencyLedger.recordDecision({
+    kind: "policy_author",
+    decision: `Armed ${activePolicyPayload.sourceKind === "engram" ? "engram" : "policy"} "${activePolicyPayload.name}"${activePolicyPayload.fighter ? ` (${activePolicyPayload.fighter})` : ""}`,
+    rationale: activePolicyPayload.intent || activePolicyPayload.gameplan || activePolicyPayload.learnedFrom || "",
+    latestState,
+    contextExtra: { stance: activePolicyPayload.stance, policyName: activePolicyPayload.name },
+    auto: true
+  });
   return { ok: true, delivered, policy: activePolicyPayload };
 }
 
-function applyActiveStance({ stance, patch = null, voiceMask = undefined, say = "" } = {}) {
+function applyActiveStance({ stance, patch = null, voiceMask = undefined, say = "", rationale = "" } = {}) {
   if (!activePolicyPayload) {
     return { ok: false, error: "No active combat policy to switch stance on" };
   }
   const cleanStance = String(stance || "").trim().slice(0, 40);
   if (!cleanStance) {
     return { ok: false, error: "Missing 'stance' name" };
+  }
+  const prevStance = activePolicyPayload.stance || "default";
+  if (prevStance !== cleanStance) {
+    agencyLedger.resolveStanceTransition({ prevStance, nextStance: cleanStance, latestState });
   }
   activePolicyPayload.stance = cleanStance;
   if (voiceMask !== undefined) {
@@ -419,6 +441,16 @@ function applyActiveStance({ stance, patch = null, voiceMask = undefined, say = 
     fighter: activePolicyPayload.fighter,
     stance: cleanStance
   });
+  if (prevStance !== cleanStance) {
+    agencyLedger.recordDecision({
+      kind: "stance_switch",
+      decision: `Switched stance from "${prevStance}" to "${cleanStance}" (${activePolicyPayload.name})`,
+      rationale: String(rationale || "").trim() || (patch ? `patch=${JSON.stringify(patch).slice(0, 120)}` : ""),
+      latestState,
+      contextExtra: { stance: cleanStance, prevStance, policyName: activePolicyPayload.name },
+      auto: true
+    });
+  }
   return { ok: true, delivered, stance: cleanStance, policy: buildCortexActivePolicyCard(activePolicyPayload) };
 }
 
@@ -806,7 +838,7 @@ const server = http.createServer(async (req, res) => {
     const agentStatus = eventBus.getAgentStatus();
     return sendJson(res, 200, {
       name: "Retro AI Arena",
-      version: "27.0",
+      version: "27.1",
       port: PORT,
       lanIps: getLanIps(),
       wsClients: wsClients.size,
@@ -819,6 +851,7 @@ const server = http.createServer(async (req, res) => {
       romsCount: listLocalRoms(ROMS_DIR).length,
       engramsCount: listFighterEngrams().length,
       ramMapsCount: listRamMaps().length,
+      agencyDecisionsCount: agencyLedger.getSummary({ limit: 1 }).stats.total,
       sessionMode: latestState.sessionMode || "fighting_2p",
       skillsCount: Object.keys(dossierStore.fighterSkills?.fighters || {}).length,
       agentActive: agentStatus.agentActive,
@@ -1087,6 +1120,7 @@ const server = http.createServer(async (req, res) => {
         if (p1Skill || p2Skill) {
           payload.activeFighterSkills = { p1: p1Skill, p2: p2Skill };
         }
+        payload.agencySummary = agencyLedger.getSummary({ limit: 6 });
       } else {
         payload.stateUnchanged = true;
       }
@@ -1223,6 +1257,15 @@ const server = http.createServer(async (req, res) => {
         saved = saveRamMapFile(body.slug || mapDef.slug || mapDef.name, mapDef);
       }
       const applied = applyActiveRamMap(mapDef);
+      agencyLedger.recordDecision({
+        kind: "ram_map",
+        decision: `Loaded declarative RAM map "${mapDef.name || "custom"}"`,
+        rationale: mapDef.romMatch ? `romMatch=${mapDef.romMatch}` : "",
+        latestState,
+        auto: true,
+        verdict: "noted",
+        outcomeSummary: `fields=${Object.keys(mapDef.fields || {}).length}, arrays=${Object.keys(mapDef.arrays || {}).length}`
+      });
       return sendJson(res, 200, {
         ...applied,
         savedFile: saved ? saved.relPath : null,
@@ -1250,15 +1293,65 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { entries: dossierStore.readRecentMatchLog(limit) });
   }
 
+  // Hidden Internal Agency Ledger endpoints (Tier 2 Prefrontal / IDE agent only — never sent to browser or Fast Pilot)
+  if (req.method === "GET" && pathname === "/api/agency/journal") {
+    const limit = Math.min(80, Math.max(5, Number(reqUrl.searchParams.get("limit") || 25)));
+    return sendJson(res, 200, {
+      ok: true,
+      journalFile: "live_state/agency_journal.jsonl",
+      ...agencyLedger.getSummary({ limit })
+    });
+  }
+
+  if (req.method === "POST" && pathname === "/api/agency/decision") {
+    try {
+      eventBus.noteAgentActivity();
+      const body = await readJsonBody(req);
+      if (body.resolveId || body.resolve === true) {
+        const resolved = agencyLedger.resolveDecision(body.resolveId || null, {
+          verdict: body.verdict || "noted",
+          summary: body.outcome || body.summary || ""
+        });
+        if (!resolved) return sendJson(res, 404, { ok: false, error: "No matching open decision to resolve" });
+        dossierStore.persistRivalryMemoryMd(null, agencyLedger.formatMarkdownLines({ limit: 6 }));
+        return sendJson(res, 200, { ok: true, entry: resolved });
+      }
+      if (!body.decision || !String(body.decision).trim()) {
+        return sendJson(res, 400, { ok: false, error: "Missing 'decision' text" });
+      }
+      const entry = agencyLedger.recordDecision({
+        kind: body.kind || "reflection",
+        decision: body.decision,
+        rationale: body.rationale || body.why || "",
+        latestState,
+        auto: false,
+        verdict: body.verdict || null,
+        outcomeSummary: body.outcome || null
+      });
+      dossierStore.persistRivalryMemoryMd(null, agencyLedger.formatMarkdownLines({ limit: 6 }));
+      return sendJson(res, 200, { ok: true, entry });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
   if (req.method === "POST" && pathname === "/api/match/summary") {
     try {
       const body = await readJsonBody(req);
+      const sessionAgency = agencyLedger.formatMarkdownLines({
+        limit: 16,
+        sinceMs: agencyLedger.sessionStartedAtMs - 60000
+      });
+      const agencyLines = sessionAgency.length
+        ? sessionAgency
+        : agencyLedger.formatMarkdownLines({ limit: 8 });
       const saved = dossierStore.saveMatchSummary({
         latestState,
         summary: body.summary || "",
-        consolidate: Boolean(body.consolidate)
+        consolidate: Boolean(body.consolidate),
+        agencyLines
       });
-      return sendJson(res, 200, { ok: true, ...saved });
+      return sendJson(res, 200, { ok: true, agencyDecisionsAttached: agencyLines.length, ...saved });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }
@@ -1298,7 +1391,8 @@ const server = http.createServer(async (req, res) => {
         stance: body.stance,
         patch: body.patch || null,
         voiceMask: body.voiceMask,
-        say: body.say || ""
+        say: body.say || "",
+        rationale: body.rationale || body.why || ""
       });
       if (!resObj.ok) return sendJson(res, 400, resObj);
       return sendJson(res, 200, { ...resObj, liveNow: buildLiveNowSnapshot() });
@@ -1445,6 +1539,39 @@ const server = http.createServer(async (req, res) => {
       } else if (cmd.type === "set_mode" && ["fighting_2p", "coop_2p", "freehand"].includes(String(cmd.mode || "").toLowerCase())) {
         latestState.sessionMode = String(cmd.mode).toLowerCase();
         dossierStore.persistLiveState(latestState);
+        agencyLedger.recordDecision({
+          kind: "mode_switch",
+          decision: `Switched session mode to ${latestState.sessionMode}`,
+          rationale: cmd.rationale || cmd.say || "",
+          latestState,
+          auto: true,
+          verdict: "noted",
+          outcomeSummary: `Active mode: ${latestState.sessionMode}`
+        });
+      } else if (cmd.type === "pick_fighter" && cmd.fighter) {
+        agencyLedger.recordDecision({
+          kind: "pick_fighter",
+          decision: `Chose fighter "${cmd.fighter}"${latestState.p1Fighter ? ` vs ${latestState.p1Fighter}` : ""}`,
+          rationale: cmd.rationale || cmd.say || "",
+          latestState,
+          auto: true
+        });
+      } else if (cmd.type === "finisher") {
+        agencyLedger.recordDecision({
+          kind: "finisher",
+          decision: `Commanded finisher (${cmd.finisherKind || cmd.kind || "auto"})`,
+          rationale: cmd.say || "",
+          latestState,
+          auto: true
+        });
+      } else if ((cmd.type === "set_gambit" || cmd.type === "gambit") && cmd.id) {
+        agencyLedger.recordDecision({
+          kind: "gambit",
+          decision: `Armed gambit "${cmd.id}"`,
+          rationale: cmd.note || cmd.taunt || "",
+          latestState,
+          auto: true
+        });
       } else if (cmd.type === "tune_reflex" && cmd.tuning) {
         dossierStore.saveReflexTuning(cmd.tuning);
       }
@@ -1672,6 +1799,17 @@ wss.on("connection", (ws) => {
           p1Wins,
           p2Wins
         });
+        if (!rec.isTowerCpu) {
+          agencyLedger.resolveRoundOutcome({
+            winner,
+            matchWinner: rec.matchWinner,
+            p1Hp,
+            p2Hp,
+            p1Fighter: latestState.p1Fighter,
+            p2Fighter: latestState.p2Fighter,
+            policy: latestState.policy || null
+          });
+        }
         dossierStore.appendMatchLog({
           event: "round_end",
           winner,
@@ -1765,7 +1903,7 @@ wss.on("connection", (ws) => {
         ) {
           maybeAutoLoadFighterEngram(evPayload.p2Fighter);
         }
-        // Sync sessionMode & auto-load matching declarative RAM map on ROM boot (v27.0)
+        // Sync sessionMode, auto-load matching RAM map & game-level Co-op/Freehand engram on ROM boot (v27.1)
         if (evType === "rom_loaded") {
           if (evPayload.sessionMode) latestState.sessionMode = evPayload.sessionMode;
           const matchedMap = findMatchingRamMap(evPayload.romName, evPayload.system);
@@ -1774,6 +1912,18 @@ wss.on("connection", (ws) => {
           } else if (activeRamMap) {
             applyActiveRamMap(null);
           }
+          if ((evPayload.sessionMode || latestState.sessionMode) !== "fighting_2p" && evPayload.romName) {
+            const gameSlug = romNameToPolicySlug(evPayload.romName);
+            if (gameSlug) maybeAutoLoadFighterEngram(gameSlug);
+          }
+        }
+        if (evType === "p2_finisher_attempt") {
+          agencyLedger.resolveFinisherOutcome({
+            success: evPayload.ok !== false,
+            kind: evPayload.kind || "fatality",
+            fighter: evPayload.fighter || latestState.p2Fighter,
+            moveName: evPayload.name || null
+          });
         }
         if (evType === "session_mode_changed" && evPayload.mode) {
           latestState.sessionMode = String(evPayload.mode);

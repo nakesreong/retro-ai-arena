@@ -26,6 +26,8 @@ function parseMoveNotationTokens(inputStr = "") {
 export class CombatTelemetry {
   constructor() {
     this.heldActions = new Set();
+    this.lastActionAt = {};
+    this.sessionMode = "fighting_2p";
     this.lastSpecialAt = {};
     this.roundNumber = 1;
     this.wasInMatch = false;
@@ -41,6 +43,53 @@ export class CombatTelemetry {
     this.lastRamP1Action = 0;
     this.lastAnyRamSpecialAt = -Infinity;
     this.resetRound();
+  }
+
+  setSessionMode(mode) {
+    if (mode === "fighting_2p" || mode === "coop_2p" || mode === "freehand") {
+      this.sessionMode = mode;
+      if (mode !== "fighting_2p") {
+        this.pendingSpecialCandidate = null;
+        this.recentSpecials = [];
+      }
+    }
+  }
+
+  getP1PadSnapshot(now = performance.now()) {
+    const held = Array.from(this.heldActions);
+    const up = this.heldActions.has("UP");
+    const down = this.heldActions.has("DOWN");
+    const left = this.heldActions.has("LEFT");
+    const right = this.heldActions.has("RIGHT");
+    const shoot = this.heldActions.has("HP");     // PS1 Square (Metal Slug shoot / Diablo primary)
+    const jump = this.heldActions.has("LP");      // PS1 Cross (Metal Slug jump / Diablo action)
+    const grenade = this.heldActions.has("LK");   // PS1 Circle (Metal Slug grenade / Diablo spell)
+    const triangle = this.heldActions.has("HK");  // PS1 Triangle
+    const msAgo = (k) => (this.lastActionAt[k] !== undefined ? Math.max(0, Math.round(now - this.lastActionAt[k])) : 999999);
+    const upShootMs = up && shoot ? 0 : msAgo("UP_SHOOT");
+    return {
+      held,
+      up,
+      down,
+      left,
+      right,
+      shoot,
+      jump,
+      grenade,
+      square: shoot,
+      cross: jump,
+      circle: grenade,
+      triangle,
+      l1: this.heldActions.has("BLK"),
+      l2: this.heldActions.has("RUN"),
+      moving: up || down || left || right,
+      aimingUp: up && (shoot || msAgo("HP") < 600),
+      lastShootMsAgo: msAgo("HP"),
+      lastJumpMsAgo: msAgo("LP"),
+      lastGrenadeMsAgo: msAgo("LK"),
+      lastUpShootMsAgo: upShootMs,
+      lastMoveMsAgo: Math.min(msAgo("UP"), msAgo("DOWN"), msAgo("LEFT"), msAgo("RIGHT"))
+    };
   }
 
   setFighter(fighterQuery, romName = "") {
@@ -115,6 +164,10 @@ export class CombatTelemetry {
     if (!action) return;
     const now = performance.now();
     this.heldActions.add(action);
+    this.lastActionAt[action] = now;
+    if ((action === "HP" && this.heldActions.has("UP")) || (action === "UP" && this.heldActions.has("HP"))) {
+      this.lastActionAt.UP_SHOOT = now;
+    }
     this.inputRing.push({ t: now, action });
     if (this.inputRing.length > 24) this.inputRing.shift();
 
@@ -123,6 +176,9 @@ export class CombatTelemetry {
     else if (action === "BLK") this.stats.blocks++;
     else if (action === "UP") this.stats.jumps++;
     else if (action === "RUN") this.stats.runs++;
+
+    // v27.1: Never emit phantom fighting special moves (e.g. Kung Lao uppercut) during Co-op / Freehand games!
+    if (this.sessionMode !== "fighting_2p") return;
 
     const detected = this._detectSpecialAttempt(now);
     if (!detected) return;
@@ -219,6 +275,8 @@ export class CombatTelemetry {
 
   update(vision, partner, ram = null) {
     const now = performance.now();
+    const nextMode = partner?.sessionMode || vision?.sessionMode || this.sessionMode || "fighting_2p";
+    if (nextMode !== this.sessionMode) this.setSessionMode(nextMode);
     this.p1FacesRight = vision.p2FacesLeft !== false;
     this.ramVerifiedMode = Boolean(ram?.supported);
     this.inLiveFight = Boolean(ram?.supported ? ram.inFight : vision.inMatch);
@@ -238,7 +296,7 @@ export class CombatTelemetry {
     }
 
     // Direct Emulator RAM Verification: confirm P1 specials ONLY when p1_proc->p_action actually executes!
-    if (ram?.supported && ram.inFight && !vision.screenStatic && ram.p1Human) {
+    if (this.sessionMode === "fighting_2p" && ram?.supported && ram.inFight && !vision.screenStatic && ram.p1Human) {
       const act = ram.p1Action || 0;
       const actInfo = ram.p1ActionInfo;
       if (this.pendingSpecialCandidate && now - this.pendingSpecialCandidate.atMs > 540) {
@@ -331,6 +389,7 @@ export class CombatTelemetry {
       p1BlockingNow: this.heldActions.has("BLK"),
       p1RunningNow: this.heldActions.has("RUN"),
       p1JumpedRecently: this.inputRing.some((x) => x.action === "UP" && now - x.t < 1200),
+      p1Pad: this.getP1PadSnapshot(now),
       p1RecentInputs: recentActions,
       p1SpecialsSeen: this.recentSpecials.slice(-4).map(({ name, nameRu, key, fighter, verified, ramAction, at }) => ({
         name,

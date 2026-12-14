@@ -3,7 +3,7 @@ name: retro_ai_arena_partner
 description: Play classic Sega Mega Drive & PlayStation 1 fighting and 2-player co-op games live on Player 2 with your human coding partner via Retro AI Arena's localhost bridge, featuring a three-tier cascaded brain, symmetric 14-button P2 RetroPad, universal WASM RAM scanner/maps, on-demand snapshots, and cross-session RIVALRY_MEMORY.md persistence.
 ---
 
-# Retro AI Arena — Live AI Partner Skill (v27 Universal Console Freehand)
+# Retro AI Arena — Live AI Partner Skill (v27.1 Co-op Wingman Sync & Agency Ledger)
 
 Use this skill whenever your user wants to take a break and play a classic 16-bit or 32-bit fighting or 2-player co-op game (**Mortal Kombat Trilogy**, **UMKT**, **Tekken**, **Metal Slug X**, **PS1 Diablo**, **Streets of Rage**, **TMNT**, **Contra**, etc.) running locally at `http://localhost:8765`.
 
@@ -97,8 +97,9 @@ node scripts/arena_cli.mjs triage --seq 43 --action escalate --reason "strategy_
 # Tune Cerebellum reflex weights live
 node scripts/arena_cli.mjs tune '{"crouchPunishBias":0.78,"antiAirAggression":1.15,"specialFrequency":1.1,"notes":"Favor crouch-block uppercut vs sweeps."}'
 
-# Universal Co-op / Freehand controls (v27.0)
+# Universal Co-op / Freehand controls & Hidden Agency Ledger (v27.1)
 node scripts/arena_cli.mjs mode coop_2p
+node scripts/arena_cli.mjs pad seq "LEFT:120:150,CROSS:160"
 node scripts/arena_cli.mjs pad hold RIGHT
 node scripts/arena_cli.mjs pad press SQUARE --ms 90
 node scripts/arena_cli.mjs pad release
@@ -107,9 +108,11 @@ node scripts/arena_cli.mjs ram locate
 node scripts/arena_cli.mjs ram snapshot --type u16 --op eq --val 100
 node scripts/arena_cli.mjs ram filter --op dec
 node scripts/arena_cli.mjs ram-map --file live_state/ram_maps/metal_slug_x.json --save
+node scripts/arena_cli.mjs decide "Switched to anti_net stance against Cyrax" --why "3 green nets in a row" --verdict paid_off --outcome "Jumped over net into 4-hit dial combo"
+node scripts/arena_cli.mjs agency --limit 15
 
 # Save a match chronicle to live_state/match_history/ and update live_state/RIVALRY_MEMORY.md
 node scripts/arena_cli.mjs summary "Great 2-1 set in MK Trilogy — Sub-Zero freeze reads were sharp." --consolidate
 ```
 
-All commands also map directly to HTTP endpoints on `http://localhost:8765`: `GET /api/info`, `GET /api/state`, `GET /api/dossier`, `GET /api/telemetry`, `GET /api/events/wait`, `GET /api/policies`, `GET/POST/DELETE /api/policy`, `POST /api/policy/stance`, `GET/POST /api/skills`, `POST /api/frame/capture`, `GET /api/ram/maps`, `POST /api/ram/map`, `POST /api/ram/scan`, `POST /api/partner/command`, `POST /api/chat/triage`, `POST /api/cortex/board`, `POST /api/reflex/tuning`, and `POST /api/match/summary`.
+All commands also map directly to HTTP endpoints on `http://localhost:8765`: `GET /api/info`, `GET /api/state`, `GET /api/dossier`, `GET /api/telemetry`, `GET /api/events/wait`, `GET /api/policies`, `GET/POST/DELETE /api/policy`, `POST /api/policy/stance`, `GET/POST /api/skills`, `POST /api/frame/capture`, `GET /api/ram/maps`, `POST /api/ram/map`, `POST /api/ram/scan`, `GET /api/agency/journal`, `POST /api/agency/decision`, `POST /api/partner/command`, `POST /api/chat/triage`, `POST /api/cortex/board`, `POST /api/reflex/tuning`, and `POST /api/match/summary`.

@@ -61,6 +61,7 @@ class DossierStore {
     fs.mkdirSync(localPersonaDir, { recursive: true });
 
     this.cachedPersona = { mtimeMs: 0, data: null };
+    this.lastAgencyLines = [];
     this.stateVersion = 1;
     this.reflexTuning = this.loadReflexTuning();
     this.fighterSkills = this.loadFighterSkills();
@@ -346,13 +347,16 @@ class DossierStore {
     this.persistRivalryMemoryMd();
   }
 
-  persistRivalryMemoryMd(lastSummaryText = null) {
+  persistRivalryMemoryMd(lastSummaryText = null, agencyLines = null) {
     try {
       if (lastSummaryText) {
         this.dossier.lastChronicle = {
           ts: new Date().toISOString(),
           text: String(lastSummaryText).slice(0, 700)
         };
+      }
+      if (Array.isArray(agencyLines)) {
+        this.lastAgencyLines = agencyLines.slice(-8);
       }
       const d = this.dossier;
       const p1 = d.playerName || "Player 1";
@@ -407,6 +411,11 @@ class DossierStore {
       if (highlights.length > 0) {
         lines.push(``, `## Recent Highlights`);
         for (const h of highlights) lines.push(`- ${h.text}`);
+      }
+
+      if (this.lastAgencyLines && this.lastAgencyLines.length > 0) {
+        lines.push(``, `## Recent Agency Decisions (My Choices & Outcomes)`);
+        for (const aLine of this.lastAgencyLines.slice(-6)) lines.push(aLine);
       }
 
       if (d.lastChronicle?.text) {
@@ -640,13 +649,15 @@ class DossierStore {
     this.persistDossier();
   }
 
-  saveMatchSummary({ latestState, summary = "", consolidate = false }) {
+  saveMatchSummary({ latestState, summary = "", consolidate = false, agencyLines = [] }) {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const outPath = path.join(this.historyDir, `match_${stamp}.md`);
     const ms = this.dossier.matchScore || { p1: 0, p2: 0 };
-    const md = [
+    const cleanAgency = Array.isArray(agencyLines) ? agencyLines.filter(Boolean) : [];
+    const mdParts = [
       `# Match Chronicle — ${new Date().toISOString()}`,
       `- **ROM:** ${latestState.romName || "unknown"} (${latestState.system || "md"})`,
+      `- **Session Mode:** ${latestState.sessionMode || "fighting_2p"}`,
       `- **Players:** ${latestState.playerName || "Player 1"} vs ${latestState.partnerName || "Partner AI"}`,
       `- **Match Score (Sets Won):** ${ms.p1} : ${ms.p2} (matches: ${this.dossier.matchesPlayed || 0})`,
       `- **Round Score (All-Time):** ${this.dossier.seriesScore.p1} : ${this.dossier.seriesScore.p2} (draws: ${this.dossier.seriesScore.draws}, rounds: ${this.dossier.roundsPlayed || 0})`,
@@ -656,12 +667,16 @@ class DossierStore {
       "## Agent Notes & Highlights",
       summary || "(no summary provided)",
       ""
-    ].join("\n");
+    ];
+    if (cleanAgency.length > 0) {
+      mdParts.push("## Agency Ledger (My Decisions & Outcomes)", ...cleanAgency, "");
+    }
+    const md = mdParts.join("\n");
     writeAtomicSynced(outPath, md, false);
     if (consolidate) {
       this.dossier.consolidation = this.createEmptyConsolidation();
     }
-    this.persistRivalryMemoryMd(summary || "");
+    this.persistRivalryMemoryMd(summary || "", cleanAgency);
     this.persistDossier();
     this.appendMatchLog({
       event: "match_summary_saved",

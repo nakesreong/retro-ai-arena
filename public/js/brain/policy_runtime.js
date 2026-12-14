@@ -530,6 +530,7 @@ export class PolicyRuntime {
       ramActive: Boolean(vision.ramActive),
       ramScreen: vision.ramScreen || null,
       ramCustom: vision.ramCustom || null,
+      p1Pad: vision.p1Pad || tel?.p1Pad || null,
       sessionMode: vision.sessionMode || "fighting_2p",
       inMatch: Boolean(vision.inMatch),
       phase: vision.phase || "OUT_OF_MATCH",

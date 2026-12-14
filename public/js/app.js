@@ -251,6 +251,7 @@ const partner = new PartnerBrain({
   onSessionModeChange: (mode) => {
     const sel = $("sel-session-mode");
     if (sel) sel.value = mode;
+    telemetry.setSessionMode(mode);
   },
   onFightersChange: ({ p1Id, p1Name, p2Id, source }) => {
     if (p1Id) p1FighterId = p1Id;
@@ -834,6 +835,7 @@ function onVisionTick() {
   hudP1Val.textContent = v.inMatch ? `${v.p1Hp}%` : "--";
   hudP2Val.textContent = v.inMatch ? `${v.p2Hp}%` : "--";
 
+  v.p1Pad = telemetry.getP1PadSnapshot(now);
   const activeSession = ram.supported ? ram.p1Human || ram.p2Human : p1ActiveInSession;
   partner.tick(v, lastTelemetryPacket, activeSession);
   const telPacket = telemetry.update(v, partner, ram);

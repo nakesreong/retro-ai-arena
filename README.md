@@ -13,7 +13,7 @@ Built natively for **Google Antigravity** (and portable to **Claude Code**, **Op
 - **Human-Like Timing & Motor Control (Not 5-Second LLM Lag, Not 0-Frame Cheating):** Just like a human player does not consciously deliberate over every single thumb press at 60 fps, the reasoning model does not burn an LLM call on every button. Instead, it writes, evaluates, and refines its own procedural muscle-memory scripts using live per-move damage ROI (`branchStats`) and `muscleNumb` proprioception — while the local motor loop enforces a fair human reaction floor (`~120–145 ms` perceptual + decision latency, with interruptible footwork) rather than 1995 arcade 0-frame input reading.
 - **Two-Speed Live Arena Chat & Voice — Zero Latency, Zero Spoilers:** A lightweight fast contour (`flash_lite` / `haiku`) reacts to verified specials, big swings, and finishers in `< 1s` inside the live arena chat (plus optional Hold-V local Whisper Push-to-Talk and Gemini Flash TTS), while the reasoning contour handles deeper banter, strategy shifts, and match chronicles. Secret fight plans are physically masked from the fast contour so banter never leaks your partner's trap.
 - **Mutual Learning & Cross-Session Memory:** Your partner remembers your best-of-3 match score (`matchScore`), round history (`RIVALRY_MEMORY.md`), what it learned from your playstyle vs. its own discoveries (`fighter_skills.json`, including opponent `counterPlan` notes), and brings that context back into your coding sessions.
-- **Universal Console Freehand & 2P Co-op Symmetry (v27.0):** Beyond 2D fighters, Player 2 has full console symmetry across all 14 physical RetroPad buttons (`D-Pad + Square/Cross/Circle/Triangle + L1/R1/L2/R2 + Start/Select`), dual-thumb continuous `hold` + simultaneous `tap` control (e.g., holding `RIGHT` while tapping jump/shoot in *Metal Slug X* or clearing dungeons together in *PS1 Diablo*), a bidirectional session-mode switch (`fighting_2p` / `coop_2p` / `freehand`) usable by both Player 1 and Player 2, on-demand single-frame snapshots (`arena_cli.mjs snap`, zero background GPU readbacks), and a universal PS1/MD WASM RAM scanner + declarative JSON RAM maps (`live_state/ram_maps/*.json`).
+- **Universal Console Freehand, Co-op Wingman Sync & Hidden Agency Ledger (v27.1):** Beyond 2D fighters, Player 2 has full console symmetry across all 14 physical RetroPad buttons (`D-Pad + Square/Cross/Circle/Triangle + L1/R1/L2/R2 + Start/Select`), dual-thumb continuous `hold` + simultaneous `tap` control, sequential `pad seq` macros, live `v.p1Pad` input mirroring (zero-latency anti-air / heavy-grenade / formation sync with Player 1), a bidirectional session-mode switch (`fighting_2p` / `coop_2p` / `freehand`), on-demand single-frame snapshots (`arena_cli.mjs snap`, zero background GPU readbacks), and a universal PS1/MD WASM RAM scanner + declarative JSON RAM maps (`live_state/ram_maps/*.json`). Across BOTH fighting and co-op games, a hidden **Internal Agency Ledger** (`live_state/agency_journal.jsonl`, invisible to browser and Tier 1 Fast Pilot) records Tier 2 Prefrontal's intentional decisions ("I chose X because Y"), pairs them with real outcomes (round win/loss, HP swings, `branchStats` ROI, stance performance), and attaches them to `match_history/*.md` & `RIVALRY_MEMORY.md` for genuine first-person memory resonance.
 - **Zero-GPU-Readback Stability & Mobile PWA:** Runs locally in-browser via Libretro WASM (`genesis_plus_gx` + `pcsx_rearmed`), reads emulator memory in `< 0.05 ms` without stalling WebGL, and installs as an offline touchscreen PWA over your local Wi-Fi.
 
 ---
@@ -205,8 +205,9 @@ node scripts/arena_cli.mjs cmd '{"type":"show_move","validOnlyInPhase":"IN_ROUND
 # Calibrate Cerebellum reflex weights after reviewing match telemetry
 node scripts/arena_cli.mjs tune '{"crouchPunishBias":0.78,"antiAirAggression":1.15,"notes":"Punish low sweep strings."}'
 
-# Universal Co-op / Freehand controls (v27.0): mode switch, direct 14-button P2 pad, on-demand snap & live RAM scanner
+# Universal Co-op / Freehand controls & Hidden Agency Ledger (v27.1)
 node scripts/arena_cli.mjs mode coop_2p
+node scripts/arena_cli.mjs pad seq "LEFT:120:150,CROSS:160"
 node scripts/arena_cli.mjs pad hold RIGHT
 node scripts/arena_cli.mjs pad press SQUARE --ms 90
 node scripts/arena_cli.mjs pad release
@@ -215,6 +216,8 @@ node scripts/arena_cli.mjs ram locate
 node scripts/arena_cli.mjs ram snapshot --type u16 --op eq --val 100
 node scripts/arena_cli.mjs ram filter --op dec
 node scripts/arena_cli.mjs ram-map --file live_state/ram_maps/metal_slug_x.json --save
+node scripts/arena_cli.mjs decide "Anchored left flank in boss_burn instead of chasing right" --why "Avoid Iron Nokana flamethrower" --verdict paid_off --outcome "Held screen through P1 Continue and cleared Mission 1"
+node scripts/arena_cli.mjs agency --limit 15
 
 # Persist a match chronicle to live_state/match_history/ and update live_state/RIVALRY_MEMORY.md
 node scripts/arena_cli.mjs summary "2-1 set in MK Trilogy — Sub-Zero freeze reads held up under pressure." --consolidate
@@ -234,7 +237,9 @@ node scripts/arena_cli.mjs summary "2-1 set in MK Trilogy — Sub-Zero freeze re
 | `GET /api/ram/maps` | List declarative JSON RAM maps stored in `live_state/ram_maps/` and report the active map |
 | `POST /api/ram/map` | Load, save (`save: true`), or clear (`clear: true`) a declarative JSON RAM map for any PS1/MD game |
 | `POST /api/ram/scan` | Live WASM RAM scanner RPC (`status`, `locate`, `snapshot`, `filter`, `read`, `hexdump`) for discovering addresses |
-| `POST /api/partner/command` | Send live commands (`say`, `set_mode`, `pad_press`, `pad_hold`, `pad_release`, `claim_p2`, `pick_fighter`, `set_policy`, `clear_policy`, `finisher`, `set_gambit`, `show_move`, `hold_still`, `pause`, `set_flow`, `tactic`, `load_rom`, `macro`, `press`) with optional `validOnlyInPhase` guard |
+| `GET /api/agency/journal` | Read Tier 2 Prefrontal's hidden Internal Agency Ledger (`live_state/agency_journal.jsonl`: decisions + resolved outcomes) |
+| `POST /api/agency/decision` | Record or resolve a first-person decision/outcome entry attached to match chronicles on consolidation |
+| `POST /api/partner/command` | Send live commands (`say`, `set_mode`, `pad_press`, `pad_hold`, `pad_release`, `pad_seq`, `claim_p2`, `pick_fighter`, `set_policy`, `clear_policy`, `finisher`, `set_gambit`, `show_move`, `hold_still`, `pause`, `set_flow`, `tactic`, `load_rom`, `macro`, `press`) with optional `validOnlyInPhase` guard |
 | `GET /api/policies` | List all persistent per-fighter motor engrams in `live_state/policies/` with parsed human-readable gameplans |
 | `GET/POST/DELETE /api/policy` | Inspect, hot-load, save (`saveFighter: true`), or clear a Freehand sandboxed JS combat engram/policy |
 | `POST /api/policy/stance` | Switch `mem.stance` (and optional `patch` / `voiceMask`) mid-round in `< 5 ms` without recompiling JS |
@@ -257,6 +262,7 @@ retro-ai-arena/
 ├── server/
 │   ├── event_bus.js               # Corpus Callosum bus, recentChat, cortexBoard & anti-echo gate
 │   ├── dossier_store.js           # Crash-safe fsync match/round scores, tuning & RIVALRY_MEMORY.md
+│   ├── agency_ledger.js           # Hidden decision-outcome journal (efference copy for resonance memory)
 │   ├── cortex_proxy.js            # Optional Google Gemini API / OpenAI-compatible proxy
 │   ├── voice_bridge.js            # Local Whisper STT worker bridge & Gemini Flash TTS proxy
 │   └── roms.js                    # Local ROM/BIOS discovery & LAN helpers

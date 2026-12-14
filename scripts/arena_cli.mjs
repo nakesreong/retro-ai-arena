@@ -88,12 +88,14 @@ Usage:
   node scripts/arena_cli.mjs policy [--file <path> | --code '<js>' | -] [--name "<name>"] [--mode <fighting_2p|coop_2p|freehand>] [--intent "<secret>"] [--mask "<voiceMask>"] [--fighter <id>] [--stance <name>] [--save] [--secret true|false] [--ttl <rounds>]
   node scripts/arena_cli.mjs policy --clear | --status
   node scripts/arena_cli.mjs policies
-  node scripts/arena_cli.mjs stance <name> [--patch '<json>'] [--mask "<voiceMask>"] [--say "<msg>"]
+  node scripts/arena_cli.mjs stance <name> [--patch '<json>'] [--mask "<voiceMask>"] [--why "<rationale>"] [--say "<msg>"]
   node scripts/arena_cli.mjs mode <fighting_2p|coop_2p|freehand> [--say "<msg>"]
-  node scripts/arena_cli.mjs pad <press|hold|release> [BTN1,BTN2,...] [--ms 120] [--merge]
+  node scripts/arena_cli.mjs pad <press|hold|release|seq> [BTN1,BTN2,... | "LEFT:120:150,CROSS:160"] [--ms 120] [--merge]
   node scripts/arena_cli.mjs snap [--width 512]
   node scripts/arena_cli.mjs ram <status|locate|snapshot|filter|read|hexdump> [--op <eq|neq|gt|lt|inc|dec|changed|unchanged|range|delta>] [--val <n>] [--min <n>] [--max <n>] [--type <u8|s8|u16|s16|u32|u16be>] [--offset <0x...>] [--len 64] [--limit 40] [--fields '<json>']
   node scripts/arena_cli.mjs ram-map [--list | --file <path> | --json '<json>' | --save | --clear]
+  node scripts/arena_cli.mjs decide "<my decision>" [--why "<rationale>"] [--kind <tactical|reflection|stance_switch|policy_author>] [--verdict <paid_off|backfired|mixed|noted>] [--outcome "<summary>"] [--resolve <id|last>]
+  node scripts/arena_cli.mjs agency [--limit 20]
   node scripts/arena_cli.mjs skills [fighter]
   node scripts/arena_cli.mjs skills --set '<json>'       (or pass - to read JSON from stdin)
   node scripts/arena_cli.mjs tune '<json>'
@@ -305,6 +307,8 @@ async function main() {
       payload.patch = JSON.parse(rawPatch);
     }
     if (flags.mask !== undefined) payload.voiceMask = String(flags.mask);
+    if (flags.why) payload.rationale = String(flags.why);
+    if (flags.rationale) payload.rationale = String(flags.rationale);
     if (flags.say) payload.say = String(flags.say);
     const resp = await httpJson("POST", "/api/policy/stance", payload);
     console.log(JSON.stringify(resp));
@@ -326,9 +330,34 @@ async function main() {
 
   if (subcmd === "pad") {
     const action = String(positional[0] || "").trim().toLowerCase();
-    if (!["press", "hold", "release"].includes(action)) {
-      console.error("Usage: node scripts/arena_cli.mjs pad <press|hold|release> [BTN1,BTN2,...] [--ms 120] [--merge]");
+    if (!["press", "hold", "release", "seq"].includes(action)) {
+      console.error("Usage: node scripts/arena_cli.mjs pad <press|hold|release|seq> [BTN1,BTN2,... | \"LEFT:120:150,CROSS:160\"] [--ms 120] [--merge]");
       process.exit(2);
+    }
+    if (action === "seq") {
+      const spec = positional.slice(1).join(",");
+      if (!spec.trim()) {
+        console.error("Usage: node scripts/arena_cli.mjs pad seq \"LEFT:120:150,CROSS:160\"");
+        process.exit(2);
+      }
+      const steps = spec
+        .split(",")
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .map((part) => {
+          const [btnPart, msPart, gapPart] = part.split(":");
+          const hold = String(btnPart || "")
+            .split("+")
+            .map((b) => b.trim().toUpperCase())
+            .filter(Boolean);
+          const step = { hold, ms: Number(msPart) || 120 };
+          if (gapPart !== undefined) step.gap = Number(gapPart) || 0;
+          return step;
+        })
+        .filter((s) => s.hold.length > 0);
+      const resp = await httpJson("POST", "/api/partner/command", { type: "pad_seq", steps });
+      console.log(JSON.stringify(resp));
+      return;
     }
     const rawBtns = positional.slice(1).join(",");
     const buttons = rawBtns
@@ -339,6 +368,36 @@ async function main() {
     if (flags.merge) body.merge = true;
     const resp = await httpJson("POST", "/api/partner/command", body);
     console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "decide") {
+    const payload = {};
+    if (flags.resolve !== undefined) {
+      payload.resolve = true;
+      if (flags.resolve !== true && flags.resolve !== "last") payload.resolveId = String(flags.resolve);
+    } else {
+      const decision = flags.text !== undefined ? String(flags.text) : positional.join(" ");
+      if (!decision.trim()) {
+        console.error("Usage: node scripts/arena_cli.mjs decide \"<my decision>\" [--why \"...\"] [--verdict paid_off|backfired|mixed] [--outcome \"...\"]");
+        process.exit(2);
+      }
+      payload.decision = decision.trim();
+    }
+    if (flags.kind) payload.kind = String(flags.kind);
+    if (flags.why) payload.rationale = String(flags.why);
+    if (flags.rationale) payload.rationale = String(flags.rationale);
+    if (flags.verdict) payload.verdict = String(flags.verdict);
+    if (flags.outcome) payload.outcome = String(flags.outcome);
+    const resp = await httpJson("POST", "/api/agency/decision", payload);
+    console.log(JSON.stringify(resp, null, 2));
+    return;
+  }
+
+  if (subcmd === "agency") {
+    const limit = flags.limit !== undefined ? Number(flags.limit) : 20;
+    const data = await httpJson("GET", `/api/agency/journal?limit=${Math.max(1, Math.min(80, limit || 20))}`);
+    console.log(JSON.stringify(data, null, 2));
     return;
   }
 

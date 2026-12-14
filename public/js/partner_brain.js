@@ -150,6 +150,7 @@ export class PartnerBrain {
     this.heldP2 = new Set();
     this.policyHeld = new Set();
     this._tapTimers = new Map();
+    this.manualPadOverrideUntil = 0;
     this.macroBusy = false;
     this.macroInterruptible = false;
     this.macroToken = 0;
@@ -664,6 +665,7 @@ export class PartnerBrain {
         if (this.policyHeld.size > 0) this._syncPolicyHold([]);
         return;
       }
+      if (now < this.manualPadOverrideUntil) return;
       if (this.macroBusy || now < this.nextThinkAt) return;
       if (this.policyRuntime.isActive()) {
         const decision = this.policyRuntime.evaluate(
@@ -1219,7 +1221,31 @@ export class PartnerBrain {
       case "pad_press":
         if (Array.isArray(cmd.buttons) && cmd.buttons.length > 0) {
           const duration = Math.min(2500, Math.max(40, Number(cmd.durationMs) || 120));
+          const wantsStart = cmd.buttons.some((b) => String(b || "").trim().toUpperCase() === "START");
+          if (this.sessionMode !== "fighting_2p") {
+            this.manualPadOverrideUntil = Math.max(this.manualPadOverrideUntil, performance.now() + duration + 180);
+            if (wantsStart && this.policyHeld.size > 0) {
+              this._syncPolicyHold([]);
+            }
+          }
           this._triggerOverlayTap(cmd.buttons, duration);
+        }
+        break;
+      case "pad_seq":
+        if (Array.isArray(cmd.steps) && cmd.steps.length > 0) {
+          const normSteps = cmd.steps
+            .slice(0, 16)
+            .map((s) => ({
+              hold: Array.isArray(s.hold) ? s.hold : Array.isArray(s.buttons) ? s.buttons : [],
+              ms: Math.min(2000, Math.max(40, Number(s.ms) || 120)),
+              gap: Math.min(2000, Math.max(0, Number(s.gap) || 120))
+            }))
+            .filter((s) => s.hold.length > 0);
+          if (normSteps.length > 0) {
+            const totalMs = normSteps.reduce((acc, s) => acc + s.ms + s.gap, 0);
+            this.manualPadOverrideUntil = Math.max(this.manualPadOverrideUntil, performance.now() + totalMs + 220);
+            await this.runSequence(normSteps);
+          }
         }
         break;
       case "pad_hold":
