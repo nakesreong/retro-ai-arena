@@ -319,6 +319,7 @@ function parsePolicySourceMetadata(rawCode, overrides = {}) {
     stance: overrides.stance || "",
     stances: Array.isArray(overrides.stances) ? [...overrides.stances] : [],
     mode: overrides.mode ? String(overrides.mode).trim().toLowerCase() : null,
+    fallbackMode: overrides.fallbackMode ? String(overrides.fallbackMode).trim().toLowerCase() : null,
     alwaysOn: overrides.alwaysOn !== undefined ? Boolean(overrides.alwaysOn) : null,
     fighter: overrides.fighter ? sanitizeFighterSlug(overrides.fighter) : null,
     secret: overrides.secret !== undefined ? Boolean(overrides.secret) : true,
@@ -348,7 +349,10 @@ function parsePolicySourceMetadata(rawCode, overrides = {}) {
     } else if (key === "fighter" && !meta.fighter) meta.fighter = sanitizeFighterSlug(val);
     else if (key === "mode" && !meta.mode) {
       const mLow = val.toLowerCase();
-      if (["fighting_2p", "coop_2p", "freehand"].includes(mLow)) meta.mode = mLow;
+      if (["fighting_2p", "tower_solo", "coop_2p", "freehand"].includes(mLow)) meta.mode = mLow;
+    } else if (key === "fallback" && !meta.fallbackMode) {
+      const fbLow = val.toLowerCase();
+      if (["reflex", "crouch_guard", "none"].includes(fbLow)) meta.fallbackMode = fbLow;
     } else if (key === "alwayson" && meta.alwaysOn === null) {
       meta.alwaysOn = val.toLowerCase() === "true";
     } else if (key === "secret" && overrides.secret === undefined) meta.secret = val.toLowerCase() !== "false";
@@ -374,6 +378,7 @@ function parsePolicySourceMetadata(rawCode, overrides = {}) {
     stance: defaultStance,
     stances: meta.stances,
     mode: meta.mode || null,
+    fallbackMode: meta.fallbackMode || null,
     alwaysOn: meta.alwaysOn !== null ? Boolean(meta.alwaysOn) : meta.mode === "coop_2p" || meta.mode === "freehand",
     fighter: meta.fighter || null,
     secret: Boolean(meta.secret),
@@ -399,6 +404,7 @@ function buildCortexActivePolicyCard(pol) {
     learnedFrom: pol.learnedFrom || null,
     fighter: pol.fighter,
     mode: pol.mode || null,
+    fallbackMode: pol.fallbackMode || null,
     alwaysOn: Boolean(pol.alwaysOn),
     sourceKind: pol.sourceKind || "override",
     secret: pol.secret,
@@ -782,6 +788,8 @@ function buildLiveNowSnapshot(nowMs = Date.now(), { role = "agent" } = {}) {
     winnerStays: latestState.winnerStays ?? null,
     holdStillActive: Boolean(latestState.holdStillActive),
     p1ActiveInSession: Boolean(latestState.p1ActiveInSession),
+    towerColumn: latestState.towerColumn || "warrior",
+    autoPauseOnContinue: latestState.autoPauseOnContinue !== undefined ? Boolean(latestState.autoPauseOnContinue) : true,
     policy: policySnap,
     towerStats: latestState.sessionMode === "tower_solo" || latestState.matchMode === "TOWER_P2_VS_CPU"
       ? dossierStore.ensureTowerStats()
@@ -870,7 +878,7 @@ const server = http.createServer(async (req, res) => {
     const agentStatus = eventBus.getAgentStatus();
     return sendJson(res, 200, {
       name: "Retro AI Arena",
-      version: "28.0",
+      version: "29.0",
       profile: IS_ISOLATED_PROFILE ? ACTIVE_PROFILE : "default",
       isolatedProfile: IS_ISOLATED_PROFILE,
       liveDir: LIVE_REL_DIR,
@@ -1913,16 +1921,20 @@ wss.on("connection", (ws) => {
           consolidation: rec.consolidation
         });
         if (rec.towerMatchWinner === "p2") {
+          const prop = latestState.policy?.proprioception || null;
           eventBus.emit("tower_match_won", {
             fighter: latestState.p2Fighter,
             cpuOpponent: latestState.p1Fighter,
             p2Hp,
             streak: rec.towerStats.currentStreak,
             bestStreak: rec.towerStats.bestStreak,
-            branchStats: latestState.policy?.proprioception?.branchStats || [],
+            specialExecRate: prop?.specialExecRate ?? null,
+            droppedSpecials: prop?.droppedSpecials ?? 0,
+            branchStats: prop?.branchStats || [],
             consolidation: rec.consolidation
           });
         } else if (rec.towerMatchWinner === "cpu") {
+          const prop = latestState.policy?.proprioception || null;
           eventBus.emit("tower_match_lost", {
             fighter: latestState.p2Fighter,
             cpuOpponent: latestState.p1Fighter,
@@ -1930,7 +1942,9 @@ wss.on("connection", (ws) => {
             streakLost: rec.towerStreakBefore || 0,
             bestStreak: rec.towerStats.bestStreak,
             runs: rec.towerStats.runs,
-            branchStats: latestState.policy?.proprioception?.branchStats || [],
+            specialExecRate: prop?.specialExecRate ?? null,
+            droppedSpecials: prop?.droppedSpecials ?? 0,
+            branchStats: prop?.branchStats || [],
             consolidation: rec.consolidation
           });
         }
@@ -1991,11 +2005,11 @@ wss.on("connection", (ws) => {
             p2Fighter: evPayload.p2Fighter || null
           });
         }
-        // Autonomous Tower Dojo menu wakeup: notify low-quota `poll tower` on ladder/continue/game-over screens
+        // Autonomous Tower Dojo menu wakeup: notify low-quota `poll tower` on ladder/continue/mode-select/story/game-over screens
         if (
           evType === "screen_changed" &&
           latestState.sessionMode === "tower_solo" &&
-          ["TITLE_OR_MENU", "CHAR_SELECT", "VERSUS_OR_LADDER", "CONTINUE", "GAME_OVER", "POST_MATCH_MENU"].includes(evPayload.screen)
+          ["TITLE_OR_MENU", "MODE_SELECT", "STORY_DEMO", "CHAR_SELECT", "VERSUS_OR_LADDER", "CONTINUE", "GAME_OVER", "POST_MATCH_MENU"].includes(evPayload.screen)
         ) {
           eventBus.emit("tower_menu", {
             prevScreen: evPayload.prevScreen || null,

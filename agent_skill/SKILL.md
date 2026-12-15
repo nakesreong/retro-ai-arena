@@ -3,7 +3,7 @@ name: retro_ai_arena_partner
 description: Play classic Sega Mega Drive & PlayStation 1 fighting and 2-player co-op games live on Player 2 with your human coding partner via Retro AI Arena's localhost bridge, featuring a three-tier cascaded brain, symmetric 14-button P2 RetroPad, universal WASM RAM scanner/maps, on-demand snapshots, and cross-session RIVALRY_MEMORY.md persistence.
 ---
 
-# Retro AI Arena — Live AI Partner Skill (v27.2 Isolated Profiles, Co-op Sync & Agency Ledger)
+# Retro AI Arena — Live AI Partner Skill (v29.0 Precision Motor Cortex & Autonomous Tower Dojo)
 
 Use this skill whenever your user wants to take a break and play a classic 16-bit or 32-bit fighting or 2-player co-op game (**Mortal Kombat Trilogy**, **UMKT**, **Tekken**, **Metal Slug X**, **PS1 Diablo**, **Streets of Rage**, **TMNT**, **Contra**, etc.) running locally at `http://localhost:8765`.
 When running an isolated model session (`node server.js --profile <name>`), check `GET /api/info` -> `liveDir` (e.g. `live_state_profiles/claude`) and keep all engrams, RAM maps, and rivalry memory strictly inside that profile directory rather than the default `live_state/`.
@@ -16,7 +16,7 @@ For exact copy-paste subagent launch briefs (Tier 1 Fast Pilot + Tier 2 Parallel
 
 Retro AI Arena splits real-time fighting across three parallel layers linked by a shared working-memory bus (`server/event_bus.js`) so all layers act as **one unified mind**:
 
-- **Tier 0 — Programmable Browser Cerebellum (`brain/policy_runtime.js` + `partner_brain.js` + `brain/*`, ~50 ms, 0 tokens):** Executes frame-accurate 6-button combo strings (`steps`), dual-thumb continuous `hold` + simultaneous `tap` controls across all 14 physical RetroPad buttons (`UP/DOWN/LEFT/RIGHT/SQUARE/CROSS/CIRCLE/TRIANGLE/L1/R1/L2/R2/START/SELECT`), honest fighter specials, and **live Fatalities, Friendships, Babalities, Animalities, and Stage Fatalities** (`brain/finisher_engine.js`). Runs persistent per-fighter or per-game JS motor engrams (`live_state/policies/<slug>.js`) under a **Human Neurobiology Floor** (`>= 110 ms` in `fighting_2p`, `>= 50 ms` steering cadence in `coop_2p`/`freehand`), reports **Cerebellum Proprioception** (`branchStats`, `muscleNumb`), reads universal PS1/MD RAM via built-in profiles or declarative JSON RAM maps (`live_state/ram_maps/*.json` exposed as `v.ramCustom`), and keeps GPU readbacks at zero in native RAM and Co-op/Freehand modes.
+- **Tier 0 — Programmable Browser Cerebellum (`brain/policy_runtime.js` + `partner_brain.js` + `brain/*`, ~50 ms, 0 tokens):** Executes vsync-aligned `requestAnimationFrame` combo & special inputs (`>= 38 ms` repeat-key neutral gaps so double-taps never merge on 60Hz/165Hz panels), continuous zero-gap `hold` + simultaneous `tap` controls in BOTH fighting (`["DOWN","BLK"]`, facing-aware `FWD`/`BACK`) and co-op modes across all 14 physical RetroPad buttons, honest fighter specials, and **live Fatalities, Friendships, Babalities, Animalities, and Stage Fatalities** (`brain/finisher_engine.js`). Runs persistent per-fighter or per-game JS motor engrams (`live_state/policies/<slug>.js`, optional `// @fallback <reflex|crouch_guard|none>`) under a **Human Neurobiology Floor** (`>= 110 ms` in `fighting_2p`/`tower_solo`, `>= 50 ms` steering cadence in `coop_2p`/`freehand`), exposes instant `P2` body proprioception (`v.p2Airborne`, `v.p2Hitstun`, `helpers.canAct`), reports **Cerebellum Proprioception** (`branchStats`, RAM-verified `specialExecRate` / `droppedSpecials`, `muscleNumb`), reads universal PS1/MD RAM via built-in profiles or declarative JSON RAM maps (`live_state/ram_maps/*.json` exposed as `v.ramCustom`), and keeps GPU readbacks at zero in native RAM and Co-op/Freehand modes.
 - **Tier 1 — Fast Sensory & Real-Time Pilot (`flash_lite` / `haiku` — ZERO screenshots):**
   - Long-polls via `node scripts/arena_cli.mjs poll fast --since <seq> --ver <stateVer>`.
   - Delivers ultra-fast (`< 1s`), punchy 1-sentence in-round commentary on verified specials, big swings, or finisher attempts, `< 2s` responses to quick combat pings, and immediate gamepad controls (`p2_start`, `hold_still`, `pause`).
@@ -111,6 +111,14 @@ node scripts/arena_cli.mjs ram filter --op dec
 node scripts/arena_cli.mjs ram-map --file live_state/ram_maps/metal_slug_x.json --save
 node scripts/arena_cli.mjs decide "Switched to anti_net stance against Cyrax" --why "3 green nets in a row" --verdict paid_off --outcome "Jumped over net into 4-hit dial combo"
 node scripts/arena_cli.mjs agency --limit 15
+
+# Autonomous Tower Dojo & Precision Menu Pilot (v28.0 -> v29.0)
+node scripts/arena_cli.mjs mode tower_solo
+node scripts/arena_cli.mjs tower --column warrior --autopause on
+node scripts/arena_cli.mjs poll tower --since 0 --ver 0
+node scripts/arena_cli.mjs pause on
+node scripts/arena_cli.mjs pause off
+node scripts/arena_cli.mjs tower --limit 20
 
 # Save a match chronicle to live_state/match_history/ and update live_state/RIVALRY_MEMORY.md
 node scripts/arena_cli.mjs summary "Great 2-1 set in MK Trilogy — Sub-Zero freeze reads were sharp." --consolidate

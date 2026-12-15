@@ -22,7 +22,7 @@ const STREAM_PROFILES = {
     role: "agent",
     compact: "0",
     timeout: 35,
-    types: "rom_loaded,tower_match_won,tower_match_lost,tower_menu,char_select_entered,match_exited,policy_numb,policy_loaded,engram_autoloaded,consolidation_ready,callout,player_chat,session_mode_changed"
+    types: "rom_loaded,tower_match_won,tower_match_lost,tower_menu,tower_auto_paused,tower_destiny_selected,char_select_entered,match_exited,policy_numb,policy_loaded,engram_autoloaded,consolidation_ready,callout,player_chat,session_mode_changed"
   },
   all: {
     role: "agent",
@@ -86,7 +86,7 @@ Usage:
   node scripts/arena_cli.mjs status
   node scripts/arena_cli.mjs poll <fast|prefrontal|tower|all> [--since <seq>] [--ver <stateVer>] [--timeout <sec>]
   node scripts/arena_cli.mjs pause <on|off|toggle> [--say "<msg>"]
-  node scripts/arena_cli.mjs tower [--limit 20]
+  node scripts/arena_cli.mjs tower [--limit 20] [--column <novice|warrior|master|champion>] [--autopause <on|off>]
   node scripts/arena_cli.mjs say --source <fast_pilot|prefrontal> --text "<message>" [--topic <topic>] [--reply-to <seq>] [--force] [--board '<json>']
   node scripts/arena_cli.mjs cmd '<json>'                 (or pass - to read JSON from stdin)
   node scripts/arena_cli.mjs pick <fighter> [--say "<msg>"]
@@ -340,6 +340,25 @@ async function main() {
   }
 
   if (subcmd === "tower") {
+    if (flags.column !== undefined || flags.autopause !== undefined) {
+      const body = { type: "set_tower_config" };
+      if (flags.column !== undefined) {
+        const col = String(flags.column).trim().toLowerCase();
+        if (!["novice", "warrior", "master", "champion"].includes(col)) {
+          console.error("Usage: node scripts/arena_cli.mjs tower --column <novice|warrior|master|champion> [--autopause on|off]");
+          process.exit(2);
+        }
+        body.towerColumn = col;
+      }
+      if (flags.autopause !== undefined) {
+        const ap = String(flags.autopause).trim().toLowerCase();
+        body.autoPauseOnContinue = !["off", "false", "0", "no"].includes(ap);
+      }
+      if (flags.say) body.say = String(flags.say);
+      const resp = await httpJson("POST", "/api/partner/command", body);
+      console.log(JSON.stringify(resp));
+      return;
+    }
     const limit = flags.limit !== undefined ? Number(flags.limit) : 20;
     const data = await httpJson("GET", `/api/tower?limit=${Math.max(5, Math.min(80, limit || 20))}`);
     console.log(JSON.stringify(data, null, 2));

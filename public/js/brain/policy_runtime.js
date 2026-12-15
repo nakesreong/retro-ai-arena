@@ -46,7 +46,8 @@ export const HUMAN_DEFAULT_PERCEPTUAL_LAG_MS = 95;
 
 const VALID_FINISHERS = new Set(["fatality", "friendship", "babality", "animality", "stage", "auto"]);
 const VALID_MOODS = new Set(["playful", "hunter", "hype", "tilt", "respect"]);
-const VALID_MODES = new Set(["fighting_2p", "coop_2p", "freehand"]);
+const VALID_MODES = new Set(["fighting_2p", "tower_solo", "coop_2p", "freehand"]);
+const VALID_FALLBACK_MODES = new Set(["reflex", "crouch_guard", "none"]);
 const MOOD_ALIASES = { focused: "hunter", predator: "hunter", aggro: "hype", calm: "playful" };
 const VALID_BUTTONS = new Set([
   "UP", "DOWN", "LEFT", "RIGHT", "FWD", "BACK",
@@ -59,6 +60,33 @@ const VALID_BUTTONS = new Set([
 const RESERVED_MEM_KEYS = new Set(["ticks", "round", "roundTicks", "__proto__", "constructor", "prototype"]);
 const PROP_WINDOW_MS = 3500;
 const BRANCH_ATTR_WINDOW_MS = 1400;
+const SPECIAL_VERIFY_MIN_MS = 40;
+const SPECIAL_VERIFY_MAX_MS = 620;
+const SPECIAL_DROP_WINDOW_MS = 8000;
+
+function parseHeaderFallbackMode(rawCode) {
+  const lines = String(rawCode || "").split(/\r?\n/).slice(0, 32);
+  for (const line of lines) {
+    const m = line.match(/^\s*\/\/\s*@fallback\s+([a-z_]+)\s*$/i);
+    if (m) {
+      const val = m[1].toLowerCase();
+      if (VALID_FALLBACK_MODES.has(val)) return val;
+    }
+  }
+  return null;
+}
+
+function parseHeaderMode(rawCode) {
+  const lines = String(rawCode || "").split(/\r?\n/).slice(0, 32);
+  for (const line of lines) {
+    const m = line.match(/^\s*\/\/\s*@mode\s+([a-z0-9_]+)\s*$/i);
+    if (m) {
+      const val = m[1].toLowerCase();
+      if (VALID_MODES.has(val)) return val;
+    }
+  }
+  return null;
+}
 
 function sanitizeButtonList(rawList) {
   if (!Array.isArray(rawList)) return [];
@@ -170,7 +198,8 @@ export class PolicyRuntime {
     this.stances = [];
     this.stance = "default";
     this.sourceKind = null;
-    this.mode = null; // optional "fighting_2p" | "coop_2p" | "freehand"
+    this.mode = null; // optional "fighting_2p" | "tower_solo" | "coop_2p" | "freehand"
+    this.fallbackMode = "reflex"; // "reflex" | "crouch_guard" | "none"
     this.alwaysOn = false;
     this.secret = true;
     this.fighter = null;
@@ -197,6 +226,11 @@ export class PolicyRuntime {
     this._cooldowns = {};
     this._roundStartMs = null;
     this._lastActiveBranch = null;
+    this._pendingSpecial = null;
+    this._recentDroppedSpecialAt = [];
+    this.specialAttempts = 0;
+    this.specialConfirmed = 0;
+    this.droppedSpecials = 0;
     this.branchCounts = {};
     this.branchStats = {};
     this.whiffStreak = 0;
@@ -208,6 +242,10 @@ export class PolicyRuntime {
       dmgTaken3s: 0,
       whiffStreak: 0,
       muscleNumb: false,
+      specialAttempts: 0,
+      specialConfirmed: 0,
+      droppedSpecials: 0,
+      specialExecRate: null,
       branchCounts3s: {},
       topBranches: [],
       branchStats: []
@@ -226,9 +264,12 @@ export class PolicyRuntime {
       : [];
     const initialStance = String(spec.stance || stances[0] || "default").trim().slice(0, 40) || "default";
     const secret = spec.secret !== undefined ? Boolean(spec.secret) : true;
-    const mode = spec.mode && VALID_MODES.has(String(spec.mode).trim().toLowerCase())
-      ? String(spec.mode).trim().toLowerCase()
-      : null;
+    const rawMode = spec.mode ? String(spec.mode).trim().toLowerCase() : parseHeaderMode(spec.code);
+    const mode = rawMode && VALID_MODES.has(rawMode) ? rawMode : null;
+    const rawFallback = spec.fallbackMode
+      ? String(spec.fallbackMode).trim().toLowerCase()
+      : parseHeaderFallbackMode(spec.code);
+    const fallbackMode = rawFallback && VALID_FALLBACK_MODES.has(rawFallback) ? rawFallback : "reflex";
     const alwaysOn = spec.alwaysOn !== undefined ? Boolean(spec.alwaysOn) : mode === "coop_2p" || mode === "freehand";
     const fighter = spec.fighter ? String(spec.fighter).trim().toLowerCase() : null;
     const ttl = Number(spec.ttlRounds);
@@ -253,6 +294,7 @@ export class PolicyRuntime {
       this.stance = initialStance;
       this.sourceKind = spec.sourceKind ? String(spec.sourceKind) : "override";
       this.mode = mode;
+      this.fallbackMode = fallbackMode;
       this.alwaysOn = alwaysOn;
       this.secret = secret;
       this.fighter = fighter;
@@ -313,12 +355,17 @@ export class PolicyRuntime {
     this._cooldowns = {};
     this._roundStartMs = null;
     this._lastActiveBranch = null;
+    this._pendingSpecial = null;
+    this._recentDroppedSpecialAt = [];
     this.whiffStreak = 0;
     this._lastEvalP1Hp = null;
     this._lastEvalP2Hp = null;
     if (isNewMatch) {
       this.branchCounts = {};
       this.branchStats = {};
+      this.specialAttempts = 0;
+      this.specialConfirmed = 0;
+      this.droppedSpecials = 0;
     }
     if (this.roundsRemaining !== null && !isNewMatch) {
       this.roundsRemaining--;
@@ -367,9 +414,96 @@ export class PolicyRuntime {
 
   _ensureBranchStat(tag) {
     if (!this.branchStats[tag]) {
-      this.branchStats[tag] = { uses: 0, dmgDealt: 0, dmgTaken: 0, net: 0 };
+      this.branchStats[tag] = {
+        uses: 0,
+        dmgDealt: 0,
+        dmgTaken: 0,
+        net: 0,
+        specialAttempts: 0,
+        specialConfirmed: 0,
+        specialDropped: 0
+      };
     }
     return this.branchStats[tag];
+  }
+
+  _beginPendingSpecial(tag, key, nowMs) {
+    if (this._pendingSpecial && !this._pendingSpecial.confirmed) {
+      const prevAge = nowMs - this._pendingSpecial.sentAt;
+      if (prevAge >= 120) {
+        this._markPendingSpecialDropped(nowMs);
+      }
+    }
+    const rec = this._ensureBranchStat(tag);
+    rec.specialAttempts++;
+    this.specialAttempts++;
+    this._pendingSpecial = { tag, key, sentAt: nowMs, confirmed: false };
+    this._syncSpecialFieldsToSnapshot(nowMs);
+  }
+
+  _markPendingSpecialDropped(nowMs) {
+    if (!this._pendingSpecial || this._pendingSpecial.confirmed) return;
+    const rec = this._ensureBranchStat(this._pendingSpecial.tag);
+    rec.specialDropped++;
+    this.droppedSpecials++;
+    this._recentDroppedSpecialAt.push(nowMs);
+    this._pendingSpecial = null;
+    this._syncSpecialFieldsToSnapshot(nowMs);
+  }
+
+  _syncSpecialFieldsToSnapshot(nowMs) {
+    const dropCutoff = nowMs - SPECIAL_DROP_WINDOW_MS;
+    while (this._recentDroppedSpecialAt.length > 0 && this._recentDroppedSpecialAt[0] < dropCutoff) {
+      this._recentDroppedSpecialAt.shift();
+    }
+    const branchStats = Object.entries(this.branchStats)
+      .sort((a, b) => b[1].uses - a[1].uses)
+      .slice(0, 8)
+      .map(([k, s]) => {
+        const entry = {
+          tag: k,
+          uses: s.uses,
+          dmgDealt: s.dmgDealt,
+          dmgTaken: s.dmgTaken,
+          net: s.net
+        };
+        if (s.specialAttempts > 0) {
+          entry.specialAttempts = s.specialAttempts;
+          entry.specialConfirmed = s.specialConfirmed;
+          entry.execRate = Math.round((s.specialConfirmed / s.specialAttempts) * 100);
+        }
+        return entry;
+      });
+    this._lastPropSnapshot.specialAttempts = this.specialAttempts;
+    this._lastPropSnapshot.specialConfirmed = this.specialConfirmed;
+    this._lastPropSnapshot.droppedSpecials = this.droppedSpecials;
+    this._lastPropSnapshot.specialExecRate =
+      this.specialAttempts > 0 ? Math.round((this.specialConfirmed / this.specialAttempts) * 100) : null;
+    this._lastPropSnapshot.branchStats = branchStats;
+    if (this._recentDroppedSpecialAt.length >= 3) {
+      this._lastPropSnapshot.muscleNumb = true;
+    }
+  }
+
+  // Called on every 50ms RAM vision tick (even during macroBusy!) AND at the start of evaluate()
+  // so honest RAM verification catches every special execution window and detects dropped inputs!
+  observeFrame(vision, nowMs = Date.now()) {
+    if (!this.active || !this._pendingSpecial || !vision?.ramActive) return;
+    const age = nowMs - this._pendingSpecial.sentAt;
+    if (age >= SPECIAL_VERIFY_MIN_MS && age <= SPECIAL_VERIFY_MAX_MS) {
+      if (vision.p2ActionInfo?.isSpecial) {
+        const rec = this._ensureBranchStat(this._pendingSpecial.tag);
+        rec.specialConfirmed++;
+        this.specialConfirmed++;
+        this._pendingSpecial.confirmed = true;
+        this._pendingSpecial = null;
+        this._syncSpecialFieldsToSnapshot(nowMs);
+        return;
+      }
+    }
+    if (age > SPECIAL_VERIFY_MAX_MS) {
+      this._markPendingSpecialDropped(nowMs);
+    }
   }
 
   _recordProprioception({ nowMs, p1Hp, p2Hp, tag, isCustom, isPassive }) {
@@ -432,10 +566,16 @@ export class PolicyRuntime {
       }
     }
 
+    const dropCutoff = nowMs - SPECIAL_DROP_WINDOW_MS;
+    while (this._recentDroppedSpecialAt.length > 0 && this._recentDroppedSpecialAt[0] < dropCutoff) {
+      this._recentDroppedSpecialAt.shift();
+    }
+
     const muscleNumb = Boolean(
       (actions3s >= 6 && dmgDealt3s === 0) ||
       (actions3s >= 4 && dmgDealt3s === 0 && dmgTaken3s >= 15) ||
-      this.whiffStreak >= 8
+      this.whiffStreak >= 8 ||
+      this._recentDroppedSpecialAt.length >= 3
     );
 
     const topBranches = Object.entries(this.branchCounts)
@@ -446,13 +586,21 @@ export class PolicyRuntime {
     const branchStats = Object.entries(this.branchStats)
       .sort((a, b) => b[1].uses - a[1].uses)
       .slice(0, 8)
-      .map(([k, s]) => ({
-        tag: k,
-        uses: s.uses,
-        dmgDealt: s.dmgDealt,
-        dmgTaken: s.dmgTaken,
-        net: s.net
-      }));
+      .map(([k, s]) => {
+        const entry = {
+          tag: k,
+          uses: s.uses,
+          dmgDealt: s.dmgDealt,
+          dmgTaken: s.dmgTaken,
+          net: s.net
+        };
+        if (s.specialAttempts > 0) {
+          entry.specialAttempts = s.specialAttempts;
+          entry.specialConfirmed = s.specialConfirmed;
+          entry.execRate = Math.round((s.specialConfirmed / s.specialAttempts) * 100);
+        }
+        return entry;
+      });
 
     this._lastPropSnapshot = {
       actions3s,
@@ -460,6 +608,11 @@ export class PolicyRuntime {
       dmgTaken3s,
       whiffStreak: this.whiffStreak,
       muscleNumb,
+      specialAttempts: this.specialAttempts,
+      specialConfirmed: this.specialConfirmed,
+      droppedSpecials: this.droppedSpecials,
+      specialExecRate:
+        this.specialAttempts > 0 ? Math.round((this.specialConfirmed / this.specialAttempts) * 100) : null,
       branchCounts3s,
       topBranches,
       branchStats
@@ -469,7 +622,8 @@ export class PolicyRuntime {
   evaluate(vision, tel, fighterMeta = {}, nowMs = Date.now()) {
     if (!this.isActive()) return null;
 
-    const isFighting = (vision.sessionMode || "fighting_2p") === "fighting_2p";
+    const modeNow = vision.sessionMode || "fighting_2p";
+    const isFighting = modeNow === "fighting_2p" || modeNow === "tower_solo";
     if (isFighting && this.fighter && fighterMeta.p2Id && fighterMeta.p2Id !== this.fighter) {
       this.fallbacks++;
       return null;
@@ -477,6 +631,7 @@ export class PolicyRuntime {
 
     if (this._roundStartMs === null) this._roundStartMs = nowMs;
     const roundMs = Math.max(0, nowMs - this._roundStartMs);
+    this.observeFrame(vision, nowMs);
     const perceived = this._samplePerceivedOpponent(vision, nowMs);
 
     const specials = Array.isArray(fighterMeta.specials) ? fighterMeta.specials : [];
@@ -495,11 +650,15 @@ export class PolicyRuntime {
       return true;
     };
 
+    const p2Airborne = Boolean(vision.p2Airborne);
+    const p2Hitstun = Boolean(vision.p2ActionInfo?.isHitstun);
+
     const helpers = {
       pick: (arr) => (Array.isArray(arr) && arr.length ? arr[Math.floor(Math.random() * arr.length)] : null),
       chance: (p) => Math.random() < Number(p),
       clamp: (x, lo, hi) => clampNum(x, lo, hi, lo),
       hasSpecial: (key) => specialSet.has(key),
+      canAct: !p2Hitstun && !p2Airborne,
       cd: cdReady,
       cdReady,
       cdMark,
@@ -521,11 +680,14 @@ export class PolicyRuntime {
       p1X: vision.p1X,
       p2X: vision.p2X,
       p1Airborne: perceived.p1Airborne,
+      p2Airborne,
+      p2Hitstun,
       p2FacesLeft: Boolean(vision.p2FacesLeft),
       p1Motion: perceived.p1Motion,
       p2Motion: vision.p2Motion || 0,
       p1Action: perceived.p1Action,
       p1ActionInfo: perceived.p1ActionInfo,
+      p2Action: vision.p2Action || 0,
       p2ActionInfo: vision.p2ActionInfo || null,
       ramActive: Boolean(vision.ramActive),
       ramScreen: vision.ramScreen || null,
@@ -613,6 +775,9 @@ export class PolicyRuntime {
           isCustom: true,
           isPassive
         });
+        if (vision.ramActive && action.startsWith("special:")) {
+          this._beginPendingSpecial(action, action.slice("special:".length), nowMs);
+        }
         return { action, tag: action };
       }
 
@@ -696,6 +861,9 @@ export class PolicyRuntime {
           isCustom: true,
           isPassive
         });
+        if (vision.ramActive && out.action && out.action.startsWith("special:")) {
+          this._beginPendingSpecial(resolvedTag, out.action.slice("special:".length), nowMs);
+        }
         return out;
       }
 
@@ -723,6 +891,7 @@ export class PolicyRuntime {
       voiceMask: this.voiceMask || null,
       fighter: this.fighter,
       mode: this.mode || null,
+      fallbackMode: this.fallbackMode || "reflex",
       alwaysOn: Boolean(this.alwaysOn),
       sourceKind: this.sourceKind || null,
       stance: this.mem?.stance || this.stance || "default",

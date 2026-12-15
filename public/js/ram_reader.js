@@ -1136,6 +1136,8 @@ export class ArenaRamReader {
     } else if (
       screen === "POST_MATCH_MENU" ||
       screen === "TITLE_OR_MENU" ||
+      screen === "MODE_SELECT" ||
+      screen === "STORY_DEMO" ||
       screen === "GAME_OVER" ||
       matchMode === "ATTRACT_DEMO"
     ) {
@@ -1168,6 +1170,7 @@ export class ArenaRamReader {
 
     const p2FacesLeft = hasObjs ? p2X >= p1X : true;
     const p1Airborne = hasObjs && inFight ? p1Y < this.groundY - 22 : false;
+    const p2Airborne = hasObjs && inFight ? p2Y < this.groundY - 22 : false;
 
     const normX = (x) => Math.max(0.05, Math.min(0.95, 0.5 + (x - (p1X + p2X) * 0.5) / 360));
     const p1NormX = hasObjs ? normX(p1X) : 0.3;
@@ -1241,6 +1244,7 @@ export class ArenaRamReader {
       distance,
       p2FacesLeft,
       p1Airborne,
+      p2Airborne,
       p1Action,
       p2Action,
       p1ActionInfo: p1ActInfo,

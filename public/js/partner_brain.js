@@ -40,8 +40,10 @@ import {
 export { TACTIC_LABELS, MOOD_LABELS, GAMBIT_CATALOG, SPECIAL_MOVES, formatMoveInputForP1 };
 
 // Passive movement steps that a real player can instantly cancel into block/jump when a projectile or jump appears.
+// Discrete guard macros (`block`/`crouch_block`) can yield to a live fighting policy once its next decision tick arrives.
 // Real attacks, specials, dial-a-combos, and finishers remain non-interruptible for fair frame recovery!
 const INTERRUPTIBLE_MOVES = new Set(["advance", "retreat", "run_in"]);
+const INTERRUPTIBLE_GUARD_MOVES = new Set(["block", "crouch_block"]);
 
 export class PartnerBrain {
   constructor({
@@ -56,6 +58,8 @@ export class PartnerBrain {
     onFightersChange,
     onPolicyChange,
     onSessionModeChange,
+    onTowerAutoPause,
+    onEnsureUnpaused,
     getP1KeyLabels,
     getRamSnapshot
   }) {
@@ -70,6 +74,8 @@ export class PartnerBrain {
     this.onFightersChange = onFightersChange;
     this.onPolicyChange = onPolicyChange;
     this.onSessionModeChange = onSessionModeChange;
+    this.onTowerAutoPause = onTowerAutoPause;
+    this.onEnsureUnpaused = onEnsureUnpaused;
     this.getP1KeyLabels = getP1KeyLabels;
     this.getRamSnapshot = getRamSnapshot;
 
@@ -115,14 +121,16 @@ export class PartnerBrain {
       getEnabled: () => this.enabled,
       getAutoJoin: () => this.autoJoinP2,
       getAutoFollow: () => this.autoFollowPick,
-      getPhase: () => this.lastVision?.phase || "OUT_OF_MATCH",
-      getRamScreen: () => this.lastVision?.ramScreen || null,
+      getPhase: () => this.getRamSnapshot?.()?.phase || this.lastVision?.phase || "OUT_OF_MATCH",
+      getRamScreen: () => this.getRamSnapshot?.()?.screen || this.lastVision?.ramScreen || null,
       getWinnerStays: () => this.lastVision?.winnerStays || null,
       getRamSnapshot: () => this.getRamSnapshot?.() || null,
       getCortexProvider: () => this.cortexProvider,
       pressStartP2: () => this.pressStartP2(),
       runSequence: (steps) => this.runSequence(steps),
       randomPickFighterP2: (opts) => this.randomPickFighterP2(opts),
+      onTowerAutoPause: (reason) => this.onTowerAutoPause?.(reason),
+      onEnsureUnpaused: () => this.onEnsureUnpaused?.(),
       onEvent: (type, payload) => this.onArenaEvent?.(type, payload)
     });
 
@@ -154,6 +162,7 @@ export class PartnerBrain {
     this.manualPadOverrideUntil = 0;
     this.macroBusy = false;
     this.macroInterruptible = false;
+    this.macroInterruptibleGuard = false;
     this.macroToken = 0;
     this.nextThinkAt = 0;
     this.nextCortexAt = 0;
@@ -379,9 +388,13 @@ export class PartnerBrain {
     return this.gambitEngine.arm(id, opts, this.mood);
   }
 
-  _actionToRp(action) {
+  _actionToRp(action, facesLeft = null) {
     if (!action) return null;
-    const upper = String(action).trim().toUpperCase();
+    let upper = String(action).trim().toUpperCase();
+    if (upper === "FWD" || upper === "BACK") {
+      const fl = facesLeft !== null ? Boolean(facesLeft) : (this.lastVision?.p2FacesLeft ?? true);
+      upper = upper === "FWD" ? (fl ? "LEFT" : "RIGHT") : (fl ? "RIGHT" : "LEFT");
+    }
     const map = getActionToRetroPad(this.system, this.romName);
     if (map[upper]) return map[upper];
     if (RAW_RETROPAD_ALIASES[upper]) return RAW_RETROPAD_ALIASES[upper];
@@ -413,12 +426,15 @@ export class PartnerBrain {
     this._releaseRp(rp);
   }
 
-  // Dual-thumb continuous hold manager (v27.0): smoothly diffs sustained buttons (e.g. holding RIGHT
-  // across ticks in Metal Slug X / PS1 Diablo) without dropping or re-triggering held directions!
-  _syncPolicyHold(buttons = [], { merge = false } = {}) {
+  // Dual-thumb continuous hold manager (v27.0 -> v29.0 fighting-ready): smoothly diffs sustained buttons
+  // (e.g. continuous `["DOWN","BLK"]` guard, `["FWD","RUN"]` approach, or Metal Slug/Diablo movement)
+  // without dropping or re-triggering held directions!
+  _syncPolicyHold(buttons = [], { merge = false, facesLeft = null } = {}) {
     const nextSet = merge ? new Set(this.policyHeld) : new Set();
     for (const btn of buttons || []) {
-      const rp = this._actionToRp(btn);
+      const upper = String(btn || "").trim().toUpperCase();
+      if (upper === "BLK") this.p2BlockedInRound = true;
+      const rp = this._actionToRp(upper, facesLeft);
       if (rp) nextSet.add(rp);
     }
     for (const prevRp of Array.from(this.policyHeld)) {
@@ -435,12 +451,14 @@ export class PartnerBrain {
     }
   }
 
-  // Simultaneous overlay tap: taps shoot/jump/action on top of sustained `policyHeld` directions
+  // Simultaneous overlay tap: taps shoot/jump/attack on top of sustained `policyHeld` directions
   // without ever releasing held D-pad buttons!
-  _triggerOverlayTap(buttons = [], durationMs = 75) {
+  _triggerOverlayTap(buttons = [], durationMs = 75, { facesLeft = null } = {}) {
     const ms = Math.min(2500, Math.max(35, Number(durationMs) || 75));
     for (const btn of buttons || []) {
-      const rp = this._actionToRp(btn);
+      const upper = String(btn || "").trim().toUpperCase();
+      if (upper === "BLK") this.p2BlockedInRound = true;
+      const rp = this._actionToRp(upper, facesLeft);
       if (!rp) continue;
       const existing = this._tapTimers.get(rp);
       if (existing) clearTimeout(existing);
@@ -459,6 +477,7 @@ export class PartnerBrain {
     this.macroToken++;
     this.macroBusy = false;
     this.macroInterruptible = false;
+    this.macroInterruptibleGuard = false;
     for (const timer of this._tapTimers.values()) clearTimeout(timer);
     this._tapTimers.clear();
     this.policyHeld.clear();
@@ -468,16 +487,57 @@ export class PartnerBrain {
     this.heldP2.clear();
   }
 
+  // Frame-synced precision timer (v29.0): aligns button press/release edges to requestAnimationFrame +
+  // monotonic performance.now() so 60Hz/165Hz displays never suffer 15ms setTimeout coalescing that drops
+  // double-tap specials (← ←, → →). Includes a background fallback timer so hidden tabs never deadlock.
   async _wait(ms, token) {
-    await new Promise((r) => setTimeout(r, ms));
-    return token === this.macroToken;
+    const duration = Math.max(0, Number(ms) || 0);
+    if (duration <= 0) return token === this.macroToken;
+    const canUseRaf =
+      typeof requestAnimationFrame === "function" &&
+      (typeof document === "undefined" || !document.hidden);
+    if (!canUseRaf) {
+      await new Promise((r) => setTimeout(r, duration));
+      return token === this.macroToken;
+    }
+    const start = performance.now();
+    return new Promise((resolve) => {
+      let done = false;
+      let rafId = null;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        clearTimeout(fallbackTimer);
+        if (rafId !== null && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(rafId);
+        }
+        resolve(ok);
+      };
+      const fallbackTimer = setTimeout(() => {
+        finish(token === this.macroToken);
+      }, Math.max(60, Math.round(duration + 140)));
+      const tick = () => {
+        if (done) return;
+        if (token !== this.macroToken) {
+          finish(false);
+          return;
+        }
+        if (performance.now() - start >= duration - 0.5) {
+          finish(true);
+          return;
+        }
+        rafId = requestAnimationFrame(tick);
+      };
+      rafId = requestAnimationFrame(tick);
+    });
   }
 
-  async runSequence(steps, { interruptible = false } = {}) {
+  async runSequence(steps, { interruptible = false, interruptibleGuard = false } = {}) {
     this.releaseAll();
     const token = ++this.macroToken;
     this.macroBusy = true;
     this.macroInterruptible = Boolean(interruptible);
+    this.macroInterruptibleGuard = Boolean(interruptibleGuard);
     try {
       for (const step of steps) {
         if (token !== this.macroToken) return;
@@ -500,6 +560,7 @@ export class PartnerBrain {
         this.heldP2.clear();
         this.macroBusy = false;
         this.macroInterruptible = false;
+        this.macroInterruptibleGuard = false;
       }
     }
   }
@@ -507,7 +568,8 @@ export class PartnerBrain {
   async performMacro(move, facesLeft = true) {
     this.lastMove = move;
     return this.runSequence(buildMacroSteps(move, facesLeft), {
-      interruptible: INTERRUPTIBLE_MOVES.has(move)
+      interruptible: INTERRUPTIBLE_MOVES.has(move),
+      interruptibleGuard: INTERRUPTIBLE_GUARD_MOVES.has(move)
     });
   }
 
@@ -729,7 +791,7 @@ export class PartnerBrain {
         this.gambitEngine.clear();
         this.finisherEngine.resetMatch();
         this.releaseAll();
-        this.menuCopilot.onMatchExited();
+        this.menuCopilot.onMatchExited(this.sessionMode);
       }
       return;
     }
@@ -774,6 +836,9 @@ export class PartnerBrain {
     }
 
     if (vision.p1Airborne) this.recentJumps = Math.min(20, this.recentJumps + 1);
+    if (this.policyRuntime.isActive()) {
+      this.policyRuntime.observeFrame(vision);
+    }
     if (vision.p2DeltaHp <= -4) {
       this.consecutiveHitsTaken++;
       this.consecutiveHitsLanded = 0;
@@ -835,6 +900,8 @@ export class PartnerBrain {
       if (this.macroInterruptible && incomingThreat) {
         this.releaseAll();
         this.nextThinkAt = Math.min(this.nextThinkAt, now);
+      } else if (this.macroInterruptibleGuard && now >= this.nextThinkAt && this.policyRuntime.isActive()) {
+        this.releaseAll();
       } else {
         return;
       }
@@ -869,11 +936,13 @@ export class PartnerBrain {
           (HUMAN_DEFAULT_DELAY_MIN_MS + Math.random() * (HUMAN_DEFAULT_DELAY_MAX_MS - HUMAN_DEFAULT_DELAY_MIN_MS));
         this.nextThinkAt = now + policyDelay;
 
-        if (decision.hold !== undefined) {
-          this._syncPolicyHold(decision.hold);
+        const hasLiveHold = decision.hold !== undefined;
+        const hasLiveTap = Boolean(decision.tap?.length);
+        if (hasLiveHold) {
+          this._syncPolicyHold(decision.hold, { facesLeft: vision.p2FacesLeft });
         }
-        if (decision.tap?.length) {
-          this._triggerOverlayTap(decision.tap, decision.tapMs);
+        if (hasLiveTap) {
+          this._triggerOverlayTap(decision.tap, decision.tapMs, { facesLeft: vision.p2FacesLeft });
         }
         if (decision.rawSteps) {
           this.lastMove = decision.tag ? `policy:${decision.tag}` : "policy:raw_steps";
@@ -887,6 +956,8 @@ export class PartnerBrain {
         }
         if (decision.action) {
           if (decision.action === "wait" || decision.action === "idle") {
+            if (!hasLiveHold && this.policyHeld.size > 0) this._syncPolicyHold([]);
+            this.lastMove = decision.tag ? `policy:${decision.tag}` : `policy:${decision.action}`;
             return;
           }
           if (decision.action.startsWith("special:")) {
@@ -894,6 +965,26 @@ export class PartnerBrain {
             return;
           }
           this.performMacro(decision.action, vision.p2FacesLeft);
+          return;
+        }
+        // v29.0 Continuous Fighting Gamepad Fix:
+        // Never fall through to `_chooseReflexMove()` (which wipes `policyHeld` via `releaseAll()`)
+        // when a fighting policy returns continuous `hold` (e.g. `["DOWN","BLK"]` or `["BACK"]`) or `tap`!
+        if (hasLiveHold || hasLiveTap) {
+          this.lastMove = decision.tag ? `policy:${decision.tag}` : (hasLiveHold ? "policy:hold" : "policy:tap");
+          return;
+        }
+      } else {
+        const fb = this.policyRuntime.fallbackMode || "reflex";
+        if (fb === "crouch_guard") {
+          this._syncPolicyHold(["DOWN", "BLK"], { facesLeft: vision.p2FacesLeft });
+          this.lastMove = "policy:fallback_crouch_guard";
+          this.nextThinkAt = now + HUMAN_DEFAULT_DELAY_MIN_MS;
+          return;
+        }
+        if (fb === "none") {
+          if (this.policyHeld.size > 0) this._syncPolicyHold([]);
+          this.nextThinkAt = now + HUMAN_DEFAULT_DELAY_MIN_MS;
           return;
         }
       }
@@ -953,8 +1044,9 @@ export class PartnerBrain {
   }
 
   _chooseReflexMove(v, prof, tel) {
+    const isTowerSolo = this.sessionMode === "tower_solo";
     const tactic = this.selectedTactic === "adaptive" ? this.activeTactic : this.selectedTactic;
-    const isPredator = this.flowMode === "predator" || this.difficulty === "fierce";
+    const isPredator = isTowerSolo || this.flowMode === "predator" || this.difficulty === "fierce";
     const sweeps10s = tel?.p1Habits10s?.sweeps || 0;
     const blockRatio = tel?.p1Stats?.blockRatio ?? 0.25;
     const p1LowBlockHabit = ((tel?.p1Stats?.punches || 0) + (tel?.p1Stats?.kicks || 0)) >= 8 && blockRatio < 0.14;
@@ -964,6 +1056,53 @@ export class PartnerBrain {
     const effBlock = Math.min(0.86, prof.blockChance * (rt.blockRespectFactor || 1.0));
     const effSpecial = Math.min(0.90, prof.specialChance * (rt.specialFrequency || 1.0));
     const act = v.p1ActionInfo || null;
+
+    // 0. Disciplined Arcade Tower Fallback (v29.0):
+    // 1996 MK Trilogy arcade CPU reads buttons on frame 1 — NEVER throw blind far jumps, taunts,
+    // or polite unblocked walk-ins on policy fallback ticks in `tower_solo`!
+    if (isTowerSolo) {
+      if (v.p2Airborne || v.p2ActionInfo?.isHitstun) return "crouch_block";
+      if (act?.isHitstun && v.distance !== "far") {
+        return v.distance === "close" ? "uppercut" : "sweep_rush";
+      }
+      if (v.p1Airborne && v.distance !== "far") {
+        return Math.random() < 0.85 ? "uppercut" : "block";
+      }
+      if (act?.isSweep && v.distance !== "far") {
+        return Math.random() < 0.78 ? "crouch_punish" : "crouch_block";
+      }
+      if (act?.isProjectile) {
+        if (v.distance === "far" && Math.random() < 0.40) {
+          const honestKey = this._pickHonestP2SpecialKey();
+          if (honestKey) return `special:${honestKey}`;
+        }
+        return "crouch_block";
+      }
+      if ((act?.isSpecial || act?.isUppercut) && v.distance !== "far") {
+        return v.distance === "close" ? "crouch_punish" : "crouch_block";
+      }
+      const r = Math.random();
+      if (v.distance === "close") {
+        if (r < 0.32) return "crouch_punish";
+        if (r < 0.56) return "sweep";
+        if (r < 0.76) return "uppercut";
+        if (r < 0.90) return "crouch_block";
+        return "pressure_chain";
+      }
+      if (v.distance === "mid") {
+        if (r < 0.45) {
+          const honestKey = this._pickHonestP2SpecialKey();
+          if (honestKey) return `special:${honestKey}`;
+        }
+        if (r < 0.75) return "crouch_block";
+        return "sweep_rush";
+      }
+      if (r < 0.62) {
+        const honestKey = this._pickHonestP2SpecialKey();
+        if (honestKey) return `special:${honestKey}`;
+      }
+      return r < 0.85 ? "crouch_block" : "sweep_rush";
+    }
 
     // 1. Live RAM hit-confirm / stun capitalization: when P1 is stunned or reeling, press the advantage!
     if (act?.isHitstun && v.distance !== "far" && Math.random() < Math.min(0.94, prof.comboChance + 0.16)) {
@@ -1292,6 +1431,13 @@ export class PartnerBrain {
           await this.menuCopilot.pickFighterByRam(cmd.fighter);
           if (cmd.say) this._say(String(cmd.say), true);
         }
+        break;
+      case "set_tower_config":
+        this.menuCopilot.configureTower({
+          towerColumn: cmd.towerColumn,
+          autoPauseOnContinue: cmd.autoPauseOnContinue
+        });
+        if (cmd.say) this._say(String(cmd.say), true);
         break;
       case "p2_steps":
         if (Array.isArray(cmd.steps) && cmd.steps.length > 0) {

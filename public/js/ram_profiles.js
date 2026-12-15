@@ -106,6 +106,7 @@ export const MD_UMKT_CHAR_IDS = {
 export function mapPsxMktGstate(gs) {
   switch (gs) {
     case 0x00: return "TITLE_OR_MENU";
+    case 0x01: return "MODE_SELECT";
     case 0x02: return "FIGHTING";
     case 0x03: return "CONTINUE";
     case 0x04: return "CHAR_SELECT";
@@ -114,6 +115,7 @@ export function mapPsxMktGstate(gs) {
     case 0x07: return "ROUND_INTRO";
     case 0x08: return "ROUND_OVER";
     case 0x09: return "VS_SCREEN";
+    case 0x0a: return "STORY_DEMO";
     case 0x0b: return "CONTINUE";
     case 0x0e: return "GAME_OVER";
     case 0x11: return "VERSUS_OR_LADDER";
@@ -131,8 +133,14 @@ export function classifyMktAction(act, allowFinisher = false) {
   const isHitstun = code >= 0x300 && code < 0x500;
   const isSweep = code === 0x000f;
   const isUppercut = code === 0x0015 || code === 0x0016;
+  const isNeutral = code === 0;
+  const isNormalAttack = code >= 0x0001 && code < 0x0100;
+  const isAttacking = code > 0 && !isHitstun;
   return {
     code,
+    isNeutral,
+    isNormalAttack,
+    isAttacking,
     isSpecial: isProjectile || isSpecialMove,
     isProjectile,
     isFinisher,

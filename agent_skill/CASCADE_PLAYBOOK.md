@@ -165,21 +165,26 @@ Follow the 2-3 sharp tools discipline (50-90 lines, real-ms cooldowns, minimal r
   // @weaknesses Exposed on whiffed teleport into block
   // @signatureCombos HP-HP-Back+LP-HK-LK; Telekinetic Slam -> Uppercut
   // @stances anti_zone, probe, comeback
+  // @fallback crouch_guard
   // @learnedFrom Self (2-1 vs Rain) + Player 1 (Rain Sky Lightning spacing)
   // @voiceMask Calm and dry; keep mid-round banter brief without hinting at a trap
   // @intent Probe R1, switch to anti_zone on lightning spam
   // @secret true
   function decide(v, tel, fighter, mem, helpers) {
-    // Human Neurobiology Floor: new opponent attacks arrive with ~95ms perceptual lag (+50ms loop = ~120-145ms),
-    // passive walk steps (advance/retreat/run_in) cancel immediately into defense on incoming threats,
-    // `nextDelayMs` clamps >=110ms (memorized `steps` combos stay frame-accurate!), and `v.nowMs` / `v.roundMs`
-    // plus `helpers.takeCd(key, ms)` give exact real-time cooldowns.
-    // Return: null (default reflex) | "wait" | "<macro>" | "special:<key>" |
-    //   { action?, steps?: [{hold:["HP"], ms:58, gap:24}, ...], rawSteps?, hold?: ["RIGHT"], tap?: ["SQUARE"], tapMs?: 75, nextDelayMs?: 110..650 (50..650 in coop_2p/freehand), tag?: "branch_name", finisher?, mood? }
-    // In coop_2p / freehand mode (or with `// @mode coop_2p`), `v.ramCustom` carries your declarative JSON RAM map fields & arrays,
-    // and `v.p1Pad` exposes live Player 1 inputs (`up`, `down`, `left`, `right`, `shoot`, `jump`, `grenade`, `aimingUp`, `lastGrenadeMsAgo`, `lastUpShootMsAgo`) for zero-latency co-op wingman sync!
+    // Human Neurobiology Floor + Precision Motor Cortex (v29.0):
+    // - New opponent attacks arrive with ~95ms perceptual lag (+50ms loop = ~120-145ms), while your OWN body state
+    //   (`v.p2Airborne`, `v.p2Hitstun`, `v.p2ActionInfo`, `helpers.canAct`) is instant proprioception (never waste cooldowns mid-air or stunned!).
+    // - Continuous live gamepad works in fighting modes too: return `{ hold: ["DOWN","BLK"], nextDelayMs: 115, tag: "guard" }`
+    //   or `{ hold: ["BACK"] }` / `{ hold: ["FWD","RUN"] }` for zero-gap blocking & smooth footsies (facing-aware `FWD`/`BACK` supported!).
+    // - Special inputs use frame-synced rAF timing + >=38ms neutral gaps on repeated keys (`<- <-`, `-> ->`), and
+    //   `liveNow.policy.proprioception` verifies actual PS1 RAM execution (`specialExecRate`, `droppedSpecials`, and per-branch `execRate`).
+    // - Optional `// @fallback <reflex|crouch_guard|none>` controls what happens when `decide()` returns `null`.
+    // - Return: null (fallback) | "wait" | "<macro>" | "special:<key>" |
+    //   { action?, steps?: [{hold:["HP"], ms:58, gap:24}, ...], rawSteps?, hold?: ["DOWN","BLK"], tap?: ["HP"], tapMs?: 85, nextDelayMs?: 110..650 (50..650 in coop_2p/freehand), tag?: "branch_name", finisher?, mood? }
+    // - In coop_2p / freehand mode (or with `// @mode coop_2p`), `v.ramCustom` carries your declarative JSON RAM map fields & arrays,
+    //   and `v.p1Pad` exposes live Player 1 inputs (`up`, `down`, `left`, `right`, `shoot`, `jump`, `grenade`, `aimingUp`, `lastGrenadeMsAgo`, `lastUpShootMsAgo`) for zero-latency co-op wingman sync!
   }
-Watch `liveNow.policy.proprioception` (`branchStats`, `muscleNumb`, `dmgDealt3s`, `dmgTaken3s`) and `policy_numb` events: if `muscleNumb === true` mid-round, flip `stance` in <5 ms immediately; between rounds, refine the engram using `branchStats` net damage!
+Watch `liveNow.policy.proprioception` (`branchStats`, `specialExecRate`, `droppedSpecials`, `muscleNumb`, `dmgDealt3s`, `dmgTaken3s`) and `policy_numb` events: if `muscleNumb === true` mid-round (including >=3 dropped specials in 8s), flip `stance` in <5 ms immediately; between rounds, refine the engram using `branchStats` net damage and `execRate`!
 
 FREEDOM & GROUNDING:
 - You own your strategy, pacing, fighter variety, and character-select psychology: pick FIRST on `char_select_entered` to set the tone, or wait for `p1_fighter_locked` to counter-pick; evolve per-fighter engrams from both your own discoveries and moves your partner taught you.
@@ -214,17 +219,17 @@ The two LLM tiers never need to message each other directly through expensive to
 
 ---
 
-## Step 5: Autonomous Tower Dojo Mode (`tower_solo`, v28.0)
+## Step 5: Autonomous Tower Dojo Mode (`tower_solo`, v28.0 -> v29.0 Precision Motor Cortex)
 
 When the user leaves the agent alone overnight (or for solo practice) to climb Arcade Towers in Mortal Kombat Trilogy without Player 1 present:
 
-1. **Single-Contour Quota-Efficient Architecture:** Skip Tier 1 Fast Pilot (nobody is watching 3-second shouts) and run a single reasoning agent on `node scripts/arena_cli.mjs poll tower --since <seq> --ver <ver>`. This stream wakes ONLY on `tower_match_won`, `tower_match_lost`, `tower_menu` (`TITLE_OR_MENU`, `CHAR_SELECT`, `VERSUS_OR_LADDER`, `CONTINUE`, `GAME_OVER`), `policy_numb`, `consolidation_ready`, `callout`, and `player_chat`.
-2. **Switch Mode & Keep PvP Untouched:** Run `node scripts/arena_cli.mjs mode tower_solo`. Player 2 fights `TOWER_P2_VS_CPU` autonomously without needing P1 input, tracks ladder streaks & boss kills (`motaro`, `shao_kahn`, `goro`, `kintaro`) in separate `towerStats` (`node scripts/arena_cli.mjs tower`), logs every reflection to `live_state/tower_diary.jsonl`, and leaves the personal 2P PvP score (`matchScore` / `seriesScore`) completely untouched.
-3. **Navigating Menus & Rotating Fighters:**
-   - On `TITLE_OR_MENU` / `GAME_OVER` / `CONTINUE`: press `START` (`pad press START`) or queue a new fighter directly via `pick <fighter>` (which triggers P2 Start and navigates `CHAR_SELECT` automatically).
-   - On `VERSUS_OR_LADDER` (`Choose Your Destiny` tower select): use `snap` to verify the highlighted column (Novice / Warrior / Master / Champion), move with `pad press LEFT|RIGHT`, and confirm with `pad press HP` or `pad press START`.
-   - After every fall on `tower_match_lost`, review `branchStats` and boss patterns, update `live_state/policies/<fighter>.js` and `fighter_skills.json`, and rotate to another fighter to grow a full multi-fighter engram library.
+1. **Single-Contour Quota-Efficient Architecture:** Skip Tier 1 Fast Pilot (nobody is watching 3-second shouts) and run a single reasoning agent on `node scripts/arena_cli.mjs poll tower --since <seq> --ver <ver>`. This stream wakes ONLY on `tower_match_won`, `tower_match_lost`, `tower_auto_paused`, `tower_destiny_selected`, `tower_menu` (`TITLE_OR_MENU`, `MODE_SELECT`, `STORY_DEMO`, `CHAR_SELECT`, `VERSUS_OR_LADDER`, `CONTINUE`, `GAME_OVER`), `policy_numb`, `consolidation_ready`, `callout`, and `player_chat`.
+2. **Switch Mode & Configure Tower Column:** Run `node scripts/arena_cli.mjs mode tower_solo` and optionally `node scripts/arena_cli.mjs tower --column <novice|warrior|master|champion> --autopause on` (default: `warrior`, auto-pause `on`). Player 2 fights `TOWER_P2_VS_CPU` with disciplined arcade fallback (zero blind jumps/taunts on null ticks), tracks ladder streaks & boss kills (`motaro`, `shao_kahn`, `goro`, `kintaro`) in separate `towerStats` (`node scripts/arena_cli.mjs tower`), logs every reflection to `live_state/tower_diary.jsonl`, and leaves the personal 2P PvP score (`matchScore` / `seriesScore`) completely untouched.
+3. **Zero-Timeout `TowerMenuPilot` & Auto-Pause on `CONTINUE`:**
+   - The moment a run lands on `CONTINUE` with no queued fighter, `TowerMenuPilot` automatically pauses the emulator (`tower_auto_paused`) so the 9-second countdown NEVER expires into the attract story while you inspect `branchStats` / `specialExecRate` and refine `live_state/policies/<fighter>.js`.
+   - When ready for the next run, simply call `node scripts/arena_cli.mjs pick <fighter>` — `TowerMenuPilot` automatically unpauses the emulator, presses `START` through `CONTINUE` / `STORY_DEMO` / `TITLE_OR_MENU` / `MODE_SELECT` (`0x01`), walks BFS to your fighter on `CHAR_SELECT`, and selects your configured tower column on `VERSUS_OR_LADDER` (`Choose Your Destiny`) with zero manual `pad seq` calls.
+   - After every fall on `tower_match_lost`, inspect both `branchStats` net damage AND `specialExecRate` / `droppedSpecials` (so you never mistake a dropped input for a whiffed move), update `live_state/policies/<fighter>.js` and `fighter_skills.json`, and rotate fighters to grow a full multi-fighter engram library.
 4. **Pause-Consolidate-Resume Rhythm:** Every 5-6 matches (or whenever `consolidation_ready` fires / diary grows long), run:
-   - `node scripts/arena_cli.mjs pause on`
+   - `node scripts/arena_cli.mjs pause on` (or consolidate directly while auto-paused on `CONTINUE`)
    - `node scripts/arena_cli.mjs summary "<chronicle of climbs, bosses, and engram breakthroughs>" --consolidate --tower`
-   - Check quota guard (if configured) before resuming; if safe, run `node scripts/arena_cli.mjs pause off` and keep climbing.
+   - Check quota guard (if configured) before resuming; if safe, run `node scripts/arena_cli.mjs pick <next_fighter>` (auto-unpauses) or `node scripts/arena_cli.mjs pause off` and keep climbing.

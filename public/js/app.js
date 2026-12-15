@@ -249,6 +249,28 @@ const partner = new PartnerBrain({
   },
   onArenaEvent: (eventType, payload = {}) => bridge.send({ kind: "arena_event", eventType, payload }),
   onPolicyChange: (status) => updatePolicyBadge(status),
+  onTowerAutoPause: (reason) => {
+    if (!nostalgist || isPaused) return;
+    setPausedState(true);
+    if (bridge.isOpen()) {
+      bridge.send({
+        kind: "arena_event",
+        eventType: "tower_auto_paused",
+        payload: {
+          reason,
+          screen: lastRamScreen,
+          towerColumn: partner.menuCopilot.towerColumn
+        }
+      });
+    }
+  },
+  onEnsureUnpaused: () => {
+    if (nostalgist && isPaused) {
+      setPausedState(false);
+      return true;
+    }
+    return false;
+  },
   onSessionModeChange: (mode) => {
     const sel = $("sel-session-mode");
     if (sel) sel.value = mode;
@@ -725,10 +747,12 @@ function onVisionTick() {
       p2Wins: ram.p2Wins,
       distance: ram.distance,
       p1Airborne: ram.p1Airborne,
+      p2Airborne: Boolean(ram.p2Airborne),
       p2FacesLeft: ram.p2FacesLeft,
       p1Motion: p1Attacking ? (p1HighThreat ? 0.88 : 0.56) : 0.05,
       p2Motion: p2Attacking ? 0.62 : 0.05,
       p1Action: ram.p1Action || 0,
+      p2Action: ram.p2Action || 0,
       p1ActionInfo: ram.p1ActionInfo || null,
       p2ActionInfo: ram.p2ActionInfo || null,
       screenStatic: false,
@@ -931,6 +955,8 @@ function onVisionTick() {
           p2Fighter: partner.p2FighterId || partner.p2Fighter,
           p2AvailableSpecials: partner.getP2RunnableSpecials(),
           pendingFighter: partner.menuCopilot.pendingFighter || null,
+          towerColumn: partner.menuCopilot.towerColumn,
+          autoPauseOnContinue: partner.menuCopilot.autoPauseOnContinue,
           policy: partner.getPolicyStatus(),
           lastTaunt: partnerQuipEl.textContent,
           recentEvents: partner.recentEvents

@@ -3,6 +3,13 @@
 
 import { findPsxMktNextStep } from "./ram_profiles.js";
 
+const TOWER_COLUMN_STEPS = {
+  novice: 0,
+  warrior: 1,
+  master: 2,
+  champion: 3
+};
+
 export class MenuCopilot {
   constructor(hooks) {
     this.hooks = hooks;
@@ -19,10 +26,29 @@ export class MenuCopilot {
     this.pickInFlight = false;
     this.pendingFighter = null;
     this.lastRamContinuePulseAt = 0;
+    this.lastRamContinueScreen = null;
+    this.towerColumn = "warrior"; // novice (0) | warrior (1) | master (2) | champion (3)
+    this.autoPauseOnContinue = true;
     this._joinTimer = null;
     this._followTimer = null;
     this._continueTimer = null;
     this._pendingPickTimer = null;
+    this._autoPauseTimer = null;
+    this._destinyTimer = null;
+  }
+
+  configureTower({ towerColumn, autoPauseOnContinue } = {}) {
+    if (typeof towerColumn === "string") {
+      const col = towerColumn.trim().toLowerCase();
+      if (col in TOWER_COLUMN_STEPS) this.towerColumn = col;
+    }
+    if (autoPauseOnContinue !== undefined) {
+      this.autoPauseOnContinue = Boolean(autoPauseOnContinue);
+    }
+    this.hooks.onEvent?.("tower_config_updated", {
+      towerColumn: this.towerColumn,
+      autoPauseOnContinue: this.autoPauseOnContinue
+    });
   }
 
   clearTimers() {
@@ -37,6 +63,14 @@ export class MenuCopilot {
     if (this._continueTimer) {
       clearTimeout(this._continueTimer);
       this._continueTimer = null;
+    }
+    if (this._autoPauseTimer) {
+      clearTimeout(this._autoPauseTimer);
+      this._autoPauseTimer = null;
+    }
+    if (this._destinyTimer) {
+      clearTimeout(this._destinyTimer);
+      this._destinyTimer = null;
     }
   }
 
@@ -62,6 +96,7 @@ export class MenuCopilot {
     this.pickInFlight = false;
     this.pendingFighter = null;
     this.lastRamContinuePulseAt = 0;
+    this.lastRamContinueScreen = null;
   }
 
   onInMatchTick() {
@@ -104,6 +139,16 @@ export class MenuCopilot {
     const query = String(targetQuery || "").trim();
     if (!query) return { ok: false, reason: "empty_target" };
 
+    // Cancel any pending CONTINUE auto-pause and seamlessly resume if TowerMenuPilot paused between runs!
+    if (this._autoPauseTimer) {
+      clearTimeout(this._autoPauseTimer);
+      this._autoPauseTimer = null;
+    }
+    const wasPaused = Boolean(this.hooks.onEnsureUnpaused?.());
+    if (wasPaused) {
+      await new Promise((r) => setTimeout(r, 160));
+    }
+
     const ram0 = this.hooks.getRamSnapshot?.();
     if (!ram0?.supported || ram0.profile !== "psx_mkt") {
       this.onAgentManualPick();
@@ -112,7 +157,7 @@ export class MenuCopilot {
       return { ok: true, mode: "fallback_random" };
     }
 
-    // If we aren't on CHAR_SELECT yet (e.g. POST_MATCH_MENU, CONTINUE, or mid-match planning next set),
+    // If we aren't on CHAR_SELECT yet (e.g. POST_MATCH_MENU, CONTINUE, MODE_SELECT, STORY_DEMO, or mid-match),
     // queue the pick so the millisecond CHAR_SELECT opens we walk straight to the target fighter!
     if (ram0.screen !== "CHAR_SELECT") {
       this.pendingFighter = query;
@@ -120,11 +165,15 @@ export class MenuCopilot {
         clearTimeout(this._followTimer);
         this._followTimer = null;
       }
-      if (
-        (ram0.screen === "CONTINUE" || ram0.screen === "TITLE_OR_MENU" || ram0.screen === "GAME_OVER") &&
-        !ram0.p2Human &&
-        !ram0.inMatch
-      ) {
+      const enterableMenu =
+        ram0.screen === "CONTINUE" ||
+        ram0.screen === "TITLE_OR_MENU" ||
+        ram0.screen === "MODE_SELECT" ||
+        ram0.screen === "STORY_DEMO" ||
+        ram0.screen === "GAME_OVER";
+      if (enterableMenu && !ram0.inMatch && (!ram0.p2Human || ram0.screen === "CONTINUE" || ram0.screen === "MODE_SELECT" || ram0.screen === "STORY_DEMO")) {
+        this.lastRamContinuePulseAt = performance.now();
+        this.lastRamContinueScreen = ram0.screen;
         await this.hooks.pressStartP2();
         this.p2AutoJoinedAt = performance.now();
       }
@@ -256,11 +305,14 @@ export class MenuCopilot {
 
     if (ramScreen === "CONTINUE") {
       this.agentPickedInCurrentSelect = false;
-      // In tower_solo, only auto-press START on CONTINUE if Prefrontal explicitly queued pendingFighter!
-      // Otherwise let Prefrontal decide whether to pause/consolidate, change fighter, or press START manually.
+      // In tower_solo:
+      // 1) If Prefrontal already queued `pendingFighter`, press START immediately to enter CHAR_SELECT.
+      // 2) Otherwise (if `autoPauseOnContinue` is enabled), auto-pause cleanly at 900ms so the 9-second
+      //    countdown NEVER expires into the attract story while Prefrontal inspects telemetry & edits engrams!
       if (isTowerSolo) {
-        if (this.pendingFighter && !p2Human && now - this.lastRamContinuePulseAt > 2500) {
+        if (this.pendingFighter && (this.lastRamContinueScreen !== "CONTINUE" || now - this.lastRamContinuePulseAt > 2200)) {
           this.lastRamContinuePulseAt = now;
+          this.lastRamContinueScreen = "CONTINUE";
           this.clearTimers();
           this._continueTimer = setTimeout(async () => {
             this._continueTimer = null;
@@ -271,6 +323,15 @@ export class MenuCopilot {
             this.p2AutoJoinedAt = performance.now();
             this.hooks.onEvent?.("auto_p2_continue", { pulse: 1, reason: "tower_solo_pending_pick" });
           }, 550);
+        } else if (!this.pendingFighter && this.autoPauseOnContinue) {
+          this.clearTimers();
+          this._autoPauseTimer = setTimeout(() => {
+            this._autoPauseTimer = null;
+            if (!this.hooks.getEnabled() || this.pendingFighter) return;
+            const curScreen = this.hooks.getRamScreen?.();
+            if (curScreen !== "CONTINUE") return;
+            this.hooks.onTowerAutoPause?.("continue_screen");
+          }, 900);
         }
         return;
       }
@@ -278,6 +339,7 @@ export class MenuCopilot {
       // Re-join 2P right away before the 9-second countdown dumps P1 into CPU Tower!
       if (p1Human && !p2Human && now - this.lastRamContinuePulseAt > 3200) {
         this.lastRamContinuePulseAt = now;
+        this.lastRamContinueScreen = "CONTINUE";
         this.clearTimers();
         this.state = "POST_MATCH_CONTINUE";
         this._continueTimer = setTimeout(async () => {
@@ -295,17 +357,50 @@ export class MenuCopilot {
       return;
     }
 
-    if (isTowerSolo && (ramScreen === "TITLE_OR_MENU" || ramScreen === "GAME_OVER") && this.pendingFighter && !p2Human) {
-      if (now - this.lastRamContinuePulseAt > 2500) {
+    // TowerMenuPilot (v29.0): seamlessly navigate Choose Your Destiny (`VERSUS_OR_LADDER` = 0x11)
+    // to the configured tower column (novice / warrior / master / champion) without manual pad seqs!
+    if (isTowerSolo && ramScreen === "VERSUS_OR_LADDER") {
+      this.clearTimers();
+      const col = this.towerColumn in TOWER_COLUMN_STEPS ? this.towerColumn : "warrior";
+      const stepsRight = TOWER_COLUMN_STEPS[col];
+      this._destinyTimer = setTimeout(async () => {
+        this._destinyTimer = null;
+        if (!this.hooks.getEnabled() || this.hooks.getPhase() !== "OUT_OF_MATCH") return;
+        const curScreen = this.hooks.getRamScreen?.();
+        if (curScreen && curScreen !== "VERSUS_OR_LADDER") return;
+        const seq = [];
+        for (let i = 0; i < stepsRight; i++) {
+          seq.push({ hold: ["RIGHT"], ms: 90, gap: 140 });
+        }
+        seq.push({ hold: ["HP"], ms: 160, gap: 110 });
+        seq.push({ hold: ["START"], ms: 160 });
+        await this.hooks.runSequence(seq);
+        this.hooks.onEvent?.("tower_destiny_selected", { column: col, stepsRight });
+      }, 850);
+      return;
+    }
+
+    // TowerMenuPilot (v29.0): smoothly step through STORY_DEMO (0x0a) -> TITLE_OR_MENU (0x00) ->
+    // MODE_SELECT (0x01) -> CHAR_SELECT (0x04) whenever a fighter pick is queued!
+    if (
+      isTowerSolo &&
+      (ramScreen === "TITLE_OR_MENU" || ramScreen === "MODE_SELECT" || ramScreen === "STORY_DEMO" || ramScreen === "GAME_OVER") &&
+      this.pendingFighter
+    ) {
+      const screenChanged = this.lastRamContinueScreen !== ramScreen;
+      if (screenChanged || now - this.lastRamContinuePulseAt > 2200) {
         this.lastRamContinuePulseAt = now;
+        this.lastRamContinueScreen = ramScreen;
         this.clearTimers();
         this._continueTimer = setTimeout(async () => {
           this._continueTimer = null;
           if (!this.hooks.getEnabled() || !this.pendingFighter) return;
+          const curScreen = this.hooks.getRamScreen?.();
+          if (curScreen && curScreen !== ramScreen) return;
           await this.hooks.pressStartP2();
           this.p2AutoJoinedAt = performance.now();
-          this.hooks.onEvent?.("auto_p2_joined", { reason: "tower_solo_restart" });
-        }, 700);
+          this.hooks.onEvent?.("auto_p2_joined", { reason: `tower_solo_${ramScreen.toLowerCase()}` });
+        }, 680);
       }
       return;
     }
@@ -341,11 +436,22 @@ export class MenuCopilot {
     }, 320);
   }
 
-  onMatchExited() {
+  onMatchExited(sessionMode = "fighting_2p") {
     const now = performance.now();
     this.lastMatchEndedAt = now;
     this.agentPickedInCurrentSelect = false;
     if (!this.hooks.getEnabled() || !this.hooks.getAutoJoin()) return;
+
+    // In tower_solo (or when RAM already armed CONTINUE / auto-pause on this same tick),
+    // never wipe the freshly armed TowerMenuPilot timers or schedule the 6.5s PvP auto-join fallback!
+    if (sessionMode === "tower_solo") {
+      this.state = "POST_MATCH_CONTINUE";
+      return;
+    }
+    if (this._continueTimer || this._autoPauseTimer) {
+      this.state = "POST_MATCH_CONTINUE";
+      return;
+    }
 
     this.clearTimers();
     this.state = "POST_MATCH_CONTINUE";

@@ -113,139 +113,139 @@ export const SPECIAL_MOVES = {
     en: "Rayden Lightning",
     ru: "Молния Рейдена",
     input: "↓ → LP",
-    steps: [{ hold: ["DOWN"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
+    steps: [{ hold: ["DOWN"], ms: 46, gap: 20 }, { hold: ["FWD"], ms: 46, gap: 20 }, { hold: ["LP"], ms: 88 }]
   },
   rayden_torpedo: {
     en: "Rayden Electric Fly",
     ru: "Торпеда Рейдена",
     input: "← ← →",
-    steps: [{ hold: ["BACK"], ms: 58, gap: 20 }, { hold: ["BACK"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 110 }]
+    steps: [{ hold: ["BACK"], ms: 46, gap: 38 }, { hold: ["BACK"], ms: 46, gap: 20 }, { hold: ["FWD"], ms: 95 }]
   },
   rayden_teleport: {
     en: "Rayden Teleport",
     ru: "Телепорт Рейдена",
     input: "↓ ↑",
-    steps: [{ hold: ["DOWN"], ms: 58, gap: 20 }, { hold: ["UP"], ms: 95 }]
+    steps: [{ hold: ["DOWN"], ms: 46, gap: 20 }, { hold: ["UP"], ms: 88 }]
   },
   kung_lao_hat: {
     en: "Kung Lao Hat Throw",
     ru: "Бросок шляпы Кунг Лао",
     input: "← → LP",
-    steps: [{ hold: ["BACK"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
+    steps: [{ hold: ["BACK"], ms: 46, gap: 20 }, { hold: ["FWD"], ms: 46, gap: 20 }, { hold: ["LP"], ms: 88 }]
   },
   kung_lao_teleport: {
     en: "Kung Lao Teleport",
     ru: "Телепорт Кунг Лао",
     input: "↓ ↑",
-    steps: [{ hold: ["DOWN"], ms: 58, gap: 20 }, { hold: ["UP"], ms: 95 }]
+    steps: [{ hold: ["DOWN"], ms: 46, gap: 20 }, { hold: ["UP"], ms: 88 }]
   },
   kung_lao_spin: {
     en: "Kung Lao Spinning Shield",
     ru: "Вихрь-щит Кунг Лао",
     input: "→ ↓ → RUN",
-    steps: [{ hold: ["FWD"], ms: 55, gap: 18 }, { hold: ["DOWN"], ms: 55, gap: 18 }, { hold: ["FWD"], ms: 55, gap: 18 }, { hold: ["RUN"], ms: 110 }]
+    steps: [{ hold: ["FWD"], ms: 46, gap: 20 }, { hold: ["DOWN"], ms: 46, gap: 20 }, { hold: ["FWD"], ms: 46, gap: 20 }, { hold: ["RUN"], ms: 95 }]
   },
   noob_cloud: {
     en: "Noob Disabler Cloud",
     ru: "Облако тьмы Нуба",
     input: "↓ → LP",
-    steps: [{ hold: ["DOWN"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
+    steps: [{ hold: ["DOWN"], ms: 46, gap: 20 }, { hold: ["FWD"], ms: 46, gap: 20 }, { hold: ["LP"], ms: 88 }]
   },
   noob_teleport: {
     en: "Noob Teleport Slam",
     ru: "Телепорт-слэм Нуба",
     input: "↓ ↑",
-    steps: [{ hold: ["DOWN"], ms: 58, gap: 20 }, { hold: ["UP"], ms: 95 }]
+    steps: [{ hold: ["DOWN"], ms: 46, gap: 20 }, { hold: ["UP"], ms: 88 }]
   },
   noob_shadow: {
     en: "Noob Shadow Toss",
     ru: "Бросок тени Нуба",
     input: "→ → HP",
-    steps: [{ hold: ["FWD"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["HP"], ms: 100 }]
+    steps: [{ hold: ["FWD"], ms: 46, gap: 38 }, { hold: ["FWD"], ms: 46, gap: 20 }, { hold: ["HP"], ms: 88 }]
   },
   scorpion_spear: {
     en: "Scorpion Spear",
     ru: "Гарпун Скорпиона",
     input: "← ← LP",
-    steps: [{ hold: ["BACK"], ms: 58, gap: 20 }, { hold: ["BACK"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
+    steps: [{ hold: ["BACK"], ms: 46, gap: 38 }, { hold: ["BACK"], ms: 46, gap: 20 }, { hold: ["LP"], ms: 88 }]
   },
   scorpion_teleport: {
     en: "Scorpion Teleport Punch",
     ru: "Телепорт-удар Скорпиона",
     input: "↓ ← HP",
-    steps: [{ hold: ["DOWN"], ms: 58, gap: 18 }, { hold: ["BACK"], ms: 58, gap: 18 }, { hold: ["HP"], ms: 100 }]
+    steps: [{ hold: ["DOWN"], ms: 46, gap: 20 }, { hold: ["BACK"], ms: 46, gap: 20 }, { hold: ["HP"], ms: 88 }]
   },
   subzero_freeze: {
     en: "Sub-Zero Ice Freeze",
     ru: "Заморозка Саб-Зиро",
     input: "↓ → LP",
-    steps: [{ hold: ["DOWN"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
+    steps: [{ hold: ["DOWN"], ms: 46, gap: 20 }, { hold: ["FWD"], ms: 46, gap: 20 }, { hold: ["LP"], ms: 88 }]
   },
   subzero_slide: {
     en: "Sub-Zero Slide",
     ru: "Подкат Саб-Зиро",
     input: "← + LP + BLK + LK",
-    steps: [{ hold: ["BACK", "LP", "BLK", "LK"], ms: 135 }]
+    steps: [{ hold: ["BACK", "LP", "BLK", "LK"], ms: 120 }]
   },
   sindel_scream: {
     en: "Sindel Banshee Scream",
     ru: "Крик Синдел",
     input: "→ → → HP",
-    steps: [{ hold: ["FWD"], ms: 55, gap: 18 }, { hold: ["FWD"], ms: 55, gap: 18 }, { hold: ["FWD"], ms: 55, gap: 18 }, { hold: ["HP"], ms: 105 }]
+    steps: [{ hold: ["FWD"], ms: 46, gap: 38 }, { hold: ["FWD"], ms: 46, gap: 38 }, { hold: ["FWD"], ms: 46, gap: 20 }, { hold: ["HP"], ms: 90 }]
   },
   sindel_fireball: {
     en: "Sindel Fireball",
     ru: "Файербол Синдел",
     input: "→ → LP",
-    steps: [{ hold: ["FWD"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
+    steps: [{ hold: ["FWD"], ms: 46, gap: 38 }, { hold: ["FWD"], ms: 46, gap: 20 }, { hold: ["LP"], ms: 88 }]
   },
   kitana_fan: {
     en: "Kitana Fan Throw",
     ru: "Бросок веера Китаны",
     input: "→ → HP + LP",
-    steps: [{ hold: ["FWD"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["HP", "LP"], ms: 105 }]
+    steps: [{ hold: ["FWD"], ms: 46, gap: 38 }, { hold: ["FWD"], ms: 46, gap: 20 }, { hold: ["HP", "LP"], ms: 90 }]
   },
   kitana_lift: {
     en: "Kitana Fan Lift",
     ru: "Подъём веером Китаны",
     input: "← ← ← HP",
-    steps: [{ hold: ["BACK"], ms: 55, gap: 18 }, { hold: ["BACK"], ms: 55, gap: 18 }, { hold: ["BACK"], ms: 55, gap: 18 }, { hold: ["HP"], ms: 105 }]
+    steps: [{ hold: ["BACK"], ms: 46, gap: 38 }, { hold: ["BACK"], ms: 46, gap: 38 }, { hold: ["BACK"], ms: 46, gap: 20 }, { hold: ["HP"], ms: 90 }]
   },
   mileena_sai: {
     en: "Mileena Sai Throw",
     ru: "Бросок саев Милины",
     input: "← → HP",
-    steps: [{ hold: ["BACK"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["HP"], ms: 105 }]
+    steps: [{ hold: ["BACK"], ms: 46, gap: 20 }, { hold: ["FWD"], ms: 46, gap: 20 }, { hold: ["HP"], ms: 90 }]
   },
   mileena_roll: {
     en: "Mileena Roll",
     ru: "Каток Милины",
     input: "← ← ↓ HK",
-    steps: [{ hold: ["BACK"], ms: 55, gap: 18 }, { hold: ["BACK"], ms: 55, gap: 18 }, { hold: ["DOWN"], ms: 55, gap: 18 }, { hold: ["HK"], ms: 105 }]
+    steps: [{ hold: ["BACK"], ms: 46, gap: 38 }, { hold: ["BACK"], ms: 46, gap: 20 }, { hold: ["DOWN"], ms: 46, gap: 20 }, { hold: ["HK"], ms: 90 }]
   },
   jade_boomerang: {
     en: "Jade Boomerang",
     ru: "Бумеранг Джейд",
     input: "← → LP",
-    steps: [{ hold: ["BACK"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
+    steps: [{ hold: ["BACK"], ms: 46, gap: 20 }, { hold: ["FWD"], ms: 46, gap: 20 }, { hold: ["LP"], ms: 88 }]
   },
   jade_shadow_kick: {
     en: "Jade Shadow Kick",
     ru: "Теневой удар Джейд",
     input: "↓ → LK",
-    steps: [{ hold: ["DOWN"], ms: 58, gap: 18 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LK"], ms: 105 }]
+    steps: [{ hold: ["DOWN"], ms: 46, gap: 20 }, { hold: ["FWD"], ms: 46, gap: 20 }, { hold: ["LK"], ms: 90 }]
   },
   sektor_missile: {
     en: "Sektor Missile",
     ru: "Ракета Сектора",
     input: "→ → LP",
-    steps: [{ hold: ["FWD"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LP"], ms: 100 }]
+    steps: [{ hold: ["FWD"], ms: 46, gap: 38 }, { hold: ["FWD"], ms: 46, gap: 20 }, { hold: ["LP"], ms: 88 }]
   },
   sektor_teleport: {
     en: "Sektor Teleport Uppercut",
     ru: "Телепорт-апперкот Сектора",
     input: "→ → LK",
-    steps: [{ hold: ["FWD"], ms: 58, gap: 20 }, { hold: ["FWD"], ms: 58, gap: 18 }, { hold: ["LK"], ms: 105 }]
+    steps: [{ hold: ["FWD"], ms: 46, gap: 38 }, { hold: ["FWD"], ms: 46, gap: 20 }, { hold: ["LK"], ms: 90 }]
   },
   universal_uppercut: {
     en: "Uppercut",

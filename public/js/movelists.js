@@ -25,16 +25,36 @@ export function parseMoveSteps(inputStr) {
     return null;
   };
 
-  const steps = [];
-  for (let i = 0; i < rawTokens.length; i++) {
-    const parts = rawTokens[i].split("+").map(mapTok).filter(Boolean);
+  const parsed = [];
+  for (const tok of rawTokens) {
+    const parts = tok.split("+").map(mapTok).filter(Boolean);
     if (!parts.length) return null;
-    const isLast = i === rawTokens.length - 1;
-    const hasAttack = parts.some((p) => ["HP", "LP", "HK", "LK", "BLK", "RUN"].includes(p));
+    parsed.push(parts);
+  }
+  if (!parsed.length) return null;
+
+  const ATTACK_BTNS = new Set(["HP", "LP", "HK", "LK", "BLK", "RUN"]);
+  const steps = [];
+  for (let i = 0; i < parsed.length; i++) {
+    const parts = parsed[i];
+    const nextParts = i + 1 < parsed.length ? parsed[i + 1] : null;
+    const isLast = i === parsed.length - 1;
+    const hasAttack = parts.some((p) => ATTACK_BTNS.has(p));
+    // 60Hz console cores (PS1/Sega) poll gamepad state once per 16.67ms frame.
+    // Whenever consecutive tokens share ANY button (e.g. ← ←, → →, ↓ ↓, HP HP),
+    // enforce >= 2 full 60Hz neutral frames (38ms+) so Chrome/165Hz jitter never
+    // merges keyup+keydown into one frame and drops double-tap specials!
+    const sharesButtonWithNext = Boolean(nextParts && parts.some((p) => nextParts.includes(p)));
+    const ms = hasAttack ? (isLast ? 88 : 74) : 46;
+    const gap = isLast
+      ? undefined
+      : sharesButtonWithNext
+        ? (hasAttack ? 40 : 38)
+        : (hasAttack ? 34 : 20);
     steps.push({
       hold: parts,
-      ms: hasAttack ? (isLast ? 105 : 80) : 58,
-      ...(isLast ? {} : { gap: hasAttack ? 36 : 18 })
+      ms,
+      ...(gap !== undefined ? { gap } : {})
     });
   }
   return steps.length > 0 ? steps : null;
