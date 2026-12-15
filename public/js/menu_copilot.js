@@ -120,7 +120,11 @@ export class MenuCopilot {
         clearTimeout(this._followTimer);
         this._followTimer = null;
       }
-      if (ram0.screen === "CONTINUE" && !ram0.p2Human && !ram0.inMatch) {
+      if (
+        (ram0.screen === "CONTINUE" || ram0.screen === "TITLE_OR_MENU" || ram0.screen === "GAME_OVER") &&
+        !ram0.p2Human &&
+        !ram0.inMatch
+      ) {
         await this.hooks.pressStartP2();
         this.p2AutoJoinedAt = performance.now();
       }
@@ -218,11 +222,12 @@ export class MenuCopilot {
   }
 
   // Exact emulator RAM screen transitions (PS1 MKT gstate=0x03/0x04/0x09/0x14, Sega UMKT)
-  onRamScreenChanged(ramScreen, { p1Human = true, p2Human = false, winnerStays = null } = {}) {
+  onRamScreenChanged(ramScreen, { p1Human = true, p2Human = false, winnerStays = null, sessionMode = "fighting_2p" } = {}) {
     if (!this.hooks.getEnabled() || !this.hooks.getAutoJoin()) return;
     if (this.hooks.getPhase() !== "OUT_OF_MATCH") return;
 
     const now = performance.now();
+    const isTowerSolo = sessionMode === "tower_solo";
     if (ramScreen === "CHAR_SELECT") {
       this.agentPickedInCurrentSelect = false;
       // Cancel any leftover post-match continue timer the instant Character Select opens
@@ -230,7 +235,7 @@ export class MenuCopilot {
         clearTimeout(this._continueTimer);
         this._continueTimer = null;
       }
-      if (winnerStays === "p2" && p2Human) {
+      if (!isTowerSolo && winnerStays === "p2" && p2Human) {
         // Defending champion stays locked on 2P in MK Trilogy — do not move cursor!
         this.state = "PICKED";
         this.agentPickedInCurrentSelect = true;
@@ -251,6 +256,24 @@ export class MenuCopilot {
 
     if (ramScreen === "CONTINUE") {
       this.agentPickedInCurrentSelect = false;
+      // In tower_solo, only auto-press START on CONTINUE if Prefrontal explicitly queued pendingFighter!
+      // Otherwise let Prefrontal decide whether to pause/consolidate, change fighter, or press START manually.
+      if (isTowerSolo) {
+        if (this.pendingFighter && !p2Human && now - this.lastRamContinuePulseAt > 2500) {
+          this.lastRamContinuePulseAt = now;
+          this.clearTimers();
+          this._continueTimer = setTimeout(async () => {
+            this._continueTimer = null;
+            if (!this.hooks.getEnabled()) return;
+            const curScreen = this.hooks.getRamScreen?.();
+            if (curScreen && curScreen !== "CONTINUE" && curScreen !== "CHAR_SELECT") return;
+            await this.hooks.pressStartP2();
+            this.p2AutoJoinedAt = performance.now();
+            this.hooks.onEvent?.("auto_p2_continue", { pulse: 1, reason: "tower_solo_pending_pick" });
+          }, 550);
+        }
+        return;
+      }
       // Instant RAM-verified Continue window (PS1 MKT gstate=0x03 or 0x0B):
       // Re-join 2P right away before the 9-second countdown dumps P1 into CPU Tower!
       if (p1Human && !p2Human && now - this.lastRamContinuePulseAt > 3200) {
@@ -268,6 +291,21 @@ export class MenuCopilot {
           this.state = "WAIT_P1_PICK";
           this.hooks.onEvent?.("auto_p2_continue", { pulse: 1, reason: "ram_continue_screen" });
         }, 480);
+      }
+      return;
+    }
+
+    if (isTowerSolo && (ramScreen === "TITLE_OR_MENU" || ramScreen === "GAME_OVER") && this.pendingFighter && !p2Human) {
+      if (now - this.lastRamContinuePulseAt > 2500) {
+        this.lastRamContinuePulseAt = now;
+        this.clearTimers();
+        this._continueTimer = setTimeout(async () => {
+          this._continueTimer = null;
+          if (!this.hooks.getEnabled() || !this.pendingFighter) return;
+          await this.hooks.pressStartP2();
+          this.p2AutoJoinedAt = performance.now();
+          this.hooks.onEvent?.("auto_p2_joined", { reason: "tower_solo_restart" });
+        }, 700);
       }
       return;
     }

@@ -97,7 +97,11 @@ const TEKKEN_PSX_ACTION_TO_RETROPAD = {
 
 const TEKKEN_PSX_SUB_LABELS = { HP: "□/1", LP: "△/2", HK: "○/4", LK: "✕/3", BLK: "L1", RUN: "L2" };
 
-export const VALID_SESSION_MODES = Object.freeze(["fighting_2p", "coop_2p", "freehand"]);
+export const VALID_SESSION_MODES = Object.freeze(["fighting_2p", "tower_solo", "coop_2p", "freehand"]);
+
+export function isFightingMode(mode) {
+  return mode === "fighting_2p" || mode === "tower_solo";
+}
 
 // Universal physical RetroPad & PlayStation button aliases (all 14 standard console buttons!)
 // Used by P2 Freehand policies, direct `pad_*` commands, and Co-op 2P games (Metal Slug X, PS1 Diablo, TMNT, etc.)

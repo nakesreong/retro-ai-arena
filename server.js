@@ -752,6 +752,7 @@ function buildLiveNowSnapshot(nowMs = Date.now(), { role = "agent" } = {}) {
 
   return {
     connected: Boolean(latestState.connected),
+    paused: Boolean(latestState.paused),
     inMatch: Boolean(latestState.inMatch),
     phase: latestState.phase || "OUT_OF_MATCH",
     menuState: latestState.menuState || "IDLE",
@@ -782,6 +783,9 @@ function buildLiveNowSnapshot(nowMs = Date.now(), { role = "agent" } = {}) {
     holdStillActive: Boolean(latestState.holdStillActive),
     p1ActiveInSession: Boolean(latestState.p1ActiveInSession),
     policy: policySnap,
+    towerStats: latestState.sessionMode === "tower_solo" || latestState.matchMode === "TOWER_P2_VS_CPU"
+      ? dossierStore.ensureTowerStats()
+      : null,
     telemetryLoadPct: dossierStore.getConsolidationStatus().telemetryLoadPct,
     frameAgeSec,
     stateAgeSec
@@ -866,7 +870,7 @@ const server = http.createServer(async (req, res) => {
     const agentStatus = eventBus.getAgentStatus();
     return sendJson(res, 200, {
       name: "Retro AI Arena",
-      version: "27.3",
+      version: "28.0",
       profile: IS_ISOLATED_PROFILE ? ACTIVE_PROFILE : "default",
       isolatedProfile: IS_ISOLATED_PROFILE,
       liveDir: LIVE_REL_DIR,
@@ -1366,6 +1370,20 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (req.method === "GET" && pathname === "/api/tower") {
+    const limit = Math.min(80, Math.max(5, Number(reqUrl.searchParams.get("limit") || 25)));
+    return sendJson(res, 200, {
+      ok: true,
+      sessionMode: latestState.sessionMode || "fighting_2p",
+      matchMode: latestState.matchMode || null,
+      paused: Boolean(latestState.paused),
+      ramScreen: latestState.ramScreen || null,
+      towerStats: dossierStore.ensureTowerStats(),
+      diaryFile: `${LIVE_REL_DIR}/tower_diary.jsonl`,
+      recentDiary: dossierStore.readRecentTowerDiary(limit)
+    });
+  }
+
   if (req.method === "POST" && pathname === "/api/match/summary") {
     try {
       const body = await readJsonBody(req);
@@ -1380,6 +1398,7 @@ const server = http.createServer(async (req, res) => {
         latestState,
         summary: body.summary || "",
         consolidate: Boolean(body.consolidate),
+        tower: Boolean(body.tower),
         agencyLines
       });
       return sendJson(res, 200, { ok: true, agencyDecisionsAttached: agencyLines.length, ...saved });
@@ -1563,11 +1582,28 @@ const server = http.createServer(async (req, res) => {
       if (cmd.type === "say" && cmd.text) {
         latestState.lastTaunt = cmd.text;
         dossierStore.persistLiveState(latestState);
+        if (latestState.sessionMode === "tower_solo" || latestState.matchMode === "TOWER_P2_VS_CPU") {
+          dossierStore.appendTowerDiary({
+            fighter: latestState.p2Fighter || null,
+            cpu: latestState.p1Fighter || null,
+            screen: latestState.ramScreen || null,
+            streak: dossierStore.ensureTowerStats().currentStreak,
+            topic: cmd.topic || "diary",
+            text: cmd.text
+          });
+        }
+      } else if (cmd.type === "pause") {
+        if (cmd.paused === true || cmd.paused === false) {
+          latestState.paused = cmd.paused;
+        } else {
+          latestState.paused = !latestState.paused;
+        }
+        dossierStore.persistLiveState(latestState);
       } else if (cmd.type === "set_fighters") {
         if (cmd.p1) latestState.p1Fighter = String(cmd.p1);
         if (cmd.p2) latestState.p2Fighter = String(cmd.p2);
         dossierStore.persistLiveState(latestState);
-      } else if (cmd.type === "set_mode" && ["fighting_2p", "coop_2p", "freehand"].includes(String(cmd.mode || "").toLowerCase())) {
+      } else if (cmd.type === "set_mode" && ["fighting_2p", "tower_solo", "coop_2p", "freehand"].includes(String(cmd.mode || "").toLowerCase())) {
         latestState.sessionMode = String(cmd.mode).toLowerCase();
         dossierStore.persistLiveState(latestState);
         agencyLedger.recordDecision({
@@ -1730,7 +1766,9 @@ wss.on("connection", (ws) => {
           maybeAutoLoadFighterEngram(curP2Fighter);
         }
 
-        if (latestState.p1ActiveInSession !== false) {
+        const allowTowerSoloState =
+          latestState.sessionMode === "tower_solo" && latestState.matchMode === "TOWER_P2_VS_CPU";
+        if (latestState.p1ActiveInSession !== false || allowTowerSoloState) {
           if (!prevInMatch && latestState.inMatch) {
             dossierStore.appendMatchLog({
               event: "match_started",
@@ -1816,7 +1854,9 @@ wss.on("connection", (ws) => {
           (p1Stats?.blocks || 0) +
           (p1Stats?.jumps || 0) +
           (p1Stats?.runs || 0);
-        if (p1ActiveInSession === false && totalP1Inputs === 0) return;
+        const isSoloTowerRound =
+          latestState.sessionMode === "tower_solo" && matchMode === "TOWER_P2_VS_CPU";
+        if (p1ActiveInSession === false && totalP1Inputs === 0 && !isSoloTowerRound) return;
 
         const rec = dossierStore.recordRoundEnd({
           winner,
@@ -1830,10 +1870,10 @@ wss.on("connection", (ws) => {
           p1Wins,
           p2Wins
         });
-        if (!rec.isTowerCpu) {
+        if (!rec.isTowerCpu || isSoloTowerRound) {
           agencyLedger.resolveRoundOutcome({
             winner,
-            matchWinner: rec.matchWinner,
+            matchWinner: isSoloTowerRound ? (rec.towerMatchWinner === "p2" ? "p2" : rec.towerMatchWinner === "cpu" ? "p1" : null) : rec.matchWinner,
             p1Hp,
             p2Hp,
             p1Fighter: latestState.p1Fighter,
@@ -1858,6 +1898,7 @@ wss.on("connection", (ws) => {
         eventBus.emit("round_end", {
           winner,
           matchWinner: rec.matchWinner,
+          towerMatchWinner: rec.towerMatchWinner || null,
           p1Hp,
           p2Hp,
           cpuOpponent: rec.isTowerCpu,
@@ -1868,14 +1909,38 @@ wss.on("connection", (ws) => {
           matchesPlayed: rec.matchesPlayed,
           currentSet: rec.currentSet,
           seriesScore: rec.seriesScore,
+          towerStats: isSoloTowerRound ? rec.towerStats : undefined,
           consolidation: rec.consolidation
         });
+        if (rec.towerMatchWinner === "p2") {
+          eventBus.emit("tower_match_won", {
+            fighter: latestState.p2Fighter,
+            cpuOpponent: latestState.p1Fighter,
+            p2Hp,
+            streak: rec.towerStats.currentStreak,
+            bestStreak: rec.towerStats.bestStreak,
+            branchStats: latestState.policy?.proprioception?.branchStats || [],
+            consolidation: rec.consolidation
+          });
+        } else if (rec.towerMatchWinner === "cpu") {
+          eventBus.emit("tower_match_lost", {
+            fighter: latestState.p2Fighter,
+            cpuOpponent: latestState.p1Fighter,
+            cpuHp: p1Hp,
+            streakLost: rec.towerStreakBefore || 0,
+            bestStreak: rec.towerStats.bestStreak,
+            runs: rec.towerStats.runs,
+            branchStats: latestState.policy?.proprioception?.branchStats || [],
+            consolidation: rec.consolidation
+          });
+        }
         maybeEmitConsolidationReady();
         broadcastMessage({ kind: "dossier", payload: dossierStore.dossier });
       } else if (msg.kind === "gambit_event" && msg.payload) {
-        if (latestState.p1ActiveInSession === false) return;
+        const isSoloTowerGambit = latestState.sessionMode === "tower_solo" && latestState.matchMode === "TOWER_P2_VS_CPU";
+        if (latestState.p1ActiveInSession === false && !isSoloTowerGambit) return;
         if (latestState.ramActive && latestState.p2Human === false) return;
-        const r = dossierStore.recordGambitEvent(msg.payload);
+        const r = dossierStore.recordGambitEvent(msg.payload, { isTowerCpu: isSoloTowerGambit || latestState.matchMode === "TOWER_P2_VS_CPU" });
         if (r) {
           dossierStore.appendMatchLog({ event: "gambit_resolved", result: r });
           eventBus.emit("gambit_resolved", { result: r, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
@@ -1901,7 +1966,8 @@ wss.on("connection", (ws) => {
           if (specKey !== lastEmittedSpecialKey && nowMs - lastEmittedSpecialMs >= 420) {
             lastEmittedSpecialKey = specKey;
             lastEmittedSpecialMs = nowMs;
-            dossierStore.recordP1Special(curLastSpec);
+            const isTowerSpec = latestState.sessionMode === "tower_solo" || latestState.matchMode === "TOWER_P2_VS_CPU";
+            dossierStore.recordP1Special(curLastSpec, { isTowerCpu: isTowerSpec });
             dossierStore.appendMatchLog({ event: "p1_special", special: curLastSpec, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
             eventBus.emit("p1_special", { special: curLastSpec, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
           }
@@ -1925,6 +1991,27 @@ wss.on("connection", (ws) => {
             p2Fighter: evPayload.p2Fighter || null
           });
         }
+        // Autonomous Tower Dojo menu wakeup: notify low-quota `poll tower` on ladder/continue/game-over screens
+        if (
+          evType === "screen_changed" &&
+          latestState.sessionMode === "tower_solo" &&
+          ["TITLE_OR_MENU", "CHAR_SELECT", "VERSUS_OR_LADDER", "CONTINUE", "GAME_OVER", "POST_MATCH_MENU"].includes(evPayload.screen)
+        ) {
+          eventBus.emit("tower_menu", {
+            prevScreen: evPayload.prevScreen || null,
+            screen: evPayload.screen,
+            matchMode: evPayload.matchMode || null,
+            p1Human: evPayload.p1Human ?? null,
+            p2Human: evPayload.p2Human ?? null,
+            p1Fighter: evPayload.p1Fighter || null,
+            p2Fighter: evPayload.p2Fighter || null,
+            towerStats: dossierStore.ensureTowerStats()
+          });
+        }
+        if (evType === "paused_changed") {
+          latestState.paused = Boolean(evPayload.paused);
+          dossierStore.persistLiveState(latestState);
+        }
         // Auto-load saved fighter engram as soon as VS_SCREEN or ROUND_INTRO confirms P2's locked fighter
         if (
           evType === "screen_changed" &&
@@ -1943,7 +2030,7 @@ wss.on("connection", (ws) => {
           } else if (activeRamMap) {
             applyActiveRamMap(null);
           }
-          if ((evPayload.sessionMode || latestState.sessionMode) !== "fighting_2p" && evPayload.romName) {
+          if (!["fighting_2p", "tower_solo"].includes(evPayload.sessionMode || latestState.sessionMode) && evPayload.romName) {
             const gameSlug = romNameToPolicySlug(evPayload.romName);
             if (gameSlug) maybeAutoLoadFighterEngram(gameSlug);
           }

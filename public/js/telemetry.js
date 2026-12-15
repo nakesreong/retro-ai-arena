@@ -46,9 +46,9 @@ export class CombatTelemetry {
   }
 
   setSessionMode(mode) {
-    if (mode === "fighting_2p" || mode === "coop_2p" || mode === "freehand") {
+    if (mode === "fighting_2p" || mode === "tower_solo" || mode === "coop_2p" || mode === "freehand") {
       this.sessionMode = mode;
-      if (mode !== "fighting_2p") {
+      if (mode !== "fighting_2p" && mode !== "tower_solo") {
         this.pendingSpecialCandidate = null;
         this.recentSpecials = [];
       }
@@ -177,8 +177,8 @@ export class CombatTelemetry {
     else if (action === "UP") this.stats.jumps++;
     else if (action === "RUN") this.stats.runs++;
 
-    // v27.1: Never emit phantom fighting special moves (e.g. Kung Lao uppercut) during Co-op / Freehand games!
-    if (this.sessionMode !== "fighting_2p") return;
+    // v27.1 / v28.0: Never emit phantom fighting special moves during Co-op / Freehand games!
+    if (this.sessionMode !== "fighting_2p" && this.sessionMode !== "tower_solo") return;
 
     const detected = this._detectSpecialAttempt(now);
     if (!detected) return;
@@ -295,8 +295,10 @@ export class CombatTelemetry {
       if (dur >= 4000) this.roundNumber++;
     }
 
-    // Direct Emulator RAM Verification: confirm P1 specials ONLY when p1_proc->p_action actually executes!
-    if (this.sessionMode === "fighting_2p" && ram?.supported && ram.inFight && !vision.screenStatic && ram.p1Human) {
+    // Direct Emulator RAM Verification: confirm P1 (or CPU opponent in tower_solo) specials ONLY when p1_proc->p_action actually executes!
+    const isFighting = this.sessionMode === "fighting_2p" || this.sessionMode === "tower_solo";
+    const trackOpponent = Boolean(ram?.p1Human || (this.sessionMode === "tower_solo" && ram?.p2Human));
+    if (isFighting && ram?.supported && ram.inFight && !vision.screenStatic && trackOpponent) {
       const act = ram.p1Action || 0;
       const actInfo = ram.p1ActionInfo;
       if (this.pendingSpecialCandidate && now - this.pendingSpecialCandidate.atMs > 540) {

@@ -56,6 +56,7 @@ class DossierStore {
     this.dossierPath = path.join(liveDir, "session_dossier.json");
     this.rivalryMemoryPath = path.join(liveDir, "RIVALRY_MEMORY.md");
     this.fighterSkillsPath = path.join(liveDir, "fighter_skills.json");
+    this.towerDiaryPath = path.join(liveDir, "tower_diary.jsonl");
     this.reflexTuningPath = path.join(localPersonaDir, "reflex_tuning.json");
 
     fs.mkdirSync(liveDir, { recursive: true });
@@ -280,6 +281,57 @@ class DossierStore {
     };
   }
 
+  createEmptyTowerStats() {
+    return {
+      runs: 0,
+      currentStreak: 0,
+      bestStreak: 0,
+      totalMatchesWon: 0,
+      totalMatchesLost: 0,
+      totalRoundsWon: 0,
+      totalRoundsLost: 0,
+      currentSet: { cpu: 0, p2: 0 },
+      currentFighter: null,
+      lastCpuOpponent: null,
+      bossesBeaten: [],
+      byFighter: {},
+      recentOpponents: []
+    };
+  }
+
+  ensureTowerStats() {
+    if (!this.dossier.towerStats || typeof this.dossier.towerStats !== "object") {
+      this.dossier.towerStats = this.createEmptyTowerStats();
+    }
+    const ts = this.dossier.towerStats;
+    if (!ts.currentSet) ts.currentSet = { cpu: 0, p2: 0 };
+    if (!ts.byFighter) ts.byFighter = {};
+    if (!Array.isArray(ts.bossesBeaten)) ts.bossesBeaten = [];
+    if (!Array.isArray(ts.recentOpponents)) ts.recentOpponents = [];
+    return ts;
+  }
+
+  appendTowerDiary(entry) {
+    try {
+      const line = JSON.stringify({ ts: new Date().toISOString(), ...entry });
+      fs.appendFileSync(this.towerDiaryPath, line + "\n", "utf8");
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  readRecentTowerDiary(limit = 30) {
+    try {
+      if (!fs.existsSync(this.towerDiaryPath)) return [];
+      const lines = fs.readFileSync(this.towerDiaryPath, "utf8").trim().split("\n").filter(Boolean);
+      return lines.slice(-limit).map((l) => {
+        try { return JSON.parse(l); } catch { return { raw: l }; }
+      });
+    } catch {
+      return [];
+    }
+  }
+
   createEmptyDossier() {
     return {
       startedAt: new Date().toISOString(),
@@ -292,6 +344,7 @@ class DossierStore {
       currentSet: { p1: 0, p2: 0 },
       seriesScore: { p1: 0, p2: 0, draws: 0 },
       roundsPlayed: 0,
+      towerStats: this.createEmptyTowerStats(),
       opponentModel: {
         totalPunches: 0,
         totalKicks: 0,
@@ -497,8 +550,78 @@ class DossierStore {
     if (!this.dossier.currentSet) this.dossier.currentSet = { p1: 0, p2: 0 };
 
     let matchWinner = null;
+    let towerMatchWinner = null;
+    let towerStreakBefore = 0;
 
-    if (!isTowerCpu) {
+    if (matchMode === "TOWER_P2_VS_CPU") {
+      // Autonomous Tower Dojo (AI vs CPU): track ladder streaks & boss kills completely separately from PvP!
+      const ts = this.ensureTowerStats();
+      towerStreakBefore = ts.currentStreak || 0;
+      const fKey = String(p2Fighter || "unknown").toLowerCase().slice(0, 32);
+      const cpuKey = String(p1Fighter || "cpu").toLowerCase().slice(0, 32);
+      ts.currentFighter = fKey;
+      ts.lastCpuOpponent = cpuKey;
+
+      if (winner === "p2") ts.totalRoundsWon = (ts.totalRoundsWon || 0) + 1;
+      else if (winner === "p1") ts.totalRoundsLost = (ts.totalRoundsLost || 0) + 1;
+
+      const hasRamWins = Number.isFinite(p1Wins) && Number.isFinite(p2Wins) && p1Wins !== null && p2Wins !== null;
+      const nextSet = {
+        cpu: Number(ts.currentSet?.cpu || 0),
+        p2: Number(ts.currentSet?.p2 || 0)
+      };
+      if (winner === "p2") {
+        nextSet.p2 += 1;
+        if (hasRamWins) {
+          nextSet.p2 = Math.max(nextSet.p2, Math.max(0, p2Wins));
+          nextSet.cpu = Math.max(0, p1Wins);
+        }
+        if (nextSet.p2 >= 2) towerMatchWinner = "p2";
+      } else if (winner === "p1") {
+        nextSet.cpu += 1;
+        if (hasRamWins) {
+          nextSet.cpu = Math.max(nextSet.cpu, Math.max(0, p1Wins));
+          nextSet.p2 = Math.max(0, p2Wins);
+        }
+        if (nextSet.cpu >= 2) towerMatchWinner = "cpu";
+      }
+      ts.currentSet = nextSet;
+
+      const nowMs = Date.now();
+      if (towerMatchWinner && nowMs - (this._lastTowerMatchMs || 0) > 3500) {
+        this._lastTowerMatchMs = nowMs;
+        ts.currentSet = { cpu: 0, p2: 0 };
+        const frec = ts.byFighter[fKey] || (ts.byFighter[fKey] = { wins: 0, losses: 0, bestStreak: 0, bossesBeaten: [] });
+        if (towerMatchWinner === "p2") {
+          ts.totalMatchesWon = (ts.totalMatchesWon || 0) + 1;
+          ts.currentStreak = (ts.currentStreak || 0) + 1;
+          if (ts.currentStreak > (ts.bestStreak || 0)) ts.bestStreak = ts.currentStreak;
+          frec.wins++;
+          if (ts.currentStreak > (frec.bestStreak || 0)) frec.bestStreak = ts.currentStreak;
+          if (["motaro", "shao_kahn", "goro", "kintaro"].includes(cpuKey)) {
+            if (!ts.bossesBeaten.includes(cpuKey)) ts.bossesBeaten.push(cpuKey);
+            if (!frec.bossesBeaten.includes(cpuKey)) frec.bossesBeaten.push(cpuKey);
+          }
+        } else {
+          ts.totalMatchesLost = (ts.totalMatchesLost || 0) + 1;
+          ts.runs = (ts.runs || 0) + 1;
+          ts.currentStreak = 0;
+          frec.losses++;
+        }
+        ts.recentOpponents.push({
+          ts: new Date(nowMs).toISOString(),
+          fighter: fKey,
+          cpu: cpuKey,
+          won: towerMatchWinner === "p2",
+          p2Hp: Number(p2Hp) || 0,
+          cpuHp: Number(p1Hp) || 0,
+          streakAfter: ts.currentStreak
+        });
+        if (ts.recentOpponents.length > 20) ts.recentOpponents.shift();
+      } else if (towerMatchWinner) {
+        towerMatchWinner = null;
+      }
+    } else if (!isTowerCpu) {
       this.dossier.roundsPlayed++;
       if (winner === "p1") this.dossier.seriesScore.p1++;
       else if (winner === "p2") this.dossier.seriesScore.p2++;
@@ -605,6 +728,9 @@ class DossierStore {
     return {
       isTowerCpu,
       matchWinner,
+      towerMatchWinner,
+      towerStreakBefore,
+      towerStats: this.ensureTowerStats(),
       matchScore: this.dossier.matchScore,
       matchesPlayed: this.dossier.matchesPlayed,
       currentSet: this.dossier.currentSet,
@@ -613,19 +739,23 @@ class DossierStore {
     };
   }
 
-  recordGambitEvent(ev) {
+  recordGambitEvent(ev, { isTowerCpu = false } = {}) {
     if (ev.type === "armed") {
-      this.dossier.gambitStats.armed++;
-      this.persistDossier();
+      if (!isTowerCpu) {
+        this.dossier.gambitStats.armed++;
+        this.persistDossier();
+      }
       return null;
     }
     if (ev.type === "resolved" && ev.result) {
       const r = ev.result;
-      if (r.outcome === "HIT") this.dossier.gambitStats.hits++;
-      else if (r.outcome === "PUNISHED") this.dossier.gambitStats.punished++;
-      else this.dossier.gambitStats.whiffed++;
-      this.dossier.gambitStats.recent.push(r);
-      if (this.dossier.gambitStats.recent.length > 10) this.dossier.gambitStats.recent.shift();
+      if (!isTowerCpu) {
+        if (r.outcome === "HIT") this.dossier.gambitStats.hits++;
+        else if (r.outcome === "PUNISHED") this.dossier.gambitStats.punished++;
+        else this.dossier.gambitStats.whiffed++;
+        this.dossier.gambitStats.recent.push(r);
+        if (this.dossier.gambitStats.recent.length > 10) this.dossier.gambitStats.recent.shift();
+      }
 
       if (!this.dossier.consolidation) this.dossier.consolidation = this.createEmptyConsolidation();
       this.dossier.consolidation.gambitsSince = (this.dossier.consolidation.gambitsSince || 0) + 1;
@@ -635,42 +765,60 @@ class DossierStore {
       else if (r.outcome === "PUNISHED") gb[r.id].punished++;
       else gb[r.id].whiffed++;
 
-      this.addHighlight(`Gambit ${r.id} -> ${r.outcome} (+${r.dmgDealt}/-${r.dmgTaken} HP)`);
+      this.addHighlight(`${isTowerCpu ? "[Tower] " : ""}Gambit ${r.id} -> ${r.outcome} (+${r.dmgDealt}/-${r.dmgTaken} HP)`);
       this.persistDossier();
       return r;
     }
     return null;
   }
 
-  recordP1Special(spec) {
+  recordP1Special(spec, { isTowerCpu = false } = {}) {
     if (!spec?.name) return;
-    const om = this.dossier.opponentModel;
-    om.specialCounts[spec.name] = (om.specialCounts[spec.name] || 0) + 1;
+    if (!isTowerCpu) {
+      const om = this.dossier.opponentModel;
+      om.specialCounts[spec.name] = (om.specialCounts[spec.name] || 0) + 1;
+    }
     if (this.dossier.consolidation) {
       this.dossier.consolidation.p1SpecialsSince = (this.dossier.consolidation.p1SpecialsSince || 0) + 1;
     }
     this.persistDossier();
   }
 
-  saveMatchSummary({ latestState, summary = "", consolidate = false, agencyLines = [] }) {
+  saveMatchSummary({ latestState, summary = "", consolidate = false, agencyLines = [], tower = false }) {
+    const isTower = Boolean(tower || latestState.sessionMode === "tower_solo" || latestState.matchMode === "TOWER_P2_VS_CPU");
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const outPath = path.join(this.historyDir, `match_${stamp}.md`);
     const ms = this.dossier.matchScore || { p1: 0, p2: 0 };
+    const ts = this.ensureTowerStats();
     const cleanAgency = Array.isArray(agencyLines) ? agencyLines.filter(Boolean) : [];
-    const mdParts = [
-      `# Match Chronicle — ${new Date().toISOString()}`,
-      `- **ROM:** ${latestState.romName || "unknown"} (${latestState.system || "md"})`,
-      `- **Session Mode:** ${latestState.sessionMode || "fighting_2p"}`,
-      `- **Players:** ${latestState.playerName || "Player 1"} vs ${latestState.partnerName || "Partner AI"}`,
-      `- **Match Score (Sets Won):** ${ms.p1} : ${ms.p2} (matches: ${this.dossier.matchesPlayed || 0})`,
-      `- **Round Score (All-Time):** ${this.dossier.seriesScore.p1} : ${this.dossier.seriesScore.p2} (draws: ${this.dossier.seriesScore.draws}, rounds: ${this.dossier.roundsPlayed || 0})`,
-      `- **Final HP Snapshot:** P1=${latestState.p1Hp}% | P2=${latestState.p2Hp}%`,
-      `- **Gambit Record:** ${this.dossier.gambitStats.hits} HIT / ${this.dossier.gambitStats.punished} PUNISHED / ${this.dossier.gambitStats.whiffed} WHIFFED`,
-      "",
-      "## Agent Notes & Highlights",
-      summary || "(no summary provided)",
-      ""
-    ];
+    const mdParts = isTower
+      ? [
+          `# Solo Arcade Tower Chronicle (AI vs CPU) — ${new Date().toISOString()}`,
+          `- **ROM:** ${latestState.romName || "unknown"} (${latestState.system || "psx"})`,
+          `- **Session Mode:** tower_solo (${latestState.partnerName || "Partner AI"} vs Arcade CPU)`,
+          `- **Tower Progress:** Streak ${ts.currentStreak} (Best: ${ts.bestStreak}) | Matches ${ts.totalMatchesWon}W-${ts.totalMatchesLost}L | Rounds ${ts.totalRoundsWon}W-${ts.totalRoundsLost}L | Runs: ${ts.runs}`,
+          `- **Bosses Defeated:** ${ts.bossesBeaten.length ? ts.bossesBeaten.join(", ") : "none yet"}`,
+          `- **Active Fighter:** ${ts.currentFighter || latestState.p2Fighter || "unknown"} (Last CPU: ${ts.lastCpuOpponent || latestState.p1Fighter || "unknown"})`,
+          `- **PvP Rivalry Score (Isolated & Untouched):** ${ms.p1} : ${ms.p2}`,
+          "",
+          "## Tower Dojo Reflections & Engram Evolution",
+          summary || "(no summary provided)",
+          ""
+        ]
+      : [
+          `# Match Chronicle — ${new Date().toISOString()}`,
+          `- **ROM:** ${latestState.romName || "unknown"} (${latestState.system || "md"})`,
+          `- **Session Mode:** ${latestState.sessionMode || "fighting_2p"}`,
+          `- **Players:** ${latestState.playerName || "Player 1"} vs ${latestState.partnerName || "Partner AI"}`,
+          `- **Match Score (Sets Won):** ${ms.p1} : ${ms.p2} (matches: ${this.dossier.matchesPlayed || 0})`,
+          `- **Round Score (All-Time):** ${this.dossier.seriesScore.p1} : ${this.dossier.seriesScore.p2} (draws: ${this.dossier.seriesScore.draws}, rounds: ${this.dossier.roundsPlayed || 0})`,
+          `- **Final HP Snapshot:** P1=${latestState.p1Hp}% | P2=${latestState.p2Hp}%`,
+          `- **Gambit Record:** ${this.dossier.gambitStats.hits} HIT / ${this.dossier.gambitStats.punished} PUNISHED / ${this.dossier.gambitStats.whiffed} WHIFFED`,
+          "",
+          "## Agent Notes & Highlights",
+          summary || "(no summary provided)",
+          ""
+        ];
     if (cleanAgency.length > 0) {
       mdParts.push("## Agency Ledger (My Decisions & Outcomes)", ...cleanAgency, "");
     }

@@ -181,6 +181,9 @@ export function createSettingsUi({
       modeSel.options[0].textContent = tr.modeFighting;
       modeSel.options[1].textContent = tr.modeCoop;
       modeSel.options[2].textContent = tr.modeFreehand;
+      if (modeSel.options.length >= 4 && tr.modeTowerSolo) {
+        modeSel.options[3].textContent = tr.modeTowerSolo;
+      }
     }
 
     const diffSel = $("sel-difficulty");

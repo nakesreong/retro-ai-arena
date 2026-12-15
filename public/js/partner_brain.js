@@ -6,6 +6,7 @@ import {
   getActionToRetroPad,
   RAW_RETROPAD_ALIASES,
   VALID_SESSION_MODES,
+  isFightingMode,
   detectSessionMode
 } from "./consoles.js";
 import { MenuCopilot } from "./menu_copilot.js";
@@ -216,7 +217,7 @@ export class PartnerBrain {
     this.sessionMode = clean;
     if (changed) {
       this.releaseAll();
-      if (clean !== "fighting_2p") {
+      if (!isFightingMode(clean)) {
         this.gambitEngine.clear();
         this.finisherEngine.resetMatch();
       }
@@ -656,7 +657,7 @@ export class PartnerBrain {
     // Universal Co-op / Freehand Console Mode (v27.0):
     // Bypass fighting-only inMatch/HP/Finisher/Gambit rails so P2 has full console symmetry
     // in Metal Slug X, PS1 Diablo, TMNT, Streets of Rage, or arbitrary RetroPad games!
-    if (this.sessionMode !== "fighting_2p") {
+    if (!isFightingMode(this.sessionMode)) {
       if (!this.enabled) {
         if (this.heldP2.size > 0 || this.policyHeld.size > 0) this.releaseAll();
         return;
@@ -707,7 +708,11 @@ export class PartnerBrain {
       return;
     }
 
-    if (!this.p1ActiveInSession) {
+    const allowSoloTower =
+      this.sessionMode === "tower_solo" &&
+      Boolean(vision.ramActive) &&
+      vision.matchMode === "TOWER_P2_VS_CPU";
+    if (!this.p1ActiveInSession && !allowSoloTower) {
       if (this.wasInMatch) {
         this.wasInMatch = false;
         this.gambitEngine.clear();
@@ -1222,7 +1227,7 @@ export class PartnerBrain {
         if (Array.isArray(cmd.buttons) && cmd.buttons.length > 0) {
           const duration = Math.min(2500, Math.max(40, Number(cmd.durationMs) || 120));
           const wantsStart = cmd.buttons.some((b) => String(b || "").trim().toUpperCase() === "START");
-          if (this.sessionMode !== "fighting_2p") {
+          if (!isFightingMode(this.sessionMode)) {
             this.manualPadOverrideUntil = Math.max(this.manualPadOverrideUntil, performance.now() + duration + 180);
             if (wantsStart && this.policyHeld.size > 0) {
               this._syncPolicyHold([]);

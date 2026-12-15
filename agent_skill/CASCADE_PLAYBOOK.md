@@ -211,3 +211,20 @@ The two LLM tiers never need to message each other directly through expensive to
 2. **Shared `cortexBoard` Scratchpad:** Tracks `activeTopic`, `currentIntent`, `loreMode`, `loreToldPairs`, `lastSpokeBy`, and `lastSpokeAgeSec`.
 3. **Atomic Anti-Echo Gate:** `server/event_bus.js` rejects near-duplicate or colliding speech lines from sibling contours automatically (`skipped: "anti_echo"`).
 4. **0ms Auto-Routing for Deep Chat:** Messages containing strategic/lore/break keywords or exceeding quick-ping length are flagged `autoRoutedToPrefrontal: true` and wake Prefrontal immediately while instructing Fast Pilot to stand back.
+
+---
+
+## Step 5: Autonomous Tower Dojo Mode (`tower_solo`, v28.0)
+
+When the user leaves the agent alone overnight (or for solo practice) to climb Arcade Towers in Mortal Kombat Trilogy without Player 1 present:
+
+1. **Single-Contour Quota-Efficient Architecture:** Skip Tier 1 Fast Pilot (nobody is watching 3-second shouts) and run a single reasoning agent on `node scripts/arena_cli.mjs poll tower --since <seq> --ver <ver>`. This stream wakes ONLY on `tower_match_won`, `tower_match_lost`, `tower_menu` (`TITLE_OR_MENU`, `CHAR_SELECT`, `VERSUS_OR_LADDER`, `CONTINUE`, `GAME_OVER`), `policy_numb`, `consolidation_ready`, `callout`, and `player_chat`.
+2. **Switch Mode & Keep PvP Untouched:** Run `node scripts/arena_cli.mjs mode tower_solo`. Player 2 fights `TOWER_P2_VS_CPU` autonomously without needing P1 input, tracks ladder streaks & boss kills (`motaro`, `shao_kahn`, `goro`, `kintaro`) in separate `towerStats` (`node scripts/arena_cli.mjs tower`), logs every reflection to `live_state/tower_diary.jsonl`, and leaves the personal 2P PvP score (`matchScore` / `seriesScore`) completely untouched.
+3. **Navigating Menus & Rotating Fighters:**
+   - On `TITLE_OR_MENU` / `GAME_OVER` / `CONTINUE`: press `START` (`pad press START`) or queue a new fighter directly via `pick <fighter>` (which triggers P2 Start and navigates `CHAR_SELECT` automatically).
+   - On `VERSUS_OR_LADDER` (`Choose Your Destiny` tower select): use `snap` to verify the highlighted column (Novice / Warrior / Master / Champion), move with `pad press LEFT|RIGHT`, and confirm with `pad press HP` or `pad press START`.
+   - After every fall on `tower_match_lost`, review `branchStats` and boss patterns, update `live_state/policies/<fighter>.js` and `fighter_skills.json`, and rotate to another fighter to grow a full multi-fighter engram library.
+4. **Pause-Consolidate-Resume Rhythm:** Every 5-6 matches (or whenever `consolidation_ready` fires / diary grows long), run:
+   - `node scripts/arena_cli.mjs pause on`
+   - `node scripts/arena_cli.mjs summary "<chronicle of climbs, bosses, and engram breakthroughs>" --consolidate --tower`
+   - Check quota guard (if configured) before resuming; if safe, run `node scripts/arena_cli.mjs pause off` and keep climbing.

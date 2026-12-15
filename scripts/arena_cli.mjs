@@ -18,6 +18,12 @@ const STREAM_PROFILES = {
     timeout: 25,
     types: "rom_loaded,char_select_entered,p1_fighter_locked,round_end,match_exited,callout,escalate_chat,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed,policy_numb,session_mode_changed,ram_map_loaded"
   },
+  tower: {
+    role: "agent",
+    compact: "0",
+    timeout: 35,
+    types: "rom_loaded,tower_match_won,tower_match_lost,tower_menu,char_select_entered,match_exited,policy_numb,policy_loaded,engram_autoloaded,consolidation_ready,callout,player_chat,session_mode_changed"
+  },
   all: {
     role: "agent",
     compact: "0",
@@ -78,7 +84,9 @@ function printUsage() {
 
 Usage:
   node scripts/arena_cli.mjs status
-  node scripts/arena_cli.mjs poll <fast|prefrontal|all> [--since <seq>] [--ver <stateVer>] [--timeout <sec>]
+  node scripts/arena_cli.mjs poll <fast|prefrontal|tower|all> [--since <seq>] [--ver <stateVer>] [--timeout <sec>]
+  node scripts/arena_cli.mjs pause <on|off|toggle> [--say "<msg>"]
+  node scripts/arena_cli.mjs tower [--limit 20]
   node scripts/arena_cli.mjs say --source <fast_pilot|prefrontal> --text "<message>" [--topic <topic>] [--reply-to <seq>] [--force] [--board '<json>']
   node scripts/arena_cli.mjs cmd '<json>'                 (or pass - to read JSON from stdin)
   node scripts/arena_cli.mjs pick <fighter> [--say "<msg>"]
@@ -89,7 +97,7 @@ Usage:
   node scripts/arena_cli.mjs policy --clear | --status
   node scripts/arena_cli.mjs policies
   node scripts/arena_cli.mjs stance <name> [--patch '<json>'] [--mask "<voiceMask>"] [--why "<rationale>"] [--say "<msg>"]
-  node scripts/arena_cli.mjs mode <fighting_2p|coop_2p|freehand> [--say "<msg>"]
+  node scripts/arena_cli.mjs mode <fighting_2p|tower_solo|coop_2p|freehand> [--say "<msg>"]
   node scripts/arena_cli.mjs pad <press|hold|release|seq> [BTN1,BTN2,... | "LEFT:120:150,CROSS:160"] [--ms 120] [--merge]
   node scripts/arena_cli.mjs snap [--width 512]
   node scripts/arena_cli.mjs ram <status|locate|snapshot|filter|read|hexdump> [--op <eq|neq|gt|lt|inc|dec|changed|unchanged|range|delta>] [--val <n>] [--min <n>] [--max <n>] [--type <u8|s8|u16|s16|u32|u16be>] [--offset <0x...>] [--len 64] [--limit 40] [--fields '<json>']
@@ -99,7 +107,7 @@ Usage:
   node scripts/arena_cli.mjs skills [fighter]
   node scripts/arena_cli.mjs skills --set '<json>'       (or pass - to read JSON from stdin)
   node scripts/arena_cli.mjs tune '<json>'
-  node scripts/arena_cli.mjs summary "<chronicle>" [--consolidate]
+  node scripts/arena_cli.mjs summary "<chronicle>" [--consolidate] [--tower]
 `);
 }
 
@@ -144,7 +152,7 @@ async function main() {
     const profileKey = (positional[0] || "all").toLowerCase();
     const prof = STREAM_PROFILES[profileKey];
     if (!prof) {
-      console.error(`Unknown poll stream "${profileKey}". Use: fast | prefrontal | all`);
+      console.error(`Unknown poll stream "${profileKey}". Use: fast | prefrontal | tower | all`);
       process.exit(2);
     }
     let since = flags.since !== undefined ? Number(flags.since) : null;
@@ -315,10 +323,33 @@ async function main() {
     return;
   }
 
+  if (subcmd === "pause") {
+    const arg = String(positional[0] || "toggle").trim().toLowerCase();
+    let paused = "toggle";
+    if (["on", "true", "1", "yes"].includes(arg)) paused = true;
+    else if (["off", "false", "0", "no", "resume"].includes(arg)) paused = false;
+    else if (arg !== "toggle") {
+      console.error("Usage: node scripts/arena_cli.mjs pause <on|off|toggle> [--say \"...\"]");
+      process.exit(2);
+    }
+    const body = { type: "pause", paused };
+    if (flags.say) body.say = String(flags.say);
+    const resp = await httpJson("POST", "/api/partner/command", body);
+    console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "tower") {
+    const limit = flags.limit !== undefined ? Number(flags.limit) : 20;
+    const data = await httpJson("GET", `/api/tower?limit=${Math.max(5, Math.min(80, limit || 20))}`);
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
   if (subcmd === "mode") {
     const mode = String(positional[0] || flags.mode || "").trim().toLowerCase();
-    if (!["fighting_2p", "coop_2p", "freehand"].includes(mode)) {
-      console.error("Usage: node scripts/arena_cli.mjs mode <fighting_2p|coop_2p|freehand> [--say \"...\"]");
+    if (!["fighting_2p", "tower_solo", "coop_2p", "freehand"].includes(mode)) {
+      console.error("Usage: node scripts/arena_cli.mjs mode <fighting_2p|tower_solo|coop_2p|freehand> [--say \"...\"]");
       process.exit(2);
     }
     const body = { type: "set_mode", mode, source: "agent" };
@@ -499,7 +530,8 @@ async function main() {
     }
     const resp = await httpJson("POST", "/api/match/summary", {
       summary: summary.trim(),
-      consolidate: Boolean(flags.consolidate)
+      consolidate: Boolean(flags.consolidate),
+      tower: Boolean(flags.tower)
     });
     console.log(JSON.stringify(resp));
     return;

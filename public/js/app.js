@@ -10,7 +10,8 @@ import {
   getKeyEventForRetroPad,
   getActiveP1Labels,
   buildCodeToP1ActionMap,
-  detectConsoleFromFile
+  detectConsoleFromFile,
+  isFightingMode
 } from "./consoles.js";
 import { saveRomToCache, saveQuickState, loadQuickState } from "./romstore.js";
 import { ArenaVision, patchCanvasPreserveDrawingBuffer } from "./vision.js";
@@ -561,6 +562,9 @@ function setPausedState(nextPaused) {
     isPaused = false;
     $("btn-pause").textContent = "⏸";
   }
+  if (bridge.isOpen()) {
+    bridge.send({ kind: "arena_event", eventType: "paused_changed", payload: { paused: isPaused } });
+  }
 }
 
 function setRunningUi(running, romLabel = "", sysId = activeSystem) {
@@ -746,7 +750,7 @@ function onVisionTick() {
     vision.state.inMatch = v.inMatch;
     vision.state.p2FacesLeft = v.p2FacesLeft;
 
-    if (partner.sessionMode === "fighting_2p" && (ram.screen === "CHAR_SELECT" || ram.screen === "VS_SCREEN" || ram.inMatch)) {
+    if (isFightingMode(partner.sessionMode) && (ram.screen === "CHAR_SELECT" || ram.screen === "VS_SCREEN" || ram.inMatch)) {
       const nextP1 = ram.p1FighterId && ram.p1FighterId !== p1FighterId ? ram.p1FighterId : null;
       const nextP2 =
         ram.p2FighterId && ram.p2FighterId !== p2FighterId && (ram.p2Human || ram.inMatch || ram.screen === "VS_SCREEN")
@@ -755,18 +759,26 @@ function onVisionTick() {
       if (nextP1 || nextP2) partner.setFighters({ p1: nextP1, p2: nextP2, source: "ram" });
     }
 
-    if (partner.sessionMode === "fighting_2p" && ram.screen === "CHAR_SELECT" && !ram.p2Human && partner.enabled && partner.autoJoinP2 && p1ActiveInSession) {
+    if (
+      isFightingMode(partner.sessionMode) &&
+      ram.screen === "CHAR_SELECT" &&
+      !ram.p2Human &&
+      partner.enabled &&
+      partner.autoJoinP2 &&
+      (p1ActiveInSession || partner.sessionMode === "tower_solo")
+    ) {
       partner.menuCopilot.onRamCharSelectNeedsP2();
     }
 
     if (ram.screen !== lastRamScreen) {
       const prevScreen = lastRamScreen;
       lastRamScreen = ram.screen;
-      if (partner.sessionMode === "fighting_2p") {
+      if (isFightingMode(partner.sessionMode)) {
         partner.menuCopilot.onRamScreenChanged(ram.screen, {
           p1Human: ram.p1Human,
           p2Human: ram.p2Human,
-          winnerStays: ram.winnerStays
+          winnerStays: ram.winnerStays,
+          sessionMode: partner.sessionMode
         });
       }
       if (prevScreen !== null && bridge.isOpen() && !document.hidden) {
@@ -786,7 +798,7 @@ function onVisionTick() {
         });
       }
     }
-  } else if (partner.sessionMode !== "fighting_2p") {
+  } else if (!isFightingMode(partner.sessionMode)) {
     // v27.0 Co-op / Freehand Zero-GPU-Readback Mode:
     // Never waste 10Hz WebGL readbacks hunting for fighting health bars on Metal Slug / Diablo / platformers!
     // Use declarative JSON RAM maps (`ramCustom`) for 0-cost state and on-demand `capture_frame` (`snap`) when looking at menus.
@@ -931,7 +943,7 @@ function onVisionTick() {
     const frameInterval = v.inMatch ? 2800 : 2400;
     if (
       prefs.streamFrames &&
-      partner.sessionMode === "fighting_2p" &&
+      isFightingMode(partner.sessionMode) &&
       !ram.supported &&
       !ramReader.usesZeroGpuRamMode() &&
       now - lastFrameSentAt >= frameInterval
