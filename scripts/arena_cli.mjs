@@ -16,13 +16,13 @@ const STREAM_PROFILES = {
     role: "agent",
     compact: "0",
     timeout: 25,
-    types: "rom_loaded,char_select_entered,p1_fighter_locked,round_end,match_exited,callout,escalate_chat,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed,policy_numb,session_mode_changed,ram_map_loaded"
+    types: "rom_loaded,char_select_entered,p1_fighter_locked,round_end,match_exited,replay_ready,callout,escalate_chat,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed,policy_numb,session_mode_changed,ram_map_loaded"
   },
   tower: {
     role: "agent",
     compact: "0",
     timeout: 35,
-    types: "rom_loaded,tower_match_won,tower_match_lost,tower_menu,tower_auto_paused,tower_destiny_selected,char_select_entered,match_exited,policy_numb,policy_loaded,engram_autoloaded,consolidation_ready,callout,player_chat,session_mode_changed"
+    types: "rom_loaded,tower_match_won,tower_match_lost,tower_menu,tower_auto_paused,tower_destiny_selected,replay_ready,ram_p2_pick_failed,char_select_entered,match_exited,policy_numb,policy_loaded,engram_autoloaded,consolidation_ready,callout,player_chat,session_mode_changed"
   },
   all: {
     role: "agent",
@@ -87,6 +87,7 @@ Usage:
   node scripts/arena_cli.mjs poll <fast|prefrontal|tower|all> [--since <seq>] [--ver <stateVer>] [--timeout <sec>]
   node scripts/arena_cli.mjs pause <on|off|toggle> [--say "<msg>"]
   node scripts/arena_cli.mjs tower [--limit 20] [--column <novice|warrior|master|champion>] [--autopause <on|off>]
+  node scripts/arena_cli.mjs replay [list|latest|keep <label>|auto <on|off|tower>|start|stop] [--id <replayId>] [--limit 10]
   node scripts/arena_cli.mjs say --source <fast_pilot|prefrontal> --text "<message>" [--topic <topic>] [--reply-to <seq>] [--force] [--board '<json>']
   node scripts/arena_cli.mjs cmd '<json>'                 (or pass - to read JSON from stdin)
   node scripts/arena_cli.mjs pick <fighter> [--say "<msg>"]
@@ -363,6 +364,46 @@ async function main() {
     const data = await httpJson("GET", `/api/tower?limit=${Math.max(5, Math.min(80, limit || 20))}`);
     console.log(JSON.stringify(data, null, 2));
     return;
+  }
+
+  if (subcmd === "replay") {
+    const action = String(positional[0] || "list").trim().toLowerCase();
+    if (action === "list") {
+      const limit = flags.limit !== undefined ? Number(flags.limit) : 10;
+      const data = await httpJson("GET", `/api/replays?limit=${Math.max(1, Math.min(50, limit || 10))}`);
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    if (action === "latest") {
+      const data = await httpJson("GET", "/api/replays?limit=1");
+      console.log(JSON.stringify({ ok: true, ffmpegAvailable: data.ffmpegAvailable, latest: data.latest || null }, null, 2));
+      return;
+    }
+    if (action === "keep") {
+      const label = positional.slice(1).join("_") || String(flags.label || "highlight");
+      const resp = await httpJson("POST", "/api/replays/keep", { id: flags.id || null, label });
+      console.log(JSON.stringify(resp, null, 2));
+      return;
+    }
+    if (action === "auto") {
+      const modeArg = String(positional[1] || "tower").trim().toLowerCase();
+      const autoRecordMode =
+        ["on", "all", "true", "1"].includes(modeArg)
+          ? "all"
+          : ["off", "none", "false", "0"].includes(modeArg)
+            ? "off"
+            : "tower_only";
+      const resp = await httpJson("POST", "/api/partner/command", { type: "set_replay_config", autoRecordMode });
+      console.log(JSON.stringify(resp));
+      return;
+    }
+    if (action === "start" || action === "stop") {
+      const resp = await httpJson("POST", "/api/partner/command", { type: action === "start" ? "replay_start" : "replay_stop" });
+      console.log(JSON.stringify(resp));
+      return;
+    }
+    console.error("Usage: node scripts/arena_cli.mjs replay [list|latest|keep <label>|auto <on|off|tower>|start|stop]");
+    process.exit(2);
   }
 
   if (subcmd === "mode") {

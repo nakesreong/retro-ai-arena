@@ -42,7 +42,7 @@ export { TACTIC_LABELS, MOOD_LABELS, GAMBIT_CATALOG, SPECIAL_MOVES, formatMoveIn
 // Passive movement steps that a real player can instantly cancel into block/jump when a projectile or jump appears.
 // Discrete guard macros (`block`/`crouch_block`) can yield to a live fighting policy once its next decision tick arrives.
 // Real attacks, specials, dial-a-combos, and finishers remain non-interruptible for fair frame recovery!
-const INTERRUPTIBLE_MOVES = new Set(["advance", "retreat", "run_in"]);
+const INTERRUPTIBLE_MOVES = new Set(["advance", "retreat", "run_in", "dash_in", "step_back"]);
 const INTERRUPTIBLE_GUARD_MOVES = new Set(["block", "crouch_block"]);
 
 export class PartnerBrain {
@@ -125,6 +125,7 @@ export class PartnerBrain {
       getRamScreen: () => this.getRamSnapshot?.()?.screen || this.lastVision?.ramScreen || null,
       getWinnerStays: () => this.lastVision?.winnerStays || null,
       getRamSnapshot: () => this.getRamSnapshot?.() || null,
+      getSessionMode: () => this.sessionMode,
       getCortexProvider: () => this.cortexProvider,
       pressStartP2: () => this.pressStartP2(),
       runSequence: (steps) => this.runSequence(steps),

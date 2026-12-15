@@ -10,6 +10,26 @@ export function buildMacroSteps(move, facesLeft = true) {
         { hold: ["DOWN"], ms: 50 },
         { hold: ["DOWN", "HP"], ms: 125 }
       ];
+    case "run_in_uppercut":
+      return [
+        { hold: [fwd, "RUN"], ms: 165, gap: 18 },
+        { hold: ["DOWN"], ms: 42 },
+        { hold: ["DOWN", "HP"], ms: 120 }
+      ];
+    case "dash_in":
+      return [{ hold: [fwd, "RUN"], ms: 145 }];
+    case "step_back":
+      return [{ hold: [back], ms: 150 }];
+    case "jump_in_kick":
+      return [
+        { hold: ["UP", fwd], ms: 140 },
+        { hold: [fwd, "HK"], ms: 140 }
+      ];
+    case "crossup_escape":
+      return [
+        { hold: ["UP", fwd], ms: 195 },
+        { hold: [fwd, "LK"], ms: 120 }
+      ];
     case "crouch_punish":
       return [
         { hold: ["DOWN", "BLK"], ms: 165, gap: 20 },

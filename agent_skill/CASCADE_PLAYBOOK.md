@@ -171,11 +171,14 @@ Follow the 2-3 sharp tools discipline (50-90 lines, real-ms cooldowns, minimal r
   // @intent Probe R1, switch to anti_zone on lightning spam
   // @secret true
   function decide(v, tel, fighter, mem, helpers) {
-    // Human Neurobiology Floor + Precision Motor Cortex (v29.0):
+    // Human Neurobiology Floor + Precision Motor Cortex & Spatial Proprioception (v29.0 -> v30.0):
     // - New opponent attacks arrive with ~95ms perceptual lag (+50ms loop = ~120-145ms), while your OWN body state
-    //   (`v.p2Airborne`, `v.p2Hitstun`, `v.p2ActionInfo`, `helpers.canAct`) is instant proprioception (never waste cooldowns mid-air or stunned!).
-    // - Continuous live gamepad works in fighting modes too: return `{ hold: ["DOWN","BLK"], nextDelayMs: 115, tag: "guard" }`
-    //   or `{ hold: ["BACK"] }` / `{ hold: ["FWD","RUN"] }` for zero-gap blocking & smooth footsies (facing-aware `FWD`/`BACK` supported!).
+    //   (`v.p2Airborne`, `v.p2Hitstun`, `v.p2ActionInfo`, `helpers.canAct`) and arena geometry (`v.dx`, `v.dxDelta`,
+    //   `v.p1YRel`, `v.p1Cornered`, `v.p2Cornered`, `v.p1ActionInfo.isBlocking`) are live!
+    // - Move like a real fighting player — do NOT squat frozen in `crouch_guard` between cooldowns! Use active footwork:
+    //   `run_in_uppercut` (sprint under a mid-range juggle popup instead of uppercutting thin air!), `dash_in`, `step_back`,
+    //   `jump_in_kick`, `crossup_escape` (leap out when `v.p2Cornered`), or continuous `{ hold: ["FWD"] }` / `{ hold: ["BACK"] }`
+    //   / `{ hold: ["DOWN","BLK"] }` (facing-aware `FWD`/`BACK` supported!).
     // - Special inputs use frame-synced rAF timing + >=38ms neutral gaps on repeated keys (`<- <-`, `-> ->`), and
     //   `liveNow.policy.proprioception` verifies actual PS1 RAM execution (`specialExecRate`, `droppedSpecials`, and per-branch `execRate`).
     // - Optional `// @fallback <reflex|crouch_guard|none>` controls what happens when `decide()` returns `null`.
@@ -219,17 +222,24 @@ The two LLM tiers never need to message each other directly through expensive to
 
 ---
 
-## Step 5: Autonomous Tower Dojo Mode (`tower_solo`, v28.0 -> v29.0 Precision Motor Cortex)
+## Step 5: Autonomous Tower Dojo Mode & Self-VOD Film Study (`tower_solo`, v28.0 -> v30.0)
 
 When the user leaves the agent alone overnight (or for solo practice) to climb Arcade Towers in Mortal Kombat Trilogy without Player 1 present:
 
-1. **Single-Contour Quota-Efficient Architecture:** Skip Tier 1 Fast Pilot (nobody is watching 3-second shouts) and run a single reasoning agent on `node scripts/arena_cli.mjs poll tower --since <seq> --ver <ver>`. This stream wakes ONLY on `tower_match_won`, `tower_match_lost`, `tower_auto_paused`, `tower_destiny_selected`, `tower_menu` (`TITLE_OR_MENU`, `MODE_SELECT`, `STORY_DEMO`, `CHAR_SELECT`, `VERSUS_OR_LADDER`, `CONTINUE`, `GAME_OVER`), `policy_numb`, `consolidation_ready`, `callout`, and `player_chat`.
-2. **Switch Mode & Configure Tower Column:** Run `node scripts/arena_cli.mjs mode tower_solo` and optionally `node scripts/arena_cli.mjs tower --column <novice|warrior|master|champion> --autopause on` (default: `warrior`, auto-pause `on`). Player 2 fights `TOWER_P2_VS_CPU` with disciplined arcade fallback (zero blind jumps/taunts on null ticks), tracks ladder streaks & boss kills (`motaro`, `shao_kahn`, `goro`, `kintaro`) in separate `towerStats` (`node scripts/arena_cli.mjs tower`), logs every reflection to `live_state/tower_diary.jsonl`, and leaves the personal 2P PvP score (`matchScore` / `seriesScore`) completely untouched.
+1. **Single-Contour Quota-Efficient Architecture:** Skip Tier 1 Fast Pilot (nobody is watching 3-second shouts) and run a single reasoning agent on `node scripts/arena_cli.mjs poll tower --since <seq> --ver <ver>`. This stream wakes ONLY on `tower_match_won`, `tower_match_lost`, `tower_auto_paused`, `tower_destiny_selected`, `replay_ready`, `ram_p2_pick_failed`, `tower_menu` (`TITLE_OR_MENU`, `MODE_SELECT`, `POST_MATCH_MENU`, `STORY_DEMO`, `CHAR_SELECT`, `VERSUS_OR_LADDER`, `CONTINUE`, `GAME_OVER`), `policy_numb`, `consolidation_ready`, `callout`, and `player_chat`.
+2. **Switch Mode & Configure Tower Column:** Run `node scripts/arena_cli.mjs mode tower_solo` and optionally `node scripts/arena_cli.mjs tower --column <novice|warrior|master|champion> --autopause on` (default: `warrior`, auto-pause `on`). Player 2 fights `TOWER_P2_VS_CPU` with disciplined arcade fallback, tracks ladder streaks & boss kills (`motaro`, `shao_kahn`, `goro`, `kintaro`) in separate `towerStats` (`node scripts/arena_cli.mjs tower`), logs every reflection to `live_state/tower_diary.jsonl`, and leaves the personal 2P PvP score (`matchScore` / `seriesScore`) completely untouched.
 3. **Zero-Timeout `TowerMenuPilot` & Auto-Pause on `CONTINUE`:**
-   - The moment a run lands on `CONTINUE` with no queued fighter, `TowerMenuPilot` automatically pauses the emulator (`tower_auto_paused`) so the 9-second countdown NEVER expires into the attract story while you inspect `branchStats` / `specialExecRate` and refine `live_state/policies/<fighter>.js`.
-   - When ready for the next run, simply call `node scripts/arena_cli.mjs pick <fighter>` — `TowerMenuPilot` automatically unpauses the emulator, presses `START` through `CONTINUE` / `STORY_DEMO` / `TITLE_OR_MENU` / `MODE_SELECT` (`0x01`), walks BFS to your fighter on `CHAR_SELECT`, and selects your configured tower column on `VERSUS_OR_LADDER` (`Choose Your Destiny`) with zero manual `pad seq` calls.
-   - After every fall on `tower_match_lost`, inspect both `branchStats` net damage AND `specialExecRate` / `droppedSpecials` (so you never mistake a dropped input for a whiffed move), update `live_state/policies/<fighter>.js` and `fighter_skills.json`, and rotate fighters to grow a full multi-fighter engram library.
-4. **Pause-Consolidate-Resume Rhythm:** Every 5-6 matches (or whenever `consolidation_ready` fires / diary grows long), run:
+   - The moment a run lands on `CONTINUE` with no queued fighter, `TowerMenuPilot` stops and uploads the match replay (`replay_ready`) and automatically pauses the emulator (`tower_auto_paused`) so the 9-second countdown NEVER expires while you study film and evolve `live_state/policies/<fighter>.js`.
+   - When ready for the next run, simply call `node scripts/arena_cli.mjs pick <fighter>` — `TowerMenuPilot` automatically unpauses the emulator, presses `START` on `CONTINUE` / `STORY_DEMO` / `TITLE_OR_MENU` / `MODE_SELECT` or `HP` on the 4-cube `POST_MATCH_MENU` (`0x14`), walks BFS to your fighter on `CHAR_SELECT` (with solo-tower pedestal filtering so empty P1 slots never read as phantom Kano), and selects your configured tower column on `VERSUS_OR_LADDER` (`Choose Your Destiny`) with zero manual `pad seq` calls.
+4. **Autonomous Self-VOD Film Study (`v30.0`, Selective Token-Smart Video Review):**
+   - In `tower_solo`, the browser `ReplayRecorder` automatically captures the game canvas at 15 fps (`emuCanvas.captureStream`, zero desktop capture fragility, zero WebGL readback stalls), uploads each finished match to `POST /api/replays/upload`, transcodes it on CPU to a compact `480p @ 15fps` `.mp4` (~1-2 MB) in a rolling 10-fight ring buffer (`live_state/replays/`), and emits `replay_ready` with `path` / `relPath`.
+   - **Selective Review Rule (never waste tokens watching every clean win):** Open the replay `.mp4` directly with `read_file` whenever:
+     * You lost a match (`tower_match_lost`),
+     * `specialExecRate < 65%` or `policy_numb` fired, OR
+     * You faced a new boss (`motaro`, `shao_kahn`, `goro`, `kintaro`).
+   - While safely auto-paused on `CONTINUE`, watch your own tape with `read_file` alongside `branchStats` / `execRate`: spot geometric mistakes RAM numbers hide (e.g., uppercutting thin air at mid-range instead of `run_in_uppercut`, squatting frozen in `crouch_guard` instead of spacing with `dash_in` / `step_back` / `hold: ["FWD"|"BACK"]`, or getting trapped in a corner instead of `crossup_escape`). Write the visual findings into `tower_diary.jsonl` and `fighter_skills.json`, patch `live_state/policies/<fighter>.js`, and call `pick <fighter>` to verify the fix live.
+   - To preserve a great win, comeback, or fatality permanently for the user, run `node scripts/arena_cli.mjs replay keep "<short_label>"` (copies the clip into `recordings/`).
+5. **Pause-Consolidate-Resume Rhythm:** Every 5-6 matches (or whenever `consolidation_ready` fires / diary grows long), run:
    - `node scripts/arena_cli.mjs pause on` (or consolidate directly while auto-paused on `CONTINUE`)
-   - `node scripts/arena_cli.mjs summary "<chronicle of climbs, bosses, and engram breakthroughs>" --consolidate --tower`
+   - `node scripts/arena_cli.mjs summary "<chronicle of climbs, VOD lessons, bosses, and engram breakthroughs>" --consolidate --tower`
    - Check quota guard (if configured) before resuming; if safe, run `node scripts/arena_cli.mjs pick <next_fighter>` (auto-unpauses) or `node scripts/arena_cli.mjs pause off` and keep climbing.

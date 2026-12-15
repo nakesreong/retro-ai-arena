@@ -17,6 +17,7 @@ const { AgencyLedger } = require("./server/agency_ledger");
 const { ArenaEventBus, classifyPlayerChatRoute } = require("./server/event_bus");
 const { queryCortex } = require("./server/cortex_proxy");
 const { VoiceBridge } = require("./server/voice_bridge");
+const { ReplayStore } = require("./server/replay_store");
 
 function readCliArg(flag) {
   const argv = process.argv.slice(2);
@@ -73,6 +74,12 @@ const dossierStore = new DossierStore({
 });
 const agencyLedger = new AgencyLedger({ liveDir: LIVE_DIR });
 const voiceBridge = new VoiceBridge({ rootDir: ROOT_DIR });
+const replayStore = new ReplayStore({
+  liveDir: LIVE_DIR,
+  liveRelDir: LIVE_REL_DIR,
+  recordingsDir: path.join(ROOT_DIR, "recordings"),
+  maxReplays: 10
+});
 
 const wsClients = new Set();
 
@@ -790,6 +797,9 @@ function buildLiveNowSnapshot(nowMs = Date.now(), { role = "agent" } = {}) {
     p1ActiveInSession: Boolean(latestState.p1ActiveInSession),
     towerColumn: latestState.towerColumn || "warrior",
     autoPauseOnContinue: latestState.autoPauseOnContinue !== undefined ? Boolean(latestState.autoPauseOnContinue) : true,
+    replayRecording: Boolean(latestState.replay?.recording),
+    replayAutoMode: latestState.replay?.autoRecordMode || "tower_only",
+    lastReplay: latestState.lastReplay || replayStore.getLatest() || null,
     policy: policySnap,
     towerStats: latestState.sessionMode === "tower_solo" || latestState.matchMode === "TOWER_P2_VS_CPU"
       ? dossierStore.ensureTowerStats()
@@ -878,7 +888,7 @@ const server = http.createServer(async (req, res) => {
     const agentStatus = eventBus.getAgentStatus();
     return sendJson(res, 200, {
       name: "Retro AI Arena",
-      version: "29.0",
+      version: "30.0",
       profile: IS_ISOLATED_PROFILE ? ACTIVE_PROFILE : "default",
       isolatedProfile: IS_ISOLATED_PROFILE,
       liveDir: LIVE_REL_DIR,
@@ -890,6 +900,8 @@ const server = http.createServer(async (req, res) => {
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
       openaiCompatConfigured: Boolean(process.env.CORTEX_OPENAI_URL),
       voice: voiceBridge.getStatus(),
+      ffmpegAvailable: Boolean(replayStore.ffmpegPath),
+      replaysCount: replayStore.list(20).replays.length,
       localPersonaLoaded: Boolean(dossierStore.loadLocalPersona()),
       romsCount: listLocalRoms(ROMS_DIR).length,
       engramsCount: listFighterEngrams().length,
@@ -966,6 +978,73 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const updated = eventBus.updateCortexBoard(body);
       return sendJson(res, 200, { ok: true, cortexBoard: updated });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (req.method === "GET" && pathname === "/api/replays") {
+    const limit = Number(reqUrl.searchParams.get("limit") || 10);
+    return sendJson(res, 200, { ok: true, ...replayStore.list(limit) });
+  }
+
+  if (req.method === "POST" && pathname === "/api/replays/upload") {
+    try {
+      const buf = await readRawBody(req, 28 * 1024 * 1024);
+      let meta = {};
+      const metaHeader = req.headers["x-replay-meta"];
+      if (metaHeader) {
+        try {
+          meta = JSON.parse(Buffer.from(String(metaHeader), "base64").toString("utf8"));
+        } catch {
+          meta = {};
+        }
+      }
+      if (!meta.p1Fighter && latestState.p1Fighter) meta.p1Fighter = latestState.p1Fighter;
+      if (!meta.p2Fighter && latestState.p2Fighter) meta.p2Fighter = latestState.p2Fighter;
+      if (!meta.sessionMode && latestState.sessionMode) meta.sessionMode = latestState.sessionMode;
+      if (!meta.romName && latestState.romName) meta.romName = latestState.romName;
+      const entry = await replayStore.saveUpload(buf, meta, req.headers["content-type"] || "video/webm");
+      latestState.lastReplay = entry;
+      dossierStore.persistLiveState(latestState);
+      dossierStore.appendMatchLog({
+        event: "replay_ready",
+        id: entry.id,
+        relPath: entry.relPath,
+        p1Fighter: entry.p1Fighter,
+        p2Fighter: entry.p2Fighter,
+        outcome: entry.outcome,
+        durationSec: entry.durationSec,
+        bytes: entry.bytes,
+        format: entry.format
+      });
+      eventBus.emit("replay_ready", {
+        id: entry.id,
+        filename: entry.filename,
+        path: entry.path,
+        relPath: entry.relPath,
+        latestRelPath: entry.latestRelPath,
+        durationSec: entry.durationSec,
+        bytes: entry.bytes,
+        format: entry.format,
+        transcoded: entry.transcoded,
+        p1Fighter: entry.p1Fighter,
+        p2Fighter: entry.p2Fighter,
+        outcome: entry.outcome,
+        sessionMode: entry.sessionMode
+      });
+      return sendJson(res, 200, { ok: true, replay: entry });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (req.method === "POST" && pathname === "/api/replays/keep") {
+    try {
+      const body = await readJsonBody(req);
+      const resKeep = replayStore.keepHighlight({ id: body.id || null, label: body.label || "highlight" });
+      dossierStore.appendMatchLog({ event: "replay_kept", relPath: resKeep.relPath, sourceId: resKeep.sourceId });
+      return sendJson(res, 200, resKeep);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }

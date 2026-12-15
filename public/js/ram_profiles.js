@@ -133,12 +133,14 @@ export function classifyMktAction(act, allowFinisher = false) {
   const isHitstun = code >= 0x300 && code < 0x500;
   const isSweep = code === 0x000f;
   const isUppercut = code === 0x0015 || code === 0x0016;
+  const isBlocking = code === 0x0013 || code === 0x0014;
   const isNeutral = code === 0;
-  const isNormalAttack = code >= 0x0001 && code < 0x0100;
-  const isAttacking = code > 0 && !isHitstun;
+  const isNormalAttack = code >= 0x0001 && code < 0x0100 && !isBlocking;
+  const isAttacking = code > 0 && !isHitstun && !isBlocking;
   return {
     code,
     isNeutral,
+    isBlocking,
     isNormalAttack,
     isAttacking,
     isSpecial: isProjectile || isSpecialMove,

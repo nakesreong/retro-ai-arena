@@ -19,6 +19,7 @@ import { ArenaRamReader } from "./ram_reader.js";
 import { CombatTelemetry } from "./telemetry.js";
 import { PartnerVoice } from "./voice.js";
 import { PartnerBrain, TACTIC_LABELS } from "./partner_brain.js";
+import { ReplayRecorder } from "./replay_recorder.js";
 import { TouchPadController } from "./touchpad.js";
 import { installAudioContextTracker, closeAllTrackedAudioContexts, createRomLoader } from "./rom_loader.js";
 import { createBridgeClient } from "./bridge_client.js";
@@ -118,6 +119,7 @@ let p1ActiveInSession = false;
 let lastRamP1Hp = 100;
 let lastRamP2Hp = 100;
 let lastRamScreen = null;
+let prevInMatchForReplay = false;
 let lastPixVisionAt = 0;
 let lastPixVision = null;
 
@@ -127,6 +129,11 @@ const vision = new ArenaVision(emuCanvas);
 const ramReader = new ArenaRamReader();
 const telemetry = new CombatTelemetry();
 const voice = new PartnerVoice();
+const replayRecorder = new ReplayRecorder({
+  getCanvas: () => emuCanvas,
+  onEvent: (eventType, payload = {}) => bridge.send({ kind: "arena_event", eventType, payload }),
+  onError: (msg) => console.warn("[ReplayRecorder]", msg)
+});
 
 window.__arenaRam = () => ramReader.lastSnapshot;
 window.__arenaDebug = () => ({
@@ -251,6 +258,13 @@ const partner = new PartnerBrain({
   onPolicyChange: (status) => updatePolicyBadge(status),
   onTowerAutoPause: (reason) => {
     if (!nostalgist || isPaused) return;
+    if (replayRecorder.recording) {
+      const outcome =
+        replayRecorder.meta?.outcome && replayRecorder.meta.outcome !== "in_progress"
+          ? replayRecorder.meta.outcome
+          : "loss";
+      replayRecorder.stopAndUpload({ outcome, reason: reason || "continue_auto_pause" }).catch(() => {});
+    }
     setPausedState(true);
     if (bridge.isOpen()) {
       bridge.send({
@@ -316,6 +330,18 @@ const bridge = createBridgeClient({
     } else if (msg.type === "pause") {
       setPausedState(msg.paused === undefined || msg.paused === "toggle" ? !isPaused : Boolean(msg.paused));
       if (msg.say) chatPanel.showPartnerLine(String(msg.say), { speak: true, forceSpeak: true, pushFeed: true });
+    } else if (msg.type === "set_replay_config") {
+      const mode = replayRecorder.setAutoRecordMode(msg.autoRecordMode ?? msg.enabled);
+      bridge.send({ kind: "arena_event", eventType: "replay_config_updated", payload: { autoRecordMode: mode } });
+    } else if (msg.type === "replay_start") {
+      replayRecorder.start({
+        p1Fighter: partner.p1FighterId || partner.p1Fighter,
+        p2Fighter: partner.p2FighterId || partner.p2Fighter,
+        sessionMode: partner.sessionMode,
+        romName: currentRomName
+      });
+    } else if (msg.type === "replay_stop") {
+      replayRecorder.stopAndUpload({ reason: "agent_stop" }).catch(() => {});
     } else if (msg.type === "capture_frame") {
       const reqId = msg.requestId || null;
       const maxWidth = Math.min(800, Math.max(240, Number(msg.maxWidth) || 512));
@@ -623,6 +649,8 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
     romLoader.setRomLoadingProgress(true, `${prefs.lang === "ru" ? "Запуск" : "Booting"} ${romName}...`, 96);
     partner.releaseAll();
     touchPad.releaseAll();
+    replayRecorder.abort();
+    prevInMatchForReplay = false;
     if (visionLoopId) {
       clearInterval(visionLoopId);
       visionLoopId = null;
@@ -742,7 +770,14 @@ function onVisionTick() {
       p2DeltaHp,
       p1X: ram.p1NormX,
       p2X: ram.p2NormX,
+      p1WorldX: ram.p1X,
+      p2WorldX: ram.p2X,
       dx: ram.dx,
+      dxDelta: ram.dxDelta || 0,
+      p1YRel: ram.p1YRel || 0,
+      p2YRel: ram.p2YRel || 0,
+      p1Cornered: Boolean(ram.p1Cornered),
+      p2Cornered: Boolean(ram.p2Cornered),
       p1Wins: ram.p1Wins,
       p2Wins: ram.p2Wins,
       distance: ram.distance,
@@ -876,6 +911,47 @@ function onVisionTick() {
   partner.tick(v, lastTelemetryPacket, activeSession);
   const telPacket = telemetry.update(v, partner, ram);
   lastTelemetryPacket = telPacket;
+
+  // Autonomous Self-VOD Film Study recorder (v30.0): record each live match cleanly from emuCanvas
+  if (v.inMatch && !prevInMatchForReplay) {
+    prevInMatchForReplay = true;
+    const p2Participating = !ram.supported || ram.p2Human !== false;
+    if (p2Participating && replayRecorder.shouldAutoRecord(partner.sessionMode)) {
+      replayRecorder.start({
+        p1Fighter: partner.p1FighterId || partner.p1Fighter,
+        p2Fighter: partner.p2FighterId || partner.p2Fighter,
+        sessionMode: partner.sessionMode,
+        matchMode: ram.supported ? ram.matchMode : null,
+        romName: currentRomName
+      });
+    }
+  } else if (v.inMatch && replayRecorder.recording) {
+    replayRecorder.noteMatchMetadata({
+      p1Fighter: partner.p1FighterId || partner.p1Fighter,
+      p2Fighter: partner.p2FighterId || partner.p2Fighter,
+      matchMode: ram.supported ? ram.matchMode : null,
+      p1Hp: v.p1Hp,
+      p2Hp: v.p2Hp
+    });
+    if (v.roundEnded && v.roundWinner) {
+      if (v.roundWinner === "p2" && (ram.p2Wins >= 2 || (ram.p2Wins === 1 && v.p1Hp === 0))) {
+        replayRecorder.noteMatchMetadata({ outcome: "win" });
+      } else if (v.roundWinner === "p1" && (ram.p1Wins >= 2 || (ram.p1Wins === 1 && v.p2Hp === 0))) {
+        replayRecorder.noteMatchMetadata({ outcome: "loss" });
+      }
+    }
+  } else if (!v.inMatch && prevInMatchForReplay && v.phase === "OUT_OF_MATCH") {
+    prevInMatchForReplay = false;
+    if (replayRecorder.recording) {
+      const inferredOutcome =
+        replayRecorder.meta?.outcome && replayRecorder.meta.outcome !== "in_progress"
+          ? replayRecorder.meta.outcome
+          : v.ramScreen === "CONTINUE"
+            ? "loss"
+            : "match";
+      replayRecorder.stopAndUpload({ outcome: inferredOutcome, reason: v.ramScreen || "match_exited" }).catch(() => {});
+    }
+  }
   // Isolate BOTH Arcade Tower modes (P1 vs CPU AND P2 vs CPU) from PvP score & streaks!
   const cpuOpponent = Boolean(
     ram.supported && (ram.matchMode === "TOWER_P1_VS_CPU" || ram.matchMode === "TOWER_P2_VS_CPU")
@@ -957,6 +1033,7 @@ function onVisionTick() {
           pendingFighter: partner.menuCopilot.pendingFighter || null,
           towerColumn: partner.menuCopilot.towerColumn,
           autoPauseOnContinue: partner.menuCopilot.autoPauseOnContinue,
+          replay: replayRecorder.getStatus(),
           policy: partner.getPolicyStatus(),
           lastTaunt: partnerQuipEl.textContent,
           recentEvents: partner.recentEvents

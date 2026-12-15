@@ -3,7 +3,7 @@ name: retro_ai_arena_partner
 description: Play classic Sega Mega Drive & PlayStation 1 fighting and 2-player co-op games live on Player 2 with your human coding partner via Retro AI Arena's localhost bridge, featuring a three-tier cascaded brain, symmetric 14-button P2 RetroPad, universal WASM RAM scanner/maps, on-demand snapshots, and cross-session RIVALRY_MEMORY.md persistence.
 ---
 
-# Retro AI Arena — Live AI Partner Skill (v29.0 Precision Motor Cortex & Autonomous Tower Dojo)
+# Retro AI Arena — Live AI Partner Skill (v30.0 Self-VOD Film Study, Precision Motor Cortex & Tower Dojo)
 
 Use this skill whenever your user wants to take a break and play a classic 16-bit or 32-bit fighting or 2-player co-op game (**Mortal Kombat Trilogy**, **UMKT**, **Tekken**, **Metal Slug X**, **PS1 Diablo**, **Streets of Rage**, **TMNT**, **Contra**, etc.) running locally at `http://localhost:8765`.
 When running an isolated model session (`node server.js --profile <name>`), check `GET /api/info` -> `liveDir` (e.g. `live_state_profiles/claude`) and keep all engrams, RAM maps, and rivalry memory strictly inside that profile directory rather than the default `live_state/`.
@@ -112,10 +112,14 @@ node scripts/arena_cli.mjs ram-map --file live_state/ram_maps/metal_slug_x.json 
 node scripts/arena_cli.mjs decide "Switched to anti_net stance against Cyrax" --why "3 green nets in a row" --verdict paid_off --outcome "Jumped over net into 4-hit dial combo"
 node scripts/arena_cli.mjs agency --limit 15
 
-# Autonomous Tower Dojo & Precision Menu Pilot (v28.0 -> v29.0)
+# Autonomous Tower Dojo, Self-VOD Film Study & Precision Menu Pilot (v28.0 -> v30.0)
 node scripts/arena_cli.mjs mode tower_solo
 node scripts/arena_cli.mjs tower --column warrior --autopause on
 node scripts/arena_cli.mjs poll tower --since 0 --ver 0
+node scripts/arena_cli.mjs replay list
+node scripts/arena_cli.mjs replay latest
+node scripts/arena_cli.mjs replay keep rain_floor3_clutch
+node scripts/arena_cli.mjs replay auto tower
 node scripts/arena_cli.mjs pause on
 node scripts/arena_cli.mjs pause off
 node scripts/arena_cli.mjs tower --limit 20

@@ -218,6 +218,9 @@ export class ArenaRamReader {
     this.revShift = 0;
     this.lastScanAt = -Infinity;
     this.groundY = 140;
+    this.stageMinX = 0;
+    this.stageMaxX = 640;
+    this.prevDx = 0;
     this.prevInFight = false;
     this.prevP1Bar = 166;
     this.prevP2Bar = 166;
@@ -1050,14 +1053,20 @@ export class ArenaRamReader {
     let p2ObjChar = -1;
     let hasObjs = false;
 
-    if (isValidPsxPtr(p1Obj) && isValidPsxPtr(p2Obj)) {
-      hasObjs = true;
+    const p1ObjValid = isValidPsxPtr(p1Obj);
+    const p2ObjValid = isValidPsxPtr(p2Obj);
+    if (p1ObjValid) {
       p1X = rawS16(p1Obj + 0x12);
       p1Y = rawS16(p1Obj + 0x16);
       p1ObjChar = rawS16(p1Obj + 0x3e);
+    }
+    if (p2ObjValid) {
       p2X = rawS16(p2Obj + 0x12);
       p2Y = rawS16(p2Obj + 0x16);
       p2ObjChar = rawS16(p2Obj + 0x3e);
+    }
+    if (p1ObjValid && p2ObjValid) {
+      hasObjs = true;
     }
 
     let p1Action = 0;
@@ -1069,35 +1078,62 @@ export class ArenaRamReader {
     const p1ActInfo = classifyMktAction(p1Action, isFinishHimWindow);
     const p2ActInfo = classifyMktAction(p2Action, isFinishHimWindow);
 
-    // Character Select live hover preview (left pedestal = P1, right pedestal = P2)
+    const p1Human = p1State === 1;
+    const p2Human = p2State === 1;
+
+    // Character Select live hover preview (left pedestal = P1, right pedestal = P2).
+    // v30.0 fix: filter out off-screen/uninitialized background objects (e.g. x=319/399 or x=0 with ochar=0 "Phantom Kano")
+    // AND in solo 1P-as-P2 mode (!p1Human && p2Human), never steal P2's pedestal into P1 or overwrite P2 with 0!
     let p1SelectChar = p1CharRaw;
     let p2SelectChar = p2CharRaw;
+    let selectDebug = null;
     if (screen === "CHAR_SELECT") {
       const cA = rawS16(0x0282e2 + sh);
       const xA = rawS16(0x0282b6 + sh);
+      const yA = rawS16(0x0282ba + sh);
       const cB = rawS16(0x02832e + sh);
       const xB = rawS16(0x028302 + sh);
-      const validA = cA >= 0 && cA <= 0x24;
-      const validB = cB >= 0 && cB <= 0x24;
-      if (validA && validB) {
-        if (xA !== xB) {
-          if (xA < xB) {
+      const yB = rawS16(0x028306 + sh);
+      const isPedestalA = cA >= 0 && cA <= 0x24 && xA >= 20 && xA <= 305 && yA >= 120 && yA <= 240;
+      const isPedestalB = cB >= 0 && cB <= 0x24 && xB >= 20 && xB <= 305 && yB >= 120 && yB <= 240;
+      selectDebug = { cA, xA, yA, isPedestalA, cB, xB, yB, isPedestalB, p1CharRaw, p2CharRaw, p2ObjChar };
+
+      if (!p1Human && p2Human) {
+        if (isPedestalA && isPedestalB) {
+          p2SelectChar = xA >= xB ? cA : cB;
+        } else if (isPedestalA) {
+          p2SelectChar = cA;
+        } else if (isPedestalB) {
+          p2SelectChar = cB;
+        } else if (p2ObjValid && p2ObjChar >= 0 && p2ObjChar <= 0x24) {
+          p2SelectChar = p2ObjChar;
+        }
+      } else if (p1Human && !p2Human) {
+        if (isPedestalA && isPedestalB) {
+          p1SelectChar = xA <= xB ? cA : cB;
+        } else if (isPedestalA) {
+          p1SelectChar = cA;
+        } else if (isPedestalB) {
+          p1SelectChar = cB;
+        } else if (p1ObjValid && p1ObjChar >= 0 && p1ObjChar <= 0x24) {
+          p1SelectChar = p1ObjChar;
+        }
+      } else {
+        if (isPedestalA && isPedestalB) {
+          if (xA <= xB) {
             p1SelectChar = cA;
             p2SelectChar = cB;
           } else {
             p1SelectChar = cB;
             p2SelectChar = cA;
           }
-        } else {
-          p1SelectChar = cB;
-          p2SelectChar = cA;
+        } else if (isPedestalA) {
+          if (xA < 160) p1SelectChar = cA;
+          else p2SelectChar = cA;
+        } else if (isPedestalB) {
+          if (xB < 160) p1SelectChar = cB;
+          else p2SelectChar = cB;
         }
-      } else if (validA) {
-        if (xA < 160) p1SelectChar = cA;
-        else p2SelectChar = cA;
-      } else if (validB) {
-        if (xB < 160) p1SelectChar = cB;
-        else p2SelectChar = cB;
       }
     }
 
@@ -1117,8 +1153,6 @@ export class ArenaRamReader {
     const p1FighterId = PSX_MKT_CHAR_IDS[activeP1CharNum] || null;
     const p2FighterId = PSX_MKT_CHAR_IDS[activeP2CharNum] || null;
 
-    const p1Human = p1State === 1;
-    const p2Human = p2State === 1;
     let matchMode = "ATTRACT_DEMO";
     if (p1Human && p2Human) matchMode = "VERSUS_2P";
     else if (!p1Human && p2Human) matchMode = "TOWER_P2_VS_CPU";
@@ -1154,23 +1188,41 @@ export class ArenaRamReader {
     const p1Hp = Math.round((p1BarRaw / 166) * 100);
     const p2Hp = Math.round((p2BarRaw / 166) * 100);
 
+    const dx = Math.abs(p2X - p1X);
+    let dxDelta = 0;
     if (inFight && hasObjs) {
       const maxY = Math.max(p1Y, p2Y);
       if (!this.prevInFight) {
         this.groundY = maxY;
-      } else if (maxY > this.groundY && maxY < this.groundY + 80) {
-        this.groundY = maxY;
+        this.stageMinX = Math.min(p1X, p2X) - 135;
+        this.stageMaxX = Math.max(p1X, p2X) + 135;
+        this.prevDx = dx;
+      } else {
+        if (maxY > this.groundY && maxY < this.groundY + 80) {
+          this.groundY = maxY;
+        }
+        this.stageMinX = Math.min(this.stageMinX, p1X, p2X);
+        this.stageMaxX = Math.max(this.stageMaxX, p1X, p2X);
+        dxDelta = dx - this.prevDx;
+        this.prevDx = dx;
       }
     }
 
-    const dx = Math.abs(p2X - p1X);
     let distance = "mid";
     if (dx < 76) distance = "close";
     else if (dx > 168) distance = "far";
 
     const p2FacesLeft = hasObjs ? p2X >= p1X : true;
-    const p1Airborne = hasObjs && inFight ? p1Y < this.groundY - 22 : false;
-    const p2Airborne = hasObjs && inFight ? p2Y < this.groundY - 22 : false;
+    const p1YRel = hasObjs && inFight ? Math.max(0, Math.round(this.groundY - p1Y)) : 0;
+    const p2YRel = hasObjs && inFight ? Math.max(0, Math.round(this.groundY - p2Y)) : 0;
+    const p1Airborne = hasObjs && inFight ? p1YRel > 22 : false;
+    const p2Airborne = hasObjs && inFight ? p2YRel > 22 : false;
+    const p2Cornered = hasObjs && inFight
+      ? (p2FacesLeft ? (this.stageMaxX - p2X <= 48) : (p2X - this.stageMinX <= 48))
+      : false;
+    const p1Cornered = hasObjs && inFight
+      ? (p2FacesLeft ? (p1X - this.stageMinX <= 48) : (this.stageMaxX - p1X <= 48))
+      : false;
 
     const normX = (x) => Math.max(0.05, Math.min(0.95, 0.5 + (x - (p1X + p2X) * 0.5) / 360));
     const p1NormX = hasObjs ? normX(p1X) : 0.3;
@@ -1241,10 +1293,16 @@ export class ArenaRamReader {
       p1NormX,
       p2NormX,
       dx,
+      dxDelta,
       distance,
       p2FacesLeft,
+      p1YRel,
+      p2YRel,
       p1Airborne,
       p2Airborne,
+      p1Cornered,
+      p2Cornered,
+      selectDebug,
       p1Action,
       p2Action,
       p1ActionInfo: p1ActInfo,

@@ -165,16 +165,31 @@ export class MenuCopilot {
         clearTimeout(this._followTimer);
         this._followTimer = null;
       }
+      const isTowerSolo = this.hooks.getSessionMode?.() === "tower_solo";
       const enterableMenu =
         ram0.screen === "CONTINUE" ||
         ram0.screen === "TITLE_OR_MENU" ||
         ram0.screen === "MODE_SELECT" ||
         ram0.screen === "STORY_DEMO" ||
-        ram0.screen === "GAME_OVER";
-      if (enterableMenu && !ram0.inMatch && (!ram0.p2Human || ram0.screen === "CONTINUE" || ram0.screen === "MODE_SELECT" || ram0.screen === "STORY_DEMO")) {
+        ram0.screen === "GAME_OVER" ||
+        (isTowerSolo && ram0.screen === "POST_MATCH_MENU");
+      if (
+        enterableMenu &&
+        !ram0.inMatch &&
+        (!ram0.p2Human ||
+          ram0.screen === "CONTINUE" ||
+          ram0.screen === "MODE_SELECT" ||
+          ram0.screen === "STORY_DEMO" ||
+          (isTowerSolo && ram0.screen === "POST_MATCH_MENU"))
+      ) {
         this.lastRamContinuePulseAt = performance.now();
         this.lastRamContinueScreen = ram0.screen;
-        await this.hooks.pressStartP2();
+        if (isTowerSolo && ram0.screen === "POST_MATCH_MENU") {
+          // 4-cube main menu (`gstate = 0x14`) confirms the highlighted MORTAL KOMBAT cube with HP!
+          await this.hooks.runSequence([{ hold: ["HP"], ms: 160, gap: 100 }]);
+        } else {
+          await this.hooks.pressStartP2();
+        }
         this.p2AutoJoinedAt = performance.now();
       }
       this.hooks.onEvent?.("ram_p2_pick_queued", { target: query, screen: ram0.screen });
@@ -251,7 +266,14 @@ export class MenuCopilot {
             continue;
           }
           if (stuckCount >= 4) {
-            // Cursor didn't move 4 times (e.g. P2 slot already locked) -> confirm safely & exit
+            // Cursor didn't move 4 times (e.g. P2 slot already locked) -> log diagnostics, confirm safely & exit
+            this.hooks.onEvent?.("ram_p2_pick_failed", {
+              reason: "cursor_locked",
+              target: query,
+              p2CharRaw: ram.p2CharRaw,
+              fighter: ram.p2FighterId,
+              selectDebug: ram.selectDebug || null
+            });
             await this.hooks.runSequence([{ hold: ["LP"], ms: 150 }]);
             this.state = "PICKED";
             this.agentPickedInCurrentSelect = true;
@@ -261,8 +283,8 @@ export class MenuCopilot {
           stuckCount = 0;
           prevRaw = ram.p2CharRaw;
         }
-        // 62ms press + 95ms release gap = ~3.7 PS1 frames: crisp 1-cell move without key-repeat overshoot
-        await this.hooks.runSequence([{ hold: [step.dir], ms: 62, gap: 95 }]);
+        // 96ms press + 135ms release gap (~5.8 PS1 frames): resilient against pcsx_rearmed auto-frameskip, zero overshoot!
+        await this.hooks.runSequence([{ hold: [step.dir], ms: 96, gap: 135 }]);
       }
       return { ok: false, reason: "max_steps_reached" };
     } finally {
@@ -380,11 +402,15 @@ export class MenuCopilot {
       return;
     }
 
-    // TowerMenuPilot (v29.0): smoothly step through STORY_DEMO (0x0a) -> TITLE_OR_MENU (0x00) ->
-    // MODE_SELECT (0x01) -> CHAR_SELECT (0x04) whenever a fighter pick is queued!
+    // TowerMenuPilot (v30.0): smoothly step through STORY_DEMO (0x0a) -> TITLE_OR_MENU (0x00) ->
+    // MODE_SELECT (0x01) / POST_MATCH_MENU (0x14 4-cube menu via HP!) -> CHAR_SELECT (0x04) whenever a pick is queued!
     if (
       isTowerSolo &&
-      (ramScreen === "TITLE_OR_MENU" || ramScreen === "MODE_SELECT" || ramScreen === "STORY_DEMO" || ramScreen === "GAME_OVER") &&
+      (ramScreen === "TITLE_OR_MENU" ||
+        ramScreen === "MODE_SELECT" ||
+        ramScreen === "POST_MATCH_MENU" ||
+        ramScreen === "STORY_DEMO" ||
+        ramScreen === "GAME_OVER") &&
       this.pendingFighter
     ) {
       const screenChanged = this.lastRamContinueScreen !== ramScreen;
@@ -397,7 +423,11 @@ export class MenuCopilot {
           if (!this.hooks.getEnabled() || !this.pendingFighter) return;
           const curScreen = this.hooks.getRamScreen?.();
           if (curScreen && curScreen !== ramScreen) return;
-          await this.hooks.pressStartP2();
+          if (ramScreen === "POST_MATCH_MENU") {
+            await this.hooks.runSequence([{ hold: ["HP"], ms: 160, gap: 100 }]);
+          } else {
+            await this.hooks.pressStartP2();
+          }
           this.p2AutoJoinedAt = performance.now();
           this.hooks.onEvent?.("auto_p2_joined", { reason: `tower_solo_${ramScreen.toLowerCase()}` });
         }, 680);
@@ -408,6 +438,9 @@ export class MenuCopilot {
     if (ramScreen === "VS_SCREEN" || ramScreen === "ROUND_INTRO") {
       this.clearTimers();
       this.clearPendingPickTimer();
+      // v30.0 fix: once the match actually launches, clear any consumed/stale pendingFighter from CHAR_SELECT
+      // so `autoPauseOnContinue` fires reliably when this run ends on CONTINUE!
+      this.pendingFighter = null;
       this.agentPickedInCurrentSelect = false;
       this.state = "PICKED";
     }
