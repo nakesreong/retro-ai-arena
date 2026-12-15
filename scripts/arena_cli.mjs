@@ -88,6 +88,7 @@ Usage:
   node scripts/arena_cli.mjs pause <on|off|toggle> [--say "<msg>"]
   node scripts/arena_cli.mjs tower [--limit 20] [--column <novice|warrior|master|champion>] [--autopause <on|off>]
   node scripts/arena_cli.mjs replay [list|latest|keep <label>|auto <on|off|tower>|start|stop] [--id <replayId>] [--limit 10]
+  node scripts/arena_cli.mjs trace                        (inspect RAM-verified combat intent timeline & per-cast branch ROI)
   node scripts/arena_cli.mjs say --source <fast_pilot|prefrontal> --text "<message>" [--topic <topic>] [--reply-to <seq>] [--force] [--board '<json>']
   node scripts/arena_cli.mjs cmd '<json>'                 (or pass - to read JSON from stdin)
   node scripts/arena_cli.mjs pick <fighter> [--say "<msg>"]
@@ -404,6 +405,12 @@ async function main() {
     }
     console.error("Usage: node scripts/arena_cli.mjs replay [list|latest|keep <label>|auto <on|off|tower>|start|stop]");
     process.exit(2);
+  }
+
+  if (subcmd === "trace") {
+    const data = await httpJson("GET", "/api/intent-trace");
+    console.log(JSON.stringify(data, null, 2));
+    return;
   }
 
   if (subcmd === "mode") {

@@ -926,18 +926,23 @@ function onVisionTick() {
       });
     }
   } else if (v.inMatch && replayRecorder.recording) {
-    replayRecorder.noteMatchMetadata({
-      p1Fighter: partner.p1FighterId || partner.p1Fighter,
-      p2Fighter: partner.p2FighterId || partner.p2Fighter,
-      matchMode: ram.supported ? ram.matchMode : null,
-      p1Hp: v.p1Hp,
-      p2Hp: v.p2Hp
-    });
-    if (v.roundEnded && v.roundWinner) {
-      if (v.roundWinner === "p2" && (ram.p2Wins >= 2 || (ram.p2Wins === 1 && v.p1Hp === 0))) {
-        replayRecorder.noteMatchMetadata({ outcome: "win" });
-      } else if (v.roundWinner === "p1" && (ram.p1Wins >= 2 || (ram.p1Wins === 1 && v.p2Hp === 0))) {
-        replayRecorder.noteMatchMetadata({ outcome: "loss" });
+    if (ram.supported && ram.matchMode === "ATTRACT_DEMO") {
+      replayRecorder.abort();
+      prevInMatchForReplay = false;
+    } else {
+      replayRecorder.noteMatchMetadata({
+        p1Fighter: partner.p1FighterId || partner.p1Fighter,
+        p2Fighter: partner.p2FighterId || partner.p2Fighter,
+        matchMode: ram.supported ? ram.matchMode : null,
+        p1Hp: v.p1Hp,
+        p2Hp: v.p2Hp
+      });
+      if (v.roundEnded && v.roundWinner) {
+        if (v.roundWinner === "p2" && (ram.p2Wins >= 2 || (ram.p2Wins === 1 && v.p1Hp === 0))) {
+          replayRecorder.noteMatchMetadata({ outcome: "win" });
+        } else if (v.roundWinner === "p1" && (ram.p1Wins >= 2 || (ram.p1Wins === 1 && v.p2Hp === 0))) {
+          replayRecorder.noteMatchMetadata({ outcome: "loss" });
+        }
       }
     }
   } else if (!v.inMatch && prevInMatchForReplay && v.phase === "OUT_OF_MATCH") {
@@ -1079,6 +1084,9 @@ async function refreshServerInfo() {
     if (info.voice) {
       voiceInput.setServerAvailable(Boolean(info.voice.sttScriptAvailable));
       settingsUi.renderVoiceStatus(info.voice);
+    }
+    if (typeof info.ffmpegAvailable === "boolean") {
+      replayRecorder.preferMp4 = !info.ffmpegAvailable;
     }
     if (typeof info.agentActive === "boolean") {
       agentActive = info.agentActive;

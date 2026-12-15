@@ -888,7 +888,7 @@ const server = http.createServer(async (req, res) => {
     const agentStatus = eventBus.getAgentStatus();
     return sendJson(res, 200, {
       name: "Retro AI Arena",
-      version: "30.0",
+      version: "31.0",
       profile: IS_ISOLATED_PROFILE ? ACTIVE_PROFILE : "default",
       isolatedProfile: IS_ISOLATED_PROFILE,
       liveDir: LIVE_REL_DIR,
@@ -981,6 +981,21 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }
+  }
+
+  if (req.method === "GET" && pathname === "/api/intent-trace") {
+    const prop = latestState.policy?.proprioception || null;
+    return sendJson(res, 200, {
+      ok: true,
+      fighter: latestState.p2Fighter || null,
+      opponent: latestState.p1Fighter || null,
+      policyName: latestState.policy?.name || null,
+      stance: latestState.policy?.stance || "default",
+      specialExecRate: prop?.specialExecRate ?? null,
+      droppedSpecials: prop?.droppedSpecials ?? 0,
+      branchStats: prop?.branchStats || [],
+      recentIntents: prop?.recentIntents || []
+    });
   }
 
   if (req.method === "GET" && pathname === "/api/replays") {

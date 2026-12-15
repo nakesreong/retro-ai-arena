@@ -156,7 +156,7 @@ PROCEDURAL MOTOR ENGRAMS CONTRACT (`live_state/policies/<fighter>.js`):
 Follow the 2-3 sharp tools discipline (50-90 lines, real-ms cooldowns, minimal random chance noise):
   1. Check `activeFighterSkills.p1.counterPlan` first — understand what the opponent's fighter is trying to do (e.g. Cyrax Green Net vortex) and deny it directly.
   2. Author 2-3 clear, testable tools with named `tag` values and real-ms cooldowns (`helpers.cdReady(key, ms)`, `helpers.cdMark(key)`, `helpers.takeCd(key, ms)` — NEVER raw tick counters that drift under macro length!).
-  3. Inspect `liveNow.policy.proprioception.branchStats` (`{ tag, uses, dmgDealt, dmgTaken, net }`) after rounds: keep repeating tools with positive `net`, and cut or fix tools with negative `net`!
+  3. Inspect `liveNow.policy.proprioception.branchStats` (`{ tag, uses, hits, hitRate, dmgDealt, dmgTaken, net, avgDmg, avgNet, airWhiffs, execRate }`) AND `node scripts/arena_cli.mjs trace` (`recentIntents` chronological RAM-verified timeline): compare per-cast efficiency (`avgDmg`, `avgNet`), spot `airWhiffs` (e.g. firing horizontal projectiles while the opponent is airborne right after a launcher!), and NEVER trap a fighter in `// @fallback crouch_guard` without proactive close-range melee (`pressure_chain`, `combo`, `run_in_combo`, `sweep`, `throw`)! Prefer `// @fallback reflex` so the fighter stays fluid and aggressive between custom branches.
   // @name Ermac Telekinetic Counter-Zoner v1
   // @fighter ermac
   // @archetype Mid-range telekinetic punisher and anti-zoner
@@ -165,7 +165,7 @@ Follow the 2-3 sharp tools discipline (50-90 lines, real-ms cooldowns, minimal r
   // @weaknesses Exposed on whiffed teleport into block
   // @signatureCombos HP-HP-Back+LP-HK-LK; Telekinetic Slam -> Uppercut
   // @stances anti_zone, probe, comeback
-  // @fallback crouch_guard
+  // @fallback reflex
   // @learnedFrom Self (2-1 vs Rain) + Player 1 (Rain Sky Lightning spacing)
   // @voiceMask Calm and dry; keep mid-round banter brief without hinting at a trap
   // @intent Probe R1, switch to anti_zone on lightning spam
@@ -230,7 +230,7 @@ When the user leaves the agent alone overnight (or for solo practice) to climb A
 2. **Switch Mode & Configure Tower Column:** Run `node scripts/arena_cli.mjs mode tower_solo` and optionally `node scripts/arena_cli.mjs tower --column <novice|warrior|master|champion> --autopause on` (default: `warrior`, auto-pause `on`). Player 2 fights `TOWER_P2_VS_CPU` with disciplined arcade fallback, tracks ladder streaks & boss kills (`motaro`, `shao_kahn`, `goro`, `kintaro`) in separate `towerStats` (`node scripts/arena_cli.mjs tower`), logs every reflection to `live_state/tower_diary.jsonl`, and leaves the personal 2P PvP score (`matchScore` / `seriesScore`) completely untouched.
 3. **Zero-Timeout `TowerMenuPilot` & Auto-Pause on `CONTINUE`:**
    - The moment a run lands on `CONTINUE` with no queued fighter, `TowerMenuPilot` stops and uploads the match replay (`replay_ready`) and automatically pauses the emulator (`tower_auto_paused`) so the 9-second countdown NEVER expires while you study film and evolve `live_state/policies/<fighter>.js`.
-   - When ready for the next run, simply call `node scripts/arena_cli.mjs pick <fighter>` — `TowerMenuPilot` automatically unpauses the emulator, presses `START` on `CONTINUE` / `STORY_DEMO` / `TITLE_OR_MENU` / `MODE_SELECT` or `HP` on the 4-cube `POST_MATCH_MENU` (`0x14`), walks BFS to your fighter on `CHAR_SELECT` (with solo-tower pedestal filtering so empty P1 slots never read as phantom Kano), and selects your configured tower column on `VERSUS_OR_LADDER` (`Choose Your Destiny`) with zero manual `pad seq` calls.
+   - When ready for the next run, simply call `node scripts/arena_cli.mjs pick <fighter>` — `TowerMenuPilot` automatically unpauses the emulator, presses `START` on `CONTINUE` / `STORY_DEMO` / `TITLE_OR_MENU` / `MODE_SELECT` or `LP` on the 4-cube `POST_MATCH_MENU` (`0x14`), waits for the `CHAR_SELECT` pedestal fade-in before stepping BFS to your fighter, and selects your configured tower column on `VERSUS_OR_LADDER` (`Choose Your Destiny`) with zero manual `pad seq` calls.
 4. **Autonomous Self-VOD Film Study (`v30.0`, Selective Token-Smart Video Review):**
    - In `tower_solo`, the browser `ReplayRecorder` automatically captures the game canvas at 15 fps (`emuCanvas.captureStream`, zero desktop capture fragility, zero WebGL readback stalls), uploads each finished match to `POST /api/replays/upload`, transcodes it on CPU to a compact `480p @ 15fps` `.mp4` (~1-2 MB) in a rolling 10-fight ring buffer (`live_state/replays/`), and emits `replay_ready` with `path` / `relPath`.
    - **Selective Review Rule (never waste tokens watching every clean win):** Open the replay `.mp4` directly with `read_file` whenever:

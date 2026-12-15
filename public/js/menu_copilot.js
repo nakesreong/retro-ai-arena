@@ -185,8 +185,11 @@ export class MenuCopilot {
         this.lastRamContinuePulseAt = performance.now();
         this.lastRamContinueScreen = ram0.screen;
         if (isTowerSolo && ram0.screen === "POST_MATCH_MENU") {
-          // 4-cube main menu (`gstate = 0x14`) confirms the highlighted MORTAL KOMBAT cube with HP!
-          await this.hooks.runSequence([{ hold: ["HP"], ms: 160, gap: 100 }]);
+          // 4-cube main menu (`gstate = 0x14`) enters Character Select on LP (Cross) in PS1 MKT!
+          await this.hooks.runSequence([
+            { hold: ["LP"], ms: 160, gap: 110 },
+            { hold: ["HP"], ms: 120, gap: 80 }
+          ]);
         } else {
           await this.hooks.pressStartP2();
         }
@@ -219,9 +222,19 @@ export class MenuCopilot {
         await new Promise((r) => setTimeout(r, 480));
       }
 
+      // v31.0 CHAR_SELECT fade-in guard: wait up to 1.2s for the PS1 pedestal sprite to actually spawn
+      // (avoid counting `stuckCount` while `yA === 0 && yB === 0` during the 1.2s grid zoom-in!).
+      for (let waitIter = 0; waitIter < 8; waitIter++) {
+        const rWait = this.hooks.getRamSnapshot?.();
+        if (!rWait?.supported || rWait.screen !== "CHAR_SELECT") break;
+        const dbg = rWait.selectDebug;
+        if (!dbg || dbg.isPedestalA || dbg.isPedestalB) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+
       let stuckCount = 0;
       let prevRaw = -1;
-      for (let iter = 0; iter < 18; iter++) {
+      for (let iter = 0; iter < 22; iter++) {
         const ram = this.hooks.getRamSnapshot?.();
         if (!ram?.supported || ram.screen !== "CHAR_SELECT") {
           return { ok: true, mode: "ram_screen_advanced", fighter: ram?.p2FighterId || null };
@@ -265,8 +278,8 @@ export class MenuCopilot {
             await new Promise((r) => setTimeout(r, 420));
             continue;
           }
-          if (stuckCount >= 4) {
-            // Cursor didn't move 4 times (e.g. P2 slot already locked) -> log diagnostics, confirm safely & exit
+          if (stuckCount >= 7) {
+            // Cursor didn't move 7 times (e.g. P2 slot already locked) -> log diagnostics, confirm safely & exit
             this.hooks.onEvent?.("ram_p2_pick_failed", {
               reason: "cursor_locked",
               target: query,
@@ -318,9 +331,9 @@ export class MenuCopilot {
       }
       if (!p2Human) {
         this.onRamCharSelectNeedsP2();
-        if (this.pendingFighter) this.schedulePendingPick(950);
+        if (this.pendingFighter) this.schedulePendingPick(1350);
       } else if (this.pendingFighter) {
-        this.schedulePendingPick(650);
+        this.schedulePendingPick(1150);
       }
       return;
     }
@@ -424,7 +437,10 @@ export class MenuCopilot {
           const curScreen = this.hooks.getRamScreen?.();
           if (curScreen && curScreen !== ramScreen) return;
           if (ramScreen === "POST_MATCH_MENU") {
-            await this.hooks.runSequence([{ hold: ["HP"], ms: 160, gap: 100 }]);
+            await this.hooks.runSequence([
+              { hold: ["LP"], ms: 160, gap: 110 },
+              { hold: ["HP"], ms: 120, gap: 80 }
+            ]);
           } else {
             await this.hooks.pressStartP2();
           }

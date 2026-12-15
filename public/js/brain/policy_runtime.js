@@ -231,8 +231,10 @@ export class PolicyRuntime {
     this._cooldowns = {};
     this._roundStartMs = null;
     this._lastActiveBranch = null;
+    this._lastIntentEntry = null;
     this._pendingSpecial = null;
     this._recentDroppedSpecialAt = [];
+    this.intentTrace = [];
     this.specialAttempts = 0;
     this.specialConfirmed = 0;
     this.droppedSpecials = 0;
@@ -253,7 +255,8 @@ export class PolicyRuntime {
       specialExecRate: null,
       branchCounts3s: {},
       topBranches: [],
-      branchStats: []
+      branchStats: [],
+      recentIntents: []
     };
   }
 
@@ -360,6 +363,7 @@ export class PolicyRuntime {
     this._cooldowns = {};
     this._roundStartMs = null;
     this._lastActiveBranch = null;
+    this._lastIntentEntry = null;
     this._pendingSpecial = null;
     this._recentDroppedSpecialAt = [];
     this.whiffStreak = 0;
@@ -368,6 +372,7 @@ export class PolicyRuntime {
     if (isNewMatch) {
       this.branchCounts = {};
       this.branchStats = {};
+      this.intentTrace = [];
       this.specialAttempts = 0;
       this.specialConfirmed = 0;
       this.droppedSpecials = 0;
@@ -421,9 +426,11 @@ export class PolicyRuntime {
     if (!this.branchStats[tag]) {
       this.branchStats[tag] = {
         uses: 0,
+        hits: 0,
         dmgDealt: 0,
         dmgTaken: 0,
         net: 0,
+        airWhiffs: 0,
         specialAttempts: 0,
         specialConfirmed: 0,
         specialDropped: 0
@@ -432,7 +439,62 @@ export class PolicyRuntime {
     return this.branchStats[tag];
   }
 
-  _beginPendingSpecial(tag, key, nowMs) {
+  _finalizeIntentEntry(entry) {
+    if (!entry || entry._finalized) return;
+    entry._finalized = true;
+    if (entry.dmgDealt === 0 && entry.p1Air) {
+      entry.airWhiff = true;
+      this._ensureBranchStat(entry.tag).airWhiffs++;
+    }
+  }
+
+  _formatBranchStats() {
+    return Object.entries(this.branchStats)
+      .sort((a, b) => b[1].uses - a[1].uses)
+      .slice(0, 10)
+      .map(([k, s]) => {
+        const entry = {
+          tag: k,
+          uses: s.uses,
+          hits: s.hits,
+          hitRate: s.uses > 0 ? Math.round((s.hits / s.uses) * 100) : 0,
+          dmgDealt: s.dmgDealt,
+          dmgTaken: s.dmgTaken,
+          net: s.net,
+          avgDmg: s.uses > 0 ? Number((s.dmgDealt / s.uses).toFixed(1)) : 0,
+          avgNet: s.uses > 0 ? Number((s.net / s.uses).toFixed(1)) : 0
+        };
+        if (s.airWhiffs > 0) entry.airWhiffs = s.airWhiffs;
+        if (s.specialAttempts > 0) {
+          entry.specialAttempts = s.specialAttempts;
+          entry.specialConfirmed = s.specialConfirmed;
+          entry.execRate = Math.round((s.specialConfirmed / s.specialAttempts) * 100);
+        }
+        return entry;
+      });
+  }
+
+  _formatRecentIntents(limit = 16) {
+    return this.intentTrace.slice(-limit).map((e) => ({
+      tSec: e.tSec,
+      tag: e.tag,
+      action: e.action,
+      dist: e.dist,
+      dx: e.dx,
+      p1Air: e.p1Air,
+      p1YRel: e.p1YRel,
+      p2Corner: e.p2Corner,
+      ramExec: e.ramExec,
+      ...(e.ramCode ? { ramCode: e.ramCode } : {}),
+      dmgDealt: e.dmgDealt,
+      dmgTaken: e.dmgTaken,
+      ...(e.p1AirAfter ? { p1AirAfter: true } : {}),
+      ...(e.airWhiff ? { airWhiff: true } : {}),
+      ...(e.prevTag ? { prevTag: e.prevTag, dtPrevMs: e.dtPrevMs } : {})
+    }));
+  }
+
+  _beginPendingSpecial(tag, key, nowMs, traceEntry = null) {
     if (this._pendingSpecial && !this._pendingSpecial.confirmed) {
       const prevAge = nowMs - this._pendingSpecial.sentAt;
       if (prevAge >= 120) {
@@ -442,7 +504,7 @@ export class PolicyRuntime {
     const rec = this._ensureBranchStat(tag);
     rec.specialAttempts++;
     this.specialAttempts++;
-    this._pendingSpecial = { tag, key, sentAt: nowMs, confirmed: false };
+    this._pendingSpecial = { tag, key, sentAt: nowMs, confirmed: false, traceEntry };
     this._syncSpecialFieldsToSnapshot(nowMs);
   }
 
@@ -451,6 +513,9 @@ export class PolicyRuntime {
     const rec = this._ensureBranchStat(this._pendingSpecial.tag);
     rec.specialDropped++;
     this.droppedSpecials++;
+    if (this._pendingSpecial.traceEntry) {
+      this._pendingSpecial.traceEntry.ramExec = "dropped";
+    }
     this._recentDroppedSpecialAt.push(nowMs);
     this._pendingSpecial = null;
     this._syncSpecialFieldsToSnapshot(nowMs);
@@ -461,30 +526,13 @@ export class PolicyRuntime {
     while (this._recentDroppedSpecialAt.length > 0 && this._recentDroppedSpecialAt[0] < dropCutoff) {
       this._recentDroppedSpecialAt.shift();
     }
-    const branchStats = Object.entries(this.branchStats)
-      .sort((a, b) => b[1].uses - a[1].uses)
-      .slice(0, 8)
-      .map(([k, s]) => {
-        const entry = {
-          tag: k,
-          uses: s.uses,
-          dmgDealt: s.dmgDealt,
-          dmgTaken: s.dmgTaken,
-          net: s.net
-        };
-        if (s.specialAttempts > 0) {
-          entry.specialAttempts = s.specialAttempts;
-          entry.specialConfirmed = s.specialConfirmed;
-          entry.execRate = Math.round((s.specialConfirmed / s.specialAttempts) * 100);
-        }
-        return entry;
-      });
     this._lastPropSnapshot.specialAttempts = this.specialAttempts;
     this._lastPropSnapshot.specialConfirmed = this.specialConfirmed;
     this._lastPropSnapshot.droppedSpecials = this.droppedSpecials;
     this._lastPropSnapshot.specialExecRate =
       this.specialAttempts > 0 ? Math.round((this.specialConfirmed / this.specialAttempts) * 100) : null;
-    this._lastPropSnapshot.branchStats = branchStats;
+    this._lastPropSnapshot.branchStats = this._formatBranchStats();
+    this._lastPropSnapshot.recentIntents = this._formatRecentIntents(16);
     if (this._recentDroppedSpecialAt.length >= 3) {
       this._lastPropSnapshot.muscleNumb = true;
     }
@@ -493,13 +541,28 @@ export class PolicyRuntime {
   // Called on every 50ms RAM vision tick (even during macroBusy!) AND at the start of evaluate()
   // so honest RAM verification catches every special execution window and detects dropped inputs!
   observeFrame(vision, nowMs = Date.now()) {
-    if (!this.active || !this._pendingSpecial || !vision?.ramActive) return;
+    if (!this.active || !vision?.ramActive) return;
+    if (this._lastIntentEntry && !this._lastIntentEntry._finalized) {
+      const ageIntent = nowMs - this._lastIntentEntry.ts;
+      if (vision.p1Airborne && ageIntent >= 80 && ageIntent <= 1050) {
+        this._lastIntentEntry.p1AirAfter = true;
+      }
+      if (ageIntent > BRANCH_ATTR_WINDOW_MS) {
+        this._finalizeIntentEntry(this._lastIntentEntry);
+        this._syncSpecialFieldsToSnapshot(nowMs);
+      }
+    }
+    if (!this._pendingSpecial) return;
     const age = nowMs - this._pendingSpecial.sentAt;
     if (age >= SPECIAL_VERIFY_MIN_MS && age <= SPECIAL_VERIFY_MAX_MS) {
       if (vision.p2ActionInfo?.isSpecial) {
         const rec = this._ensureBranchStat(this._pendingSpecial.tag);
         rec.specialConfirmed++;
         this.specialConfirmed++;
+        if (this._pendingSpecial.traceEntry) {
+          this._pendingSpecial.traceEntry.ramExec = "confirmed";
+          this._pendingSpecial.traceEntry.ramCode = vision.p2Action || vision.p2ActionInfo.code || 0;
+        }
         this._pendingSpecial.confirmed = true;
         this._pendingSpecial = null;
         this._syncSpecialFieldsToSnapshot(nowMs);
@@ -511,7 +574,7 @@ export class PolicyRuntime {
     }
   }
 
-  _recordProprioception({ nowMs, p1Hp, p2Hp, tag, isCustom, isPassive }) {
+  _recordProprioception({ nowMs, p1Hp, p2Hp, tag, action = null, vision = null, isCustom, isPassive }) {
     const prevP1 = this._lastEvalP1Hp;
     const prevP2 = this._lastEvalP2Hp;
     const dmgDealt = prevP1 !== null && Number.isFinite(p1Hp) && p1Hp < prevP1 ? prevP1 - p1Hp : 0;
@@ -519,13 +582,23 @@ export class PolicyRuntime {
     this._lastEvalP1Hp = Number.isFinite(p1Hp) ? p1Hp : prevP1;
     this._lastEvalP2Hp = Number.isFinite(p2Hp) ? p2Hp : prevP2;
 
-    // Credit Assignment: attribute HP swings within 1.4s back to the exact branch/combo that triggered them!
+    // Credit Assignment: attribute HP swings within 1.4s back to the exact branch/combo & intent trace entry!
     if ((dmgDealt > 0 || dmgTaken > 0) && this._lastActiveBranch) {
       if (nowMs - this._lastActiveBranch.ts <= BRANCH_ATTR_WINDOW_MS) {
         const rec = this._ensureBranchStat(this._lastActiveBranch.tag);
         rec.dmgDealt += dmgDealt;
         rec.dmgTaken += dmgTaken;
         rec.net = rec.dmgDealt - rec.dmgTaken;
+        if (this._lastIntentEntry && nowMs - this._lastIntentEntry.ts <= BRANCH_ATTR_WINDOW_MS) {
+          this._lastIntentEntry.dmgDealt += dmgDealt;
+          this._lastIntentEntry.dmgTaken += dmgTaken;
+          if (dmgDealt > 0 && !this._lastIntentEntry._hitCounted) {
+            this._lastIntentEntry._hitCounted = true;
+            rec.hits++;
+          }
+        } else if (dmgDealt > 0) {
+          rec.hits++;
+        }
       }
     }
 
@@ -535,12 +608,38 @@ export class PolicyRuntime {
       this.whiffStreak++;
     }
 
+    let createdIntentEntry = null;
     if (isCustom && tag) {
       this.branchCounts[tag] = (this.branchCounts[tag] || 0) + 1;
       if (!isPassive) {
+        if (this._lastIntentEntry) this._finalizeIntentEntry(this._lastIntentEntry);
+        const prev = this._lastIntentEntry;
         const rec = this._ensureBranchStat(tag);
         rec.uses++;
         this._lastActiveBranch = { tag, ts: nowMs };
+        createdIntentEntry = {
+          tSec: Number(((this._roundStartMs !== null ? Math.max(0, nowMs - this._roundStartMs) : 0) / 1000).toFixed(1)),
+          ts: nowMs,
+          tag,
+          action: action || tag,
+          dist: vision?.distance || null,
+          dx: vision?.dx ?? null,
+          p1Air: Boolean(vision?.p1Airborne),
+          p1YRel: vision?.p1YRel ?? 0,
+          p2Corner: Boolean(vision?.p2Cornered),
+          ramExec: action && String(action).startsWith("special:") ? "pending" : "macro",
+          dmgDealt: 0,
+          dmgTaken: 0,
+          p1AirAfter: false,
+          airWhiff: false,
+          prevTag: prev ? prev.tag : null,
+          dtPrevMs: prev ? Math.round(nowMs - prev.ts) : null,
+          _hitCounted: false,
+          _finalized: false
+        };
+        this.intentTrace.push(createdIntentEntry);
+        if (this.intentTrace.length > 48) this.intentTrace.shift();
+        this._lastIntentEntry = createdIntentEntry;
       }
     }
 
@@ -588,24 +687,8 @@ export class PolicyRuntime {
       .slice(0, 6)
       .map(([k, count]) => ({ tag: k, count }));
 
-    const branchStats = Object.entries(this.branchStats)
-      .sort((a, b) => b[1].uses - a[1].uses)
-      .slice(0, 8)
-      .map(([k, s]) => {
-        const entry = {
-          tag: k,
-          uses: s.uses,
-          dmgDealt: s.dmgDealt,
-          dmgTaken: s.dmgTaken,
-          net: s.net
-        };
-        if (s.specialAttempts > 0) {
-          entry.specialAttempts = s.specialAttempts;
-          entry.specialConfirmed = s.specialConfirmed;
-          entry.execRate = Math.round((s.specialConfirmed / s.specialAttempts) * 100);
-        }
-        return entry;
-      });
+    const branchStats = this._formatBranchStats();
+    const recentIntents = this._formatRecentIntents(16);
 
     this._lastPropSnapshot = {
       actions3s,
@@ -620,8 +703,10 @@ export class PolicyRuntime {
         this.specialAttempts > 0 ? Math.round((this.specialConfirmed / this.specialAttempts) * 100) : null,
       branchCounts3s,
       topBranches,
-      branchStats
+      branchStats,
+      recentIntents
     };
+    return createdIntentEntry;
   }
 
   evaluate(vision, tel, fighterMeta = {}, nowMs = Date.now()) {
@@ -779,16 +864,18 @@ export class PolicyRuntime {
         this.customActions++;
         this.lastAction = action;
         this.lastTag = action;
-        this._recordProprioception({
+        const traceEntry = this._recordProprioception({
           nowMs,
           p1Hp: vision.p1Hp,
           p2Hp: vision.p2Hp,
           tag: action,
+          action,
+          vision,
           isCustom: true,
           isPassive
         });
         if (vision.ramActive && action.startsWith("special:")) {
-          this._beginPendingSpecial(action, action.slice("special:".length), nowMs);
+          this._beginPendingSpecial(action, action.slice("special:".length), nowMs, traceEntry);
         }
         return { action, tag: action };
       }
@@ -865,16 +952,18 @@ export class PolicyRuntime {
         this.customActions++;
         this.lastAction = resolvedAction;
         this.lastTag = resolvedTag;
-        this._recordProprioception({
+        const traceEntry = this._recordProprioception({
           nowMs,
           p1Hp: vision.p1Hp,
           p2Hp: vision.p2Hp,
           tag: resolvedTag,
+          action: resolvedAction,
+          vision,
           isCustom: true,
           isPassive
         });
         if (vision.ramActive && out.action && out.action.startsWith("special:")) {
-          this._beginPendingSpecial(resolvedTag, out.action.slice("special:".length), nowMs);
+          this._beginPendingSpecial(resolvedTag, out.action.slice("special:".length), nowMs, traceEntry);
         }
         return out;
       }

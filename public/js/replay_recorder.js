@@ -19,9 +19,10 @@ export class ReplayRecorder {
 
     // "tower_only" (default: auto-record every Tower Dojo fight) | "all" | "off"
     this.autoRecordMode = "tower_only";
+    this.preferMp4 = false; // flipped to true when server has no ffmpeg so Chrome records compact native MP4!
     this.fps = 15;
-    this.bitsPerSecond = 550_000;
-    this.maxDurationMs = 150_000;
+    this.bitsPerSecond = 380_000;
+    this.maxDurationMs = 95_000;
 
     this.recording = false;
     this.uploading = false;
@@ -52,12 +53,19 @@ export class ReplayRecorder {
     if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
       return "";
     }
-    const candidates = [
-      "video/webm;codecs=vp8",
-      "video/webm",
-      "video/mp4;codecs=avc1.42E01E",
-      "video/mp4"
-    ];
+    const candidates = this.preferMp4
+      ? [
+          "video/mp4;codecs=avc1.42E01E",
+          "video/mp4",
+          "video/webm;codecs=vp8",
+          "video/webm"
+        ]
+      : [
+          "video/webm;codecs=vp8",
+          "video/webm",
+          "video/mp4;codecs=avc1.42E01E",
+          "video/mp4"
+        ];
     for (const mime of candidates) {
       try {
         if (MediaRecorder.isTypeSupported(mime)) return mime;
