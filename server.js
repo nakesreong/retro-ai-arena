@@ -888,7 +888,7 @@ const server = http.createServer(async (req, res) => {
     const agentStatus = eventBus.getAgentStatus();
     return sendJson(res, 200, {
       name: "Retro AI Arena",
-      version: "31.0",
+      version: "32.0",
       profile: IS_ISOLATED_PROFILE ? ACTIVE_PROFILE : "default",
       isolatedProfile: IS_ISOLATED_PROFILE,
       liveDir: LIVE_REL_DIR,

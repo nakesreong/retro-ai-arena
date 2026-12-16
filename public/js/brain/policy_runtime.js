@@ -490,8 +490,15 @@ export class PolicyRuntime {
       dmgTaken: e.dmgTaken,
       ...(e.p1AirAfter ? { p1AirAfter: true } : {}),
       ...(e.airWhiff ? { airWhiff: true } : {}),
+      ...(e.localAbort ? { localAbort: e.localAbort } : {}),
       ...(e.prevTag ? { prevTag: e.prevTag, dtPrevMs: e.dtPrevMs } : {})
     }));
+  }
+
+  noteLocalAbort(reason = "whiff_abort", dx = null) {
+    if (!this.active || !this._lastIntentEntry) return;
+    this._lastIntentEntry.localAbort = dx !== null ? `${reason}@dx${Math.round(dx)}` : String(reason);
+    this._lastPropSnapshot.recentIntents = this._formatRecentIntents(16);
   }
 
   _beginPendingSpecial(tag, key, nowMs, traceEntry = null) {
@@ -796,6 +803,17 @@ export class PolicyRuntime {
       system: vision.system || null,
       romName: vision.romName || null,
       perceptualLagMs: this.perceptualLagMs,
+      whiffStreak: this.whiffStreak,
+      muscleNumb: Boolean(this._lastPropSnapshot?.muscleNumb),
+      lastMoveWhiffed: Boolean(this._lastIntentEntry && this._lastIntentEntry.dmgDealt === 0 && this.whiffStreak > 0),
+      lastMoveTag: this._lastIntentEntry?.tag || this.lastTag || null,
+      proprioception: {
+        whiffStreak: this.whiffStreak,
+        muscleNumb: Boolean(this._lastPropSnapshot?.muscleNumb),
+        dmgDealt3s: this._lastPropSnapshot?.dmgDealt3s || 0,
+        dmgTaken3s: this._lastPropSnapshot?.dmgTaken3s || 0,
+        specialExecRate: this._lastPropSnapshot?.specialExecRate ?? null
+      },
       nowMs,
       roundMs
     };

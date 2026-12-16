@@ -533,14 +533,17 @@ export class PartnerBrain {
     });
   }
 
-  async runSequence(steps, { interruptible = false, interruptibleGuard = false } = {}) {
+  async runSequence(steps, { interruptible = false, interruptibleGuard = false, rangeGuard = null, whiffAbort = null } = {}) {
     this.releaseAll();
     const token = ++this.macroToken;
     this.macroBusy = true;
     this.macroInterruptible = Boolean(interruptible);
     this.macroInterruptibleGuard = Boolean(interruptibleGuard);
+    const ATTACK_BTNS = new Set(["HP", "LP", "HK", "LK"]);
+    let attackStepsDone = 0;
     try {
-      for (const step of steps) {
+      for (let idx = 0; idx < steps.length; idx++) {
+        const step = steps[idx];
         if (token !== this.macroToken) return;
         const hold = step.hold || [];
         const keepSet = new Set(step.keep || []);
@@ -553,6 +556,36 @@ export class PartnerBrain {
         if (step.gap) {
           const ok2 = await this._wait(step.gap, token);
           if (!ok2) return;
+        }
+
+        const hasMoreSteps = idx < steps.length - 1;
+        if (!hasMoreSteps) continue;
+
+        // Spinal Range Guard (v32.0): after a sprint/run approach step (`RUN`), check live RAM distance
+        // before committing to melee strikes — prevents punching thin air when the opponent backed off!
+        const isRunStep = hold.some((b) => String(b).toUpperCase() === "RUN");
+        if (rangeGuard && isRunStep && this.lastVision?.ramActive && Number.isFinite(this.lastVision.dx)) {
+          if (this.lastVision.dx > (rangeGuard.maxDx ?? 88)) {
+            this.policyRuntime?.noteLocalAbort?.("range_guard", this.lastVision.dx);
+            return;
+          }
+        }
+
+        // Human Whiff-Abort (v32.0): after >= 2 committed strike inputs (~160-220ms human reaction window),
+        // stop swinging the tail of a long dial combo if the target was knocked away or out of melee reach!
+        const isAttackStep = hold.some((b) => ATTACK_BTNS.has(String(b).toUpperCase()));
+        if (isAttackStep) {
+          attackStepsDone++;
+          if (
+            whiffAbort &&
+            attackStepsDone >= (whiffAbort.minAttacks ?? 2) &&
+            this.lastVision?.ramActive &&
+            Number.isFinite(this.lastVision.dx) &&
+            this.lastVision.dx > (whiffAbort.maxDx ?? 94)
+          ) {
+            this.policyRuntime?.noteLocalAbort?.("whiff_abort", this.lastVision.dx);
+            return;
+          }
         }
       }
     } finally {
@@ -568,9 +601,21 @@ export class PartnerBrain {
 
   async performMacro(move, facesLeft = true) {
     this.lastMove = move;
+    let rangeGuard = null;
+    let whiffAbort = null;
+    if (move === "run_in_combo" || move === "pressure_chain" || move === "sweep_rush") {
+      rangeGuard = { maxDx: 88 };
+      whiffAbort = { minAttacks: 2, maxDx: 94 };
+    } else if (move === "run_in_uppercut") {
+      rangeGuard = { maxDx: 104 };
+    } else if (move === "combo") {
+      whiffAbort = { minAttacks: 2, maxDx: 94 };
+    }
     return this.runSequence(buildMacroSteps(move, facesLeft), {
       interruptible: INTERRUPTIBLE_MOVES.has(move),
-      interruptibleGuard: INTERRUPTIBLE_GUARD_MOVES.has(move)
+      interruptibleGuard: INTERRUPTIBLE_GUARD_MOVES.has(move),
+      rangeGuard,
+      whiffAbort
     });
   }
 
@@ -586,7 +631,15 @@ export class PartnerBrain {
       ...s,
       hold: (s.hold || []).map((t) => (t === "FWD" ? fwd : t === "BACK" ? back : t))
     }));
-    await this.runSequence(resolvedSteps);
+    const ATTACK_BTNS = new Set(["HP", "LP", "HK", "LK"]);
+    const attackCount = resolvedSteps.filter((s) =>
+      (s.hold || []).some((b) => ATTACK_BTNS.has(String(b).toUpperCase()))
+    ).length;
+    const startsWithRun = (resolvedSteps[0]?.hold || []).some((b) => String(b).toUpperCase() === "RUN");
+    await this.runSequence(resolvedSteps, {
+      rangeGuard: startsWithRun ? { maxDx: 88 } : null,
+      whiffAbort: attackCount >= 3 ? { minAttacks: 2, maxDx: 94 } : null
+    });
     return true;
   }
 
