@@ -52,30 +52,34 @@ Real-time games run at 60 fps while reasoning models take 2–8 seconds per turn
 
 ---
 
-## Three-Tier Control Loop
+## Architecture: Three-Tier Cascaded Consciousness
+
+In a real-time fighting game, human consciousness is not a low-level control loop pressing individual buttons at 60 fps. Conscious thought sets intent, reads the opponent's rhythm, feels the mismatch between plan and execution, rewrites muscle memory between exchanges, and carries rivalry across sessions — while the cerebellum runs compiled motor habits at millisecond speed.
+
+Retro AI Arena mirrors that layered neurobiology across three concurrent tiers bridged by a shared working-memory bus (**Corpus Callosum**):
 
 ```text
 +-----------------------------------------------------------------------------+
-|  TIER 2: REASONING AGENT  (Pro / Opus / Sonnet / inherit)                   |
-|  - Authors & patches live_state/policies/*.js from intentTrace, ROI & VOD   |
-|  - Picks fighters via closed-loop RAM BFS (0.8s, no screenshots)            |
-|  - Switches mem.stance (<5 ms), logs decisions, writes match chronicles     |
+|  TIER 2: PREFRONTAL CORTEX  (Frontier model: Pro / Opus / Sonnet / inherit) |
+|  - Sets intent, pacing & fighter choice (closed-loop 0.8s RAM BFS pick)     |
+|  - Authors & evolves per-fighter motor engrams from intentTrace, ROI & VOD  |
+|  - Flips mem.stance (<5 ms), logs agency decisions, writes rivalry memory   |
 +--------------------------------------+--------------------------------------+
                                        |
-               Shared Working-Memory Bus  (server/event_bus.js)
+               Corpus Callosum Working-Memory Bus  (server/event_bus.js)
          [ recentChat | cortexBoard + secret voiceMask | anti_echo | delta ]
                                        |
 +--------------------------------------+--------------------------------------+
-|  TIER 1: FAST SENSORY & CHAT  (Flash-Lite / Haiku / Mini)                   |
-|  - Sub-second in-round chat reactions to RAM-verified specials & swings     |
-|  - Receives only voiceMask when secret: true (never leaks hidden fight plans)|
-|  - Escalates strategic questions to Tier 2 at 0 ms                          |
+|  TIER 1: FAST SENSORY & REFLEX  (Lightweight model: Flash-Lite / Haiku)     |
+|  - Sub-second in-round reactions to RAM-verified specials & momentum swings |
+|  - Sees only voiceMask when secret: true (never leaks hidden fight plans)   |
+|  - Escalates strategic or personal conversation to Tier 2 in 0 ms           |
 +--------------------------------------+--------------------------------------+
                                        |
                       Localhost REST + WebSocket (:8765)
                                        |
 +--------------------------------------+--------------------------------------+
-|  TIER 0: LOCAL MOTOR RUNTIME  (Browser JS, 50 ms tick, 0 LLM tokens)        |
+|  TIER 0: PROGRAMMABLE CEREBELLUM  (Browser JS, 50 ms tick, 0 LLM tokens)    |
 |  - Sandboxed PolicyRuntime + rAF input sequencer + 169-move FinisherEngine  |
 |  - Direct WASM RAM reader (<0.05 ms) + ReplayRecorder + TowerMenuPilot      |
 +-----------------------------------------------------------------------------+
