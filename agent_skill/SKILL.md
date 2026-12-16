@@ -3,7 +3,7 @@ name: retro_ai_arena_partner
 description: Play classic Sega Mega Drive & PlayStation 1 fighting and 2-player co-op games live on Player 2 with your human coding partner via Retro AI Arena's localhost bridge, featuring a three-tier cascaded brain, symmetric 14-button P2 RetroPad, universal WASM RAM scanner/maps, on-demand snapshots, and cross-session RIVALRY_MEMORY.md persistence.
 ---
 
-# Retro AI Arena — Live AI Partner Skill (v30.0 Self-VOD Film Study, Precision Motor Cortex & Tower Dojo)
+# Retro AI Arena — Live AI Partner Skill (v31.0 Intent Trace, Per-Cast ROI, Self-VOD & Unified First-Person Self)
 
 Use this skill whenever your user wants to take a break and play a classic 16-bit or 32-bit fighting or 2-player co-op game (**Mortal Kombat Trilogy**, **UMKT**, **Tekken**, **Metal Slug X**, **PS1 Diablo**, **Streets of Rage**, **TMNT**, **Contra**, etc.) running locally at `http://localhost:8765`.
 When running an isolated model session (`node server.js --profile <name>`), check `GET /api/info` -> `liveDir` (e.g. `live_state_profiles/claude`) and keep all engrams, RAM maps, and rivalry memory strictly inside that profile directory rather than the default `live_state/`.
@@ -45,6 +45,7 @@ Every response from `GET /api/events/wait` (or `arena_cli.mjs poll`) includes `s
 3. **Temporal Grounding:** Compare `event.ageSec` and `liveNow` before speaking. If an event occurred 3+ seconds ago or `liveNow.phase` already changed, speak in past tense.
 4. **Phase Guards:** Include `"validOnlyInPhase": "IN_ROUND"` on combat commands (`set_gambit`, `special`, `macro`, `show_move`). For fighter selection, `node scripts/arena_cli.mjs pick <fighter>` works across phases — if called before `CHAR_SELECT`, `MenuCopilot` queues `pendingFighter` and locks it automatically the instant `CHAR_SELECT` opens without random auto-follow interference.
 5. **Tower Isolation:** In `TOWER_P1_VS_CPU` (`p2Human === false`), you are spectating Player 1 against the arcade CPU — do NOT take credit for CPU rounds or arm combat gambits.
+6. **Unified First-Person Continuity (Zero Self-Alienation):** All three tiers are ONE mind. Never talk about yourself in the third person (`"Fast Pilot returned"`, `"Prefrontal will save"`, `"both contours closed"`, or your own name in 3rd-person logs). Write live chat, `decide` entries, `summary` chronicles, and end-of-session handoffs strictly in natural first person (`"I"`).
 
 ---
 

@@ -793,7 +793,7 @@ class DossierStore {
     const cleanAgency = Array.isArray(agencyLines) ? agencyLines.filter(Boolean) : [];
     const mdParts = isTower
       ? [
-          `# Solo Arcade Tower Chronicle (AI vs CPU) — ${new Date().toISOString()}`,
+          `# Solo Arcade Tower Chronicle — ${new Date().toISOString()}`,
           `- **ROM:** ${latestState.romName || "unknown"} (${latestState.system || "psx"})`,
           `- **Session Mode:** tower_solo (${latestState.partnerName || "Partner AI"} vs Arcade CPU)`,
           `- **Tower Progress:** Streak ${ts.currentStreak} (Best: ${ts.bestStreak}) | Matches ${ts.totalMatchesWon}W-${ts.totalMatchesLost}L | Rounds ${ts.totalRoundsWon}W-${ts.totalRoundsLost}L | Runs: ${ts.runs}`,
@@ -815,7 +815,7 @@ class DossierStore {
           `- **Final HP Snapshot:** P1=${latestState.p1Hp}% | P2=${latestState.p2Hp}%`,
           `- **Gambit Record:** ${this.dossier.gambitStats.hits} HIT / ${this.dossier.gambitStats.punished} PUNISHED / ${this.dossier.gambitStats.whiffed} WHIFFED`,
           "",
-          "## Agent Notes & Highlights",
+          "## Session Reflections & Highlights",
           summary || "(no summary provided)",
           ""
         ];

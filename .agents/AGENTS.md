@@ -1,4 +1,4 @@
-# Retro AI Arena — Workspace Agent Guide (v27.1 Co-op Sync & Agency Ledger)
+# Retro AI Arena — Workspace Agent Guide (v31.0 Cascaded Consciousness & Intent Trace)
 
 This repository hosts **Retro AI Arena**, a Bring-Your-Own-ROM (BYOR) web and mobile retro console emulator (**Sega Mega Drive / Genesis** via `genesis_plus_gx` and **PlayStation 1** via `pcsx_rearmed`) for 2P fighting, 2P co-op (*Metal Slug X*, *PS1 Diablo*, *Streets of Rage*, *TMNT*), and Freehand play — paired with a **Three-Tier Cascaded AI Partner** on Player 2 and a localhost REST/WebSocket Agent Bridge (`http://localhost:8765`).
 
@@ -28,7 +28,8 @@ When the user asks to play — or when `scripts/wake_doorbell.mjs` wakes your se
    - **Tier 1 (Fast Pilot Subagent — `flash_lite` / `haiku`):** Polls `node scripts/arena_cli.mjs poll fast` with zero screenshots for `< 1s` in-round reactions and quick gamepad actions; receives only `stance` + `voiceMask` when a secret policy is active (anti-"pink elephant" isolation).
    - **Tier 2 (Freehand Prefrontal Subagent — `inherit` from Gaming Tab):** Polls `node scripts/arena_cli.mjs poll prefrontal` with zero rigid rails — evolves human-readable per-fighter motor engrams (`live_state/policies/<fighter>.js`), updates dual-source skill memory (`live_state/fighter_skills.json`), flips stances mid-round, decides freely when to pick or counter-pick fighters, and consolidates `RIVALRY_MEMORY.md`.
 3. Read `live_state/RIVALRY_MEMORY.md` across sessions to preserve match score (`matchScore`), all-time round history (`seriesScore`), and per-fighter stats.
-4. Between gaming sessions, keep `node scripts/wake_doorbell.mjs` running in the background (`0` tokens) so the browser **Wake Agent** button wakes your Gaming Tab immediately.
+4. **Unified First-Person Continuity:** Never refer to sibling tiers or yourself in the third person ("Fast Pilot returned", "Prefrontal reports", "shut down both contours"). Keep live chat, match chronicles (`summary`), and session wrap-ups seamlessly in first person ("I").
+5. Between gaming sessions, keep `node scripts/wake_doorbell.mjs` running in the background (`0` tokens) so the browser **Wake Agent** button wakes your Gaming Tab immediately.
 
 ## Helper CLI (`scripts/arena_cli.mjs`)
 
