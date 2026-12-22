@@ -171,6 +171,8 @@ const moveRail = createMoveRail({
     quickLegendEl: $("quick-legend"),
     kbdStripEl: $("kbd-strip"),
     leftMovesRail: $("left-moves-rail"),
+    movelistTitleEl: $("movelist-title"),
+    movesControlsEl: document.querySelector("#left-moves-rail .moves-controls"),
     tabMovesP1: $("tab-moves-p1"),
     tabMovesP2: $("tab-moves-p2"),
     selRailFighter: $("sel-rail-fighter"),
@@ -181,6 +183,7 @@ const moveRail = createMoveRail({
   getT: t,
   getActiveSystem: () => activeSystem,
   getRomName: () => currentRomName,
+  getSessionMode: () => partner.sessionMode,
   getFighters: () => ({ p1Id: p1FighterId, p2Id: p2FighterId }),
   setP1FighterId: (id) => { p1FighterId = id; },
   getLiveSynced: () => liveFightersSynced,
@@ -281,6 +284,9 @@ const partner = new PartnerBrain({
     const sel = $("sel-session-mode");
     if (sel) sel.value = mode;
     telemetry.setSessionMode(mode);
+    moveRail.updateHudFighterLabels();
+    moveRail.renderKeyLegends();
+    moveRail.renderMoveList();
   },
   onFightersChange: ({ p1Id, p1Name, p2Id, source }) => {
     if (p1Id) p1FighterId = p1Id;
@@ -1133,10 +1139,12 @@ function bindUiEvents() {
         activeSystem = prefs.forcedConsole;
         touchPad.setSystem(activeSystem);
         moveRail.renderKeyLegends();
+        moveRail.renderMoveList();
       } else if (!nostalgist) {
         activeSystem = "md";
         touchPad.setSystem("md");
         moveRail.renderKeyLegends();
+        moveRail.renderMoveList();
       }
     });
   });

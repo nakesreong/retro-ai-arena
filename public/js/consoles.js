@@ -407,6 +407,14 @@ export function getKeyEventForRetroPad(consoleId, presetId, player, rpBtn, custo
   return retroarchKeyToEventInit(raKey);
 }
 
+export function getActiveP1PsxExtraLabels(presetId, customKeys = null, romName = "") {
+  const cfg = buildRetroarchInputConfig("psx", presetId, customKeys, romName);
+  return {
+    R1: cfg.input_player1_r && cfg.input_player1_r !== "nul" ? retroarchKeyToLabel(cfg.input_player1_r) : "PgUp",
+    R2: cfg.input_player1_r2 && cfg.input_player1_r2 !== "nul" ? retroarchKeyToLabel(cfg.input_player1_r2) : "PgDn"
+  };
+}
+
 export function buildCodeToP1ActionMap(presetId, customKeys = null) {
   const p1Map = getActiveP1KeyMap(presetId, customKeys);
   const out = new Map();

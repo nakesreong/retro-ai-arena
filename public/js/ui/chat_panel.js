@@ -33,8 +33,6 @@ export function createChatPanel({
       const empty = els.feedListEl.querySelector(".feed-empty");
       if (empty) empty.remove();
       const hhmmss = new Date().toTimeString().slice(0, 8);
-      const tLabels = TACTIC_LABELS[prefs.lang] || TACTIC_LABELS.en;
-      const tact = tLabels[getActiveTactic?.()] || "";
 
       const card = document.createElement("div");
       card.className = "feed-item";
@@ -45,7 +43,7 @@ export function createChatPanel({
       nameEl.textContent = prefs.partnerName;
       const metaEl = document.createElement("span");
       metaEl.className = "feed-meta";
-      metaEl.textContent = tact ? `${tact} • ${hhmmss}` : hhmmss;
+      metaEl.textContent = `2P • ${hhmmss}`;
       head.append(nameEl, metaEl);
 
       const msgEl = document.createElement("p");

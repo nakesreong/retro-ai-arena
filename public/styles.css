@@ -638,6 +638,7 @@ select.select-compact, select.input-full {
 
 .stage-wrap {
   flex: 0 0 auto;
+  max-width: calc(var(--stage-w) + 32px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1368,6 +1369,10 @@ body.shader-soft .crt-vignette {
   color: var(--ink-dim);
 }
 
+.kbd-strip {
+  max-width: var(--stage-w);
+}
+
 .kbd-pill {
   background: var(--panel);
   border: 2px solid var(--border-mid);
@@ -1712,7 +1717,8 @@ body.shader-soft .crt-vignette {
   background: var(--orange);
 }
 
-.finisher-tag.tag-throw {
+.finisher-tag.tag-throw,
+.finisher-tag.tag-btn {
   background: var(--ink);
 }
 

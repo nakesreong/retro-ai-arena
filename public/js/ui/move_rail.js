@@ -1,7 +1,11 @@
-// Left Move Guide Rail, Key Legend Strip & HUD Fighter Labels UI Module
+// Dynamic Game-Aware Left Guide Rail, Key Legend Strip & HUD Fighter Labels UI Module
+// Automatically switches between:
+//   - Fighting Games (MK / Tekken): 1P/2P Fighter Moves, Combos & Finishers
+//   - Non-Fighting Games (Diablo PS1, Metal Slug X, Resident Evil 2, Generic PS1/MD): Live Keybind Control Guide
 
-import { getButtonSubLabels, getActiveP1Labels } from "../consoles.js";
+import { getButtonSubLabels, getActiveP1Labels, getActiveP1PsxExtraLabels } from "../consoles.js";
 import { getRosterForRom, findFighterByQuery, isTekkenRom, formatMoveForPlayer } from "../movelists.js";
+import { isFighterGuideRom, buildGameGuide } from "../game_guides.js";
 
 export function createMoveRail({
   prefs,
@@ -9,6 +13,7 @@ export function createMoveRail({
   getT,
   getActiveSystem,
   getRomName,
+  getSessionMode,
   getFighters,
   setP1FighterId,
   getLiveSynced,
@@ -49,8 +54,17 @@ export function createMoveRail({
     throw: { en: "THROW", ru: "БРОСОК", cls: "tag-throw" }
   };
 
+  function inFighterGuideMode() {
+    return isFighterGuideRom(getRomName(), getSessionMode?.() || "fighting_2p");
+  }
+
   function updateHudFighterLabels() {
     const romName = getRomName();
+    if (!inFighterGuideMode()) {
+      els.hudP1Name.textContent = `${prefs.playerName.toUpperCase()} (1P)`;
+      els.hudP2Name.textContent = `${prefs.partnerName.toUpperCase()} (2P)`;
+      return;
+    }
     const { p1Id, p2Id } = getFighters();
     const f1 = findFighterByQuery(p1Id || prefs.p1Fighter, romName);
     const f2 = p2Id ? findFighterByQuery(p2Id, romName) : null;
@@ -68,10 +82,22 @@ export function createMoveRail({
     const activeSystem = getActiveSystem();
     const romName = getRomName();
     const L = getActiveP1Labels(prefs.preset, prefs.customKeys);
+    const extra = getActiveP1PsxExtraLabels(prefs.preset, prefs.customKeys, romName);
+    const tr = getT();
+
+    if (!inFighterGuideMode()) {
+      const guide = buildGameGuide({ romName, activeSystem, labels: L, extra, lang: prefs.lang });
+      const html = guide.kbdPills.map((p) => `<span class="kbd-pill">${p}</span>`).join("");
+      if (els.quickLegendEl) els.quickLegendEl.innerHTML = html;
+      if (els.kbdStripEl) {
+        els.kbdStripEl.innerHTML = html + `<span class="kbd-pill">${tr.saveLabel}: <strong>F5 / F8</strong></span>`;
+      }
+      return;
+    }
+
     const sub = getButtonSubLabels(activeSystem, romName);
     const tekken = activeSystem === "psx" && isTekkenRom(romName);
     const isRu = prefs.lang === "ru";
-    const tr = getT();
     const atkPills = tekken
       ? [
           `<span class="kbd-pill">${isRu ? "Л.Рука" : "L.Punch"}(${sub.HP}): <strong>${L.HP}</strong></span>`,
@@ -99,12 +125,72 @@ export function createMoveRail({
     }
   }
 
+  function renderGameControlsGuide() {
+    const romName = getRomName();
+    const activeSystem = getActiveSystem();
+    const labels = getActiveP1Labels(prefs.preset, prefs.customKeys);
+    const extra = getActiveP1PsxExtraLabels(prefs.preset, prefs.customKeys, romName);
+    const tr = getT();
+    const guide = buildGameGuide({ romName, activeSystem, labels, extra, lang: prefs.lang });
+
+    if (els.movelistTitleEl) els.movelistTitleEl.textContent = guide.railTitle;
+    if (els.btnMovelist) els.btnMovelist.textContent = tr.btnGuide;
+    if (els.movesControlsEl) els.movesControlsEl.classList.add("hidden");
+
+    const renderGroup = (group) => {
+      const key = `guide_${guide.id}_${group.id}`;
+      const isOpen = sectionOpen[key] !== false;
+      const rowsHtml = group.items
+        .map(
+          (item) => `
+          <div class="move-row">
+            <div class="move-row-head">
+              <span class="move-name">${item.name}</span>
+              ${item.tag ? `<span class="finisher-tag ${item.tagCls || "tag-btn"}">${item.tag}</span>` : ""}
+            </div>
+            <span class="move-input">${item.input}</span>
+          </div>`
+        )
+        .join("");
+
+      return `
+      <section class="move-group" data-group="${key}">
+        <button type="button" class="move-group-toggle" data-group="${key}" aria-expanded="${isOpen}">
+          <span class="move-group-chevron">${isOpen ? "▾" : "▸"}</span>
+          <span class="move-group-label">${group.title}</span>
+          <span class="move-group-count">${group.items.length}</span>
+        </button>
+        <div class="move-group-body${isOpen ? "" : " collapsed"}">
+          <div class="moves-grid">${rowsHtml}</div>
+        </div>
+      </section>`;
+    };
+
+    els.movelistBodyEl.innerHTML = `
+      <div class="fighter-head-row">
+        <h3>${guide.headerName}</h3>
+        <span class="fighter-live-pill p2">${guide.badge}</span>
+      </div>
+      ${guide.tip ? `<div class="fighter-tip">${guide.tip}</div>` : ""}
+      ${guide.groups.map(renderGroup).join("")}
+    `;
+  }
+
   function renderMoveList() {
+    const tr = getT();
+    if (!inFighterGuideMode()) {
+      renderGameControlsGuide();
+      return;
+    }
+
+    if (els.movelistTitleEl) els.movelistTitleEl.textContent = tr.movelistTitle;
+    if (els.btnMovelist) els.btnMovelist.textContent = tr.btnMoves;
+    if (els.movesControlsEl) els.movesControlsEl.classList.remove("hidden");
+
     const romName = getRomName();
     const { p1Id, p2Id } = getFighters();
     const labels = getActiveP1Labels(prefs.preset, prefs.customKeys);
     const isRu = prefs.lang === "ru";
-    const tr = getT();
     const roster = getRosterForRom(romName);
     const gameMode = isTekkenRom(romName) ? "tekken" : "mk";
 
