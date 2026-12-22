@@ -728,8 +728,10 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
     moveRail.renderKeyLegends();
     moveRail.renderMoveList();
 
-    const tLabels = TACTIC_LABELS[prefs.lang] || TACTIC_LABELS.en;
-    tacticBadgeEl.textContent = tLabels[partner.activeTactic] || "READY";
+    if (tacticBadgeEl) {
+      const tLabels = TACTIC_LABELS[prefs.lang] || TACTIC_LABELS.en;
+      tacticBadgeEl.textContent = tLabels[partner.activeTactic] || "READY";
+    }
     if (!agentActive) {
       chatPanel.showPartnerLine(t().loadedWelcome(sys.name, prefs.partnerName), { speak: true, forceSpeak: true, pushFeed: true });
     } else {
