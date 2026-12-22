@@ -48,8 +48,6 @@ const cortexBadgeEl = $("cortex-badge");
 const commentaryRail = $("commentary-rail");
 const arenaChatForm = $("arena-chat-form");
 const arenaChatInput = $("arena-chat-input");
-const btnQuickStand = $("btn-quick-stand");
-const btnQuickGo = $("btn-quick-go");
 const touchOverlay = $("touch-overlay");
 const settingsModal = $("settings-modal");
 
@@ -76,21 +74,14 @@ const prefs = {
   forcedConsole: "auto",
   playerName: localStorage.getItem("arena_player_name") || "Player 1",
   partnerName: localStorage.getItem("arena_partner_name") || "Partner AI",
-  persona: localStorage.getItem("arena_persona") || "rival",
-  customPrompt: localStorage.getItem("arena_custom_prompt") || "",
   preset: localStorage.getItem("arena_key_preset_v2") || "wasd_arrows",
   customKeys: loadCustomKeys(),
   shader: localStorage.getItem("arena_shader") || "crt",
   p1Fighter: localStorage.getItem("arena_p1_fighter") || "Kung Lao",
   touchOpacity: Number(localStorage.getItem("arena_touch_opacity") || "0.78"),
-  cortexProvider: localStorage.getItem("arena_cortex_provider_v2") || "agent",
-  apiKey: localStorage.getItem("arena_api_key") || "",
-  customEndpoint: localStorage.getItem("arena_custom_endpoint") || "",
-  customModel: localStorage.getItem("arena_custom_model") || "",
+  cortexProvider: "agent",
   streamFrames: localStorage.getItem("arena_stream_frames") !== "false",
   autoJoinP2: localStorage.getItem("arena_auto_join_p2") !== "false",
-  autoFollowPick: localStorage.getItem("arena_auto_follow_pick_v2") === "true",
-  flowMode: localStorage.getItem("arena_flow_mode") || "sport",
   sttMode: localStorage.getItem("arena_stt_mode") || "auto",
   sttLang: localStorage.getItem("arena_stt_lang") || "auto",
   ttsProvider: localStorage.getItem("arena_tts_provider") || "gemini",
@@ -112,6 +103,7 @@ let p1FighterId = "kung_lao";
 let p2FighterId = null;
 let liveFightersSynced = false;
 let agentActive = false;
+let doorbellArmed = false;
 let wakePendingTimer = null;
 let codeToP1Action = buildCodeToP1ActionMap(prefs.preset, prefs.customKeys);
 const tabId = Math.random().toString(36).slice(2, 10);
@@ -248,7 +240,7 @@ const partner = new PartnerBrain({
   onReleaseP2: (rpBtn) => sendVirtualPad("keyup", rpBtn, 2),
   onQuip: (text) => chatPanel.showPartnerLine(text, { speak: true, forceSpeak: false, pushFeed: true }),
   onTacticChange: (mode) => chatPanel.updateTacticBadge(mode),
-  onCortexMode: (label) => { cortexBadgeEl.textContent = label; },
+  onCortexMode: () => { updateWakeButtonUi(); },
   onMoodChange: (mood) => chatPanel.updateMoodBadge(mood),
   onGambitUpdate: (ev) => {
     chatPanel.updateGambitBadge(ev);
@@ -312,19 +304,15 @@ const bridge = createBridgeClient({
   onCommand: (msg) => {
     partner.handleRemoteCommand(msg);
     if (msg.type === "tactic") {
-      if (msg.difficulty) $("sel-difficulty").value = msg.difficulty;
-      if (msg.mode) $("sel-tactic").value = msg.mode;
+      // Pure freehand: agent drives its own tactics without UI slider rails
     } else if (msg.type === "ai_toggle") {
       updatePartnerToggleUi();
     } else if (msg.type === "claim_p2") {
       prefs.autoJoinP2 = partner.autoJoinP2;
-      prefs.autoFollowPick = partner.autoFollowPick;
-      if (msg.flow) prefs.flowMode = partner.flowMode;
       settingsUi.syncSettingsInputs();
       updatePartnerToggleUi();
     } else if (msg.type === "set_flow" && msg.mode) {
-      prefs.flowMode = partner.flowMode;
-      $("sel-flow-mode").value = prefs.flowMode;
+      // Handled internally by PartnerBrain when requested by agent
     } else if (msg.type === "load_rom" && msg.query) {
       romLoader.handleRemoteLoadRom(msg.query);
     } else if (msg.type === "pause") {
@@ -377,6 +365,7 @@ const bridge = createBridgeClient({
   onPlayerChat: (msg) => chatPanel.appendPlayerChatBubble(msg.sender || prefs.playerName, msg.text),
   onAgentStatus: (status) => {
     agentActive = Boolean(status?.agentActive);
+    doorbellArmed = Boolean(status?.doorbellArmed);
     if (agentActive && wakePendingTimer) {
       clearTimeout(wakePendingTimer);
       wakePendingTimer = null;
@@ -409,21 +398,11 @@ const romLoader = createRomLoader({
   getSessionSnapshot: () => ({
     p1FighterId,
     p2FighterId,
-    difficulty: $("sel-difficulty")?.value || "kitten",
-    tactic: $("sel-tactic")?.value || "adaptive",
     partnerEnabled: partner.enabled
   }),
   restoreSessionSnapshot: (pending) => {
     if (pending.p1FighterId) p1FighterId = pending.p1FighterId;
     if (pending.p2FighterId) p2FighterId = pending.p2FighterId;
-    if (pending.difficulty) {
-      $("sel-difficulty").value = pending.difficulty;
-      partner.setDifficulty(pending.difficulty);
-    }
-    if (pending.tactic) {
-      $("sel-tactic").value = pending.tactic;
-      partner.setTactic(pending.tactic);
-    }
     if (typeof pending.partnerEnabled === "boolean") {
       partner.setEnabled(pending.partnerEnabled);
       updatePartnerToggleUi();
@@ -483,24 +462,19 @@ function syncPartnerConfig() {
     lang: prefs.lang,
     provider: prefs.ttsProvider,
     ttsModel: prefs.ttsModel,
-    ttsVoice: prefs.ttsVoice,
-    apiKey: prefs.apiKey
+    ttsVoice: prefs.ttsVoice
   });
   partner.configure({
     system: activeSystem,
     lang: prefs.lang,
     playerName: prefs.playerName,
     partnerName: prefs.partnerName,
-    persona: prefs.persona,
-    customPrompt: prefs.customPrompt,
+    persona: "",
+    customPrompt: "",
     p1Fighter: prefs.p1Fighter,
-    cortexProvider: prefs.cortexProvider,
-    apiKey: prefs.apiKey,
-    customEndpoint: prefs.customEndpoint,
-    customModel: prefs.customModel,
+    cortexProvider: "agent",
     autoJoinP2: prefs.autoJoinP2,
-    autoFollowPick: prefs.autoFollowPick,
-    flowMode: prefs.flowMode
+    autoFollowPick: false
   });
   moveRail.updateHudFighterLabels();
   updatePartnerToggleUi();
@@ -566,13 +540,50 @@ function updatePartnerToggleUi() {
 
 function updateWakeButtonUi() {
   const btn = $("btn-wake-agent");
-  if (!btn) return;
   const tr = t();
-  btn.classList.toggle("agent-live", agentActive);
-  btn.classList.toggle("waking", !agentActive && Boolean(wakePendingTimer));
-  if (agentActive) btn.textContent = tr.btnAgentLive(prefs.partnerName);
-  else if (wakePendingTimer) btn.textContent = tr.btnWakeSent(prefs.partnerName);
-  else btn.textContent = tr.btnWakeAgent(prefs.partnerName);
+  const waking = !agentActive && Boolean(wakePendingTimer);
+  const offline = !agentActive && !doorbellArmed && !waking;
+
+  if (btn) {
+    btn.classList.toggle("agent-live", agentActive);
+    btn.classList.toggle("waking", waking);
+    btn.classList.toggle("agent-offline", offline);
+    if (agentActive) {
+      btn.textContent = tr.btnAgentLive(prefs.partnerName);
+      btn.title = tr.btnAgentLiveTitle(prefs.partnerName);
+    } else if (waking) {
+      btn.textContent = tr.btnWakeSent(prefs.partnerName);
+      btn.title = tr.btnWakeSent(prefs.partnerName);
+    } else if (doorbellArmed) {
+      btn.textContent = tr.btnWakeAgent(prefs.partnerName);
+      btn.title = tr.btnWakeArmedTitle(prefs.partnerName);
+    } else {
+      btn.textContent = tr.btnAgentOffline(prefs.partnerName);
+      btn.title = tr.btnAgentOfflineTitle(prefs.partnerName);
+    }
+  }
+
+  const stateCls = agentActive ? "live" : doorbellArmed ? "armed" : "offline";
+  const linkPill = $("agent-link-pill");
+  if (linkPill) {
+    linkPill.classList.remove("live", "armed", "offline");
+    linkPill.classList.add(stateCls);
+    linkPill.textContent = agentActive
+      ? tr.linkAgentLive(prefs.partnerName)
+      : doorbellArmed
+      ? tr.linkDoorbellArmed
+      : tr.linkAgentOffline;
+  }
+
+  if (cortexBadgeEl) {
+    cortexBadgeEl.classList.remove("live", "armed", "offline");
+    cortexBadgeEl.classList.add(stateCls);
+    cortexBadgeEl.textContent = agentActive
+      ? tr.badgeAgentLive
+      : doorbellArmed
+      ? tr.badgeDoorbellArmed
+      : tr.badgeAgentOffline;
+  }
 }
 
 function updateVoiceToggleUi() {
@@ -605,10 +616,12 @@ function setPausedState(nextPaused) {
     partner.releaseAll();
     isPaused = true;
     $("btn-pause").textContent = "▶";
+    $("btn-pause").classList.add("paused");
   } else {
     nostalgist.resume();
     isPaused = false;
     $("btn-pause").textContent = "⏸";
+    $("btn-pause").classList.remove("paused");
   }
   if (bridge.isOpen()) {
     bridge.send({ kind: "arena_event", eventType: "paused_changed", payload: { paused: isPaused } });
@@ -1088,8 +1101,9 @@ async function refreshServerInfo() {
     if (typeof info.ffmpegAvailable === "boolean") {
       replayRecorder.preferMp4 = !info.ffmpegAvailable;
     }
-    if (typeof info.agentActive === "boolean") {
-      agentActive = info.agentActive;
+    if (typeof info.agentActive === "boolean" || info.agentStatus) {
+      agentActive = Boolean(info.agentStatus?.agentActive ?? info.agentActive);
+      doorbellArmed = Boolean(info.agentStatus?.doorbellArmed);
       updateWakeButtonUi();
     }
     const urls = (info.lanIps || []).map((x) => `http://${x.ip}:${info.port}`);
@@ -1098,11 +1112,6 @@ async function refreshServerInfo() {
     $("settings-lan-urls").innerHTML = urls.length
       ? urls.map((u) => `<div>${u}</div>`).join("")
       : `<div>http://localhost:${info.port}</div>`;
-
-    if (prefs.cortexProvider === "agent") cortexBadgeEl.textContent = "LIVE AGENT";
-    else if (prefs.cortexProvider === "gemini" && (prefs.apiKey || info.geminiConfigured)) cortexBadgeEl.textContent = "GEMINI API READY";
-    else if (prefs.cortexProvider === "openai_compat" && (prefs.customEndpoint || info.openaiCompatConfigured)) cortexBadgeEl.textContent = "LLM API READY";
-    else cortexBadgeEl.textContent = "LOCAL CORTEX";
   } catch {
     $("lan-banner").textContent = t().offlinePwa;
   }
@@ -1155,7 +1164,8 @@ function bindUiEvents() {
   $("btn-wake-agent")?.addEventListener("click", async () => {
     if (nostalgist) emuCanvas.focus();
     p1ActiveInSession = true;
-    if (!agentActive) {
+    const tr = t();
+    if (!agentActive && doorbellArmed) {
       if (wakePendingTimer) clearTimeout(wakePendingTimer);
       wakePendingTimer = setTimeout(() => { wakePendingTimer = null; updateWakeButtonUi(); }, 15000);
       updateWakeButtonUi();
@@ -1166,15 +1176,16 @@ function bindUiEvents() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: `${prefs.playerName} woke ${prefs.partnerName} from the arena (${currentRomName || "launcher"})!` })
       });
-      partnerQuipEl.textContent =
-        prefs.lang === "ru"
-          ? agentActive
-            ? `Маякнула ${prefs.partnerName} прямо в игру.`
-            : `Сигнал ушёл в Antigravity — бужу ${prefs.partnerName}, сейчас подключится на 2P.`
-          : agentActive
-          ? `Pinged ${prefs.partnerName} in live session.`
-          : `Wake signal sent to Antigravity / IDE — ${prefs.partnerName} is joining Player 2.`;
-      chatPanel.appendPlayerChatBubble(prefs.playerName, prefs.lang === "ru" ? "⚡ Разбудила партнёра в Antigravity" : "⚡ Woke AI partner");
+      if (agentActive) {
+        partnerQuipEl.textContent = tr.wakePingLive(prefs.partnerName);
+      } else if (doorbellArmed) {
+        partnerQuipEl.textContent = tr.wakeSentArmed(prefs.partnerName);
+      } else {
+        partnerQuipEl.textContent = tr.wakeNoListener(prefs.partnerName);
+      }
+      if (agentActive || doorbellArmed) {
+        chatPanel.appendPlayerChatBubble(prefs.playerName, prefs.lang === "ru" ? "⚡ Разбудила партнёра в IDE" : "⚡ Woke AI partner in IDE");
+      }
     } catch {}
   });
 
@@ -1184,29 +1195,20 @@ function bindUiEvents() {
     if (nostalgist) emuCanvas.focus();
   });
 
-  $("sel-difficulty").addEventListener("change", (e) => {
-    partner.setDifficulty(e.target.value);
-    e.target.blur();
-    emuCanvas.focus();
-  });
-  $("sel-tactic").addEventListener("change", (e) => {
-    partner.setTactic(e.target.value);
-    chatPanel.updateTacticBadge(e.target.value);
-    e.target.blur();
-    emuCanvas.focus();
-  });
   $("sel-shader").addEventListener("change", (e) => {
     settingsUi.applyShader(e.target.value);
     e.target.blur();
     emuCanvas.focus();
   });
 
-  document.querySelector(".topbar")?.addEventListener("click", (e) => {
-    const btn = e.target?.closest?.("button");
-    if (btn && nostalgist && settingsModal.classList.contains("hidden")) {
-      btn.blur();
-      setTimeout(() => emuCanvas.focus(), 0);
-    }
+  [".topbar", ".console-deck"].forEach((sel) => {
+    document.querySelector(sel)?.addEventListener("click", (e) => {
+      const btn = e.target?.closest?.("button");
+      if (btn && nostalgist && settingsModal.classList.contains("hidden")) {
+        btn.blur();
+        setTimeout(() => emuCanvas.focus(), 0);
+      }
+    });
   });
 
   $("btn-save-state").addEventListener("click", async () => {
@@ -1232,6 +1234,7 @@ function bindUiEvents() {
     nostalgist.restart();
     isPaused = false;
     $("btn-pause").textContent = "⏸";
+    $("btn-pause").classList.remove("paused");
   });
 
   $("btn-touch-toggle").addEventListener("click", () => touchOverlay.classList.toggle("hidden"));
@@ -1271,19 +1274,6 @@ function bindUiEvents() {
     arenaChatInput?.blur();
     if (nostalgist) emuCanvas.focus();
     await chatPanel.sendPlayerChat(txt);
-  });
-
-  btnQuickStand?.addEventListener("click", async () => {
-    btnQuickStand.blur();
-    if (nostalgist) emuCanvas.focus();
-    partner.setHoldStill({ durationSec: 14, guard: false });
-    await chatPanel.sendPlayerChat(t().chatQuickStandMsg);
-  });
-  btnQuickGo?.addEventListener("click", async () => {
-    btnQuickGo.blur();
-    if (nostalgist) emuCanvas.focus();
-    partner.setHoldStill({ durationSec: 0 });
-    await chatPanel.sendPlayerChat(t().chatQuickGoMsg);
   });
 
   $("btn-fullscreen").addEventListener("click", () => {
