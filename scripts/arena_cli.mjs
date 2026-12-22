@@ -515,7 +515,7 @@ async function main() {
     if (flags.value !== undefined) body.value = Number(flags.value);
     if (flags.min !== undefined) body.min = Number(flags.min);
     if (flags.max !== undefined) body.max = Number(flags.max);
-    if (flags.type) body.type = String(flags.type);
+    if (flags.type) body.dataType = String(flags.type);
     if (flags.offset !== undefined) body.offset = flags.offset;
     else if (positional[1] && (action === "hexdump" || action === "read")) body.offset = positional[1];
     if (flags.len !== undefined) body.len = Number(flags.len);

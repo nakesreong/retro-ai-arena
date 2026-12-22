@@ -1,4 +1,4 @@
-const CACHE_NAME = "retro-ai-arena-v36-1-dynamic-guides";
+const CACHE_NAME = "retro-ai-arena-v36-3-psx-ram-fix";
 const STATIC_ASSETS = [
   "/",
   "/index.html",

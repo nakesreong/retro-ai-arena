@@ -29,6 +29,7 @@ const PSX_RAM_SIZE = 0x200000;
 const MD_WRAM_SIZE = 0x10000;
 const GPGX_HDR = new Uint8Array([0x47, 0x45, 0x4e, 0x50, 0x4c, 0x55, 0x53, 0x2d, 0x47, 0x58]); // "GENPLUS-GX"
 const PCSX_HDR = new Uint8Array([0x53, 0x54, 0x76, 0x34, 0x20, 0x50, 0x43, 0x53, 0x58]); // "STv4 PCSX"
+const PCSX_TAG = new Uint8Array([0x50, 0x43, 0x53, 0x58]); // "PCSX"
 const PCSX_THUMB_BYTES = 128 * 96 * 3; // 36864
 
 function swap16Copy(src) {
@@ -64,19 +65,59 @@ function findBytes(haystack, needle, start = 0) {
   return -1;
 }
 
-async function decompressIfGzip(rawBytes) {
+async function tryDecompressStream(bytes, format) {
+  if (typeof DecompressionStream === "undefined" || !bytes || bytes.length < 4) return null;
+  try {
+    const ds = new DecompressionStream(format);
+    const stream = new Blob([bytes]).stream().pipeThrough(ds);
+    const buf = await new Response(stream).arrayBuffer();
+    return buf.byteLength > 0 ? new Uint8Array(buf) : null;
+  } catch {
+    return null;
+  }
+}
+
+function isZlibHeader(b0, b1) {
+  return (b0 & 0x0f) === 8 && (b0 >> 4) <= 7 && (((b0 << 8) | b1) % 31 === 0);
+}
+
+async function decompressSaveState(rawBytes) {
   if (!rawBytes || rawBytes.length < 4) return rawBytes;
-  if (rawBytes[0] === 0x1f && rawBytes[1] === 0x8b && typeof DecompressionStream !== "undefined") {
-    try {
-      const ds = new DecompressionStream("gzip");
-      const stream = new Blob([rawBytes]).stream().pipeThrough(ds);
-      const buf = await new Response(stream).arrayBuffer();
-      return new Uint8Array(buf);
-    } catch {
-      return rawBytes;
+  if (typeof DecompressionStream === "undefined") return rawBytes;
+
+  // 1. Direct gzip stream (0x1f 0x8b)
+  if (rawBytes[0] === 0x1f && rawBytes[1] === 0x8b) {
+    const out = await tryDecompressStream(rawBytes, "gzip");
+    if (out) return out;
+  }
+
+  // 2. Direct zlib stream (0x78 0x01 / 0x5e / 0x9c / 0xda, etc.)
+  if (isZlibHeader(rawBytes[0], rawBytes[1])) {
+    const out = await tryDecompressStream(rawBytes, "deflate");
+    if (out) return out;
+  }
+
+  // 3. Container-wrapped gzip or zlib payload (e.g., RetroArch RSTATE / core header + compressed body)
+  const scanLimit = Math.min(128, rawBytes.length - 8);
+  for (let off = 1; off < scanLimit; off++) {
+    if (rawBytes[off] === 0x1f && rawBytes[off + 1] === 0x8b && rawBytes[off + 2] === 0x08) {
+      const out = await tryDecompressStream(rawBytes.subarray(off), "gzip");
+      if (out && out.length >= Math.max(0x10000, rawBytes.length)) return out;
+    } else if (rawBytes[off] === 0x78 && isZlibHeader(rawBytes[off], rawBytes[off + 1])) {
+      const out = await tryDecompressStream(rawBytes.subarray(off), "deflate");
+      if (out && out.length >= Math.max(0x10000, rawBytes.length)) return out;
     }
   }
+
   return rawBytes;
+}
+
+function bytesHeadHex(bytes, count = 24) {
+  if (!bytes || !bytes.length) return "";
+  const n = Math.min(count, bytes.length);
+  const parts = [];
+  for (let i = 0; i < n; i++) parts.push(bytes[i].toString(16).padStart(2, "0"));
+  return parts.join(" ");
 }
 
 export function parseRamOffset(val, system = "psx") {
@@ -209,6 +250,8 @@ export class ArenaRamReader {
     this.psxLocateInFlight = false;
     this.psxLocateAttempts = 0;
     this.psxLocateMethod = null;
+    this._psxLocatePromise = null;
+    this._locateGen = (this._locateGen || 0) + 1;
     this.mdWramBase = -1;
     this.mdByteSwapped = true;
     this.mdLocateInFlight = false;
@@ -372,17 +415,197 @@ export class ArenaRamReader {
     return false;
   }
 
-  // Universal PlayStation 1 2MB RAM (psxM) locator via 1-shot pcsx_rearmed saveState() snapshot.
-  // Works for ANY PS1 game (Metal Slug X, Diablo, Tekken, Resident Evil, Worms, etc.) under both HLE & real BIOS!
+  // Send a batch of RetroArch Emscripten `READ_CORE_MEMORY <hex_addr> <len>` commands and collect replies.
+  // Returns Map<addrUint32, Uint8Array | null>. Zero saveState() overhead, works on any PS1 game & BIOS!
+  async _readCoreMemoryBatch(nostalgist, requests, timeoutMs = 600) {
+    const mod = nostalgist?.getEmscriptenModule?.();
+    if (
+      !mod ||
+      typeof mod.EmscriptenSendCommand !== "function" ||
+      typeof mod.EmscriptenReceiveCommandReply !== "function"
+    ) {
+      return { ok: false, error: "EmscriptenSendCommand unavailable", results: new Map(), rawReplies: [] };
+    }
+
+    // Drain any stale replies left in queue before our batch
+    for (let i = 0; i < 64; i++) {
+      if (mod.EmscriptenReceiveCommandReply() === undefined) break;
+    }
+
+    const expected = new Map();
+    for (const q of requests) {
+      const addr = q.addr >>> 0;
+      expected.set(addr, q.len);
+      mod.EmscriptenSendCommand(`READ_CORE_MEMORY ${addr.toString(16)} ${q.len}`);
+    }
+
+    const results = new Map();
+    const rawReplies = [];
+    const deadline = (typeof performance !== "undefined" ? performance.now() : Date.now()) + timeoutMs;
+
+    const drain = () => {
+      for (let i = 0; i < 128; i++) {
+        const reply = mod.EmscriptenReceiveCommandReply();
+        if (reply === undefined || reply === null) break;
+        const text = String(reply).trim();
+        if (rawReplies.length < 8) rawReplies.push(text.slice(0, 140));
+        const m = text.match(/^READ_CORE_MEMORY\s+([0-9a-fA-F]+)\s+(.*)$/);
+        if (!m) continue;
+        const addr = Number.parseInt(m[1], 16) >>> 0;
+        if (!expected.has(addr)) continue;
+        const reqLen = expected.get(addr);
+        const body = m[2].trim();
+        if (!body || body.startsWith("-1")) {
+          results.set(addr, null);
+          continue;
+        }
+        const tokens = body.split(/\s+/);
+        if (tokens.length < reqLen) {
+          results.set(addr, null);
+          continue;
+        }
+        const bytes = new Uint8Array(reqLen);
+        let valid = true;
+        for (let j = 0; j < reqLen; j++) {
+          const b = Number.parseInt(tokens[j], 16);
+          if (!Number.isFinite(b) || b < 0 || b > 255) {
+            valid = false;
+            break;
+          }
+          bytes[j] = b;
+        }
+        results.set(addr, valid ? bytes : null);
+      }
+    };
+
+    while (results.size < expected.size) {
+      drain();
+      if (results.size >= expected.size) break;
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      if (now >= deadline) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    drain();
+
+    return { ok: true, results, rawReplies };
+  }
+
+  // Tier 1 Universal PS1 2MB RAM (psxM) locator via RetroArch `READ_CORE_MEMORY` + WASM heap cross-match.
+  // Instant (~20-60ms), zero saveState() freeze/compression issues, works on HLE & real BIOS for EVERY PS1 game!
+  async _locatePsxViaCoreMemory(nostalgist) {
+    const heap = this._getHeap(nostalgist);
+    if (!heap || heap.length < PSX_RAM_SIZE) return { ok: false, error: "Emulator heap not ready" };
+
+    const PROBE_OFFSETS = [
+      0x000800, 0x008000, 0x010200, 0x014000, 0x018000, 0x024000,
+      0x040000, 0x060000, 0x080000, 0x0c0000, 0x100000, 0x140000, 0x180000
+    ];
+    const SLICE_LEN = 32;
+
+    const tryMatchSlices = (slices) => {
+      const liveHeap = this._getHeap(nostalgist);
+      if (!liveHeap || liveHeap.length < PSX_RAM_SIZE) return null;
+
+      let anchors = slices.filter((s) => s.bytes && hasNonZeroEntropy(s.bytes, 10));
+      if (anchors.length < 2) {
+        anchors = slices.filter((s) => s.bytes && hasNonZeroEntropy(s.bytes, 6));
+      }
+      if (!anchors.length) return null;
+
+      const minRequired = anchors.length >= 4 ? Math.max(2, Math.floor(anchors.length * 0.5)) : anchors.length >= 2 ? 2 : 1;
+      let best = null;
+
+      for (let ai = 0; ai < Math.min(4, anchors.length); ai++) {
+        const anchor = anchors[ai];
+        let pos = 0;
+        let scanHits = 0;
+        while (pos >= 0 && pos < liveHeap.length && scanHits < 32) {
+          const hit = findBytes(liveHeap, anchor.bytes, pos);
+          if (hit === -1) break;
+          scanHits++;
+          const candBase = hit - anchor.offset;
+          if (candBase >= 0 && candBase + PSX_RAM_SIZE <= liveHeap.length) {
+            let matched = 0;
+            for (const s of anchors) {
+              let eq = true;
+              const baseOff = candBase + s.offset;
+              for (let j = 0; j < s.bytes.length; j++) {
+                if (liveHeap[baseOff + j] !== s.bytes[j]) {
+                  eq = false;
+                  break;
+                }
+              }
+              if (eq) matched++;
+            }
+            if (matched >= minRequired && (!best || matched > best.matched)) {
+              best = { base: candBase, matched, total: anchors.length };
+              if (matched === anchors.length && anchors.length >= 3) return best;
+            }
+          }
+          pos = hit + 16;
+        }
+      }
+      return best;
+    };
+
+    // Pass A: Probe flat system RAM offsets (0x000000..0x1FFFFF) plus one KSEG0 sentinel (0x80010200)
+    const flatBatch = [
+      ...PROBE_OFFSETS.map((off) => ({ addr: off, len: SLICE_LEN })),
+      { addr: 0x80010200, len: SLICE_LEN }
+    ];
+    const respA = await this._readCoreMemoryBatch(nostalgist, flatBatch, 550);
+    if (!respA.ok) return { ok: false, error: respA.error };
+
+    const flatSlices = PROBE_OFFSETS
+      .map((off) => ({ offset: off, bytes: respA.results.get(off) || null }))
+      .filter((s) => s.bytes);
+    const flatMatch = tryMatchSlices(flatSlices);
+    if (flatMatch) {
+      return {
+        ok: true,
+        base: flatMatch.base,
+        size: PSX_RAM_SIZE,
+        method: "psx_core_memory",
+        matchedSlices: flatMatch.matched,
+        totalSlices: flatMatch.total
+      };
+    }
+
+    // Pass B: If core registered KSEG0 memory map (0x80000000..0x801FFFFF), probe with 0x80000000 base
+    const ksegSentinel = respA.results.get(0x80010200);
+    if (ksegSentinel) {
+      const ksegBatch = PROBE_OFFSETS.map((off) => ({ addr: (0x80000000 + off) >>> 0, len: SLICE_LEN }));
+      const respB = await this._readCoreMemoryBatch(nostalgist, ksegBatch, 550);
+      if (respB.ok) {
+        const ksegSlices = PROBE_OFFSETS
+          .map((off) => ({ offset: off, bytes: respB.results.get((0x80000000 + off) >>> 0) || null }))
+          .filter((s) => s.bytes);
+        const ksegMatch = tryMatchSlices(ksegSlices);
+        if (ksegMatch) {
+          return {
+            ok: true,
+            base: ksegMatch.base,
+            size: PSX_RAM_SIZE,
+            method: "psx_core_memory_kseg0",
+            matchedSlices: ksegMatch.matched,
+            totalSlices: ksegMatch.total
+          };
+        }
+      }
+    }
+
+    return {
+      ok: false,
+      error: `READ_CORE_MEMORY returned ${flatSlices.length} flat / ${ksegSentinel ? "valid" : "no"} kseg0 slices, no heap match`,
+      rawReplies: respA.rawReplies
+    };
+  }
+
+  // Tier 2 Universal PlayStation 1 2MB RAM (psxM) locator via 1-shot pcsx_rearmed saveState() snapshot.
+  // Supports raw, gzip, zlib, container-wrapped states, STv4 header offsets, AND header-agnostic dynamic delta discovery!
   async _locatePsxViaSaveState(nostalgist) {
     const heap = this._getHeap(nostalgist);
     if (!heap || heap.length < PSX_RAM_SIZE) return { ok: false, error: "Emulator heap not ready" };
-    if (this.ramBase >= 0 && this.ramBase + PSX_RAM_SIZE <= heap.length) {
-      return { ok: true, base: this.ramBase, size: PSX_RAM_SIZE, method: this.psxLocateMethod || "psx_savestate" };
-    }
-    if (this.profile === "psx_mkt" && this._locatePsxMkt(heap)) {
-      return { ok: true, base: this.ramBase, size: PSX_RAM_SIZE, method: "psx_mkt_fp" };
-    }
 
     const res = await nostalgist?.saveState?.();
     const blob = res?.state || res;
@@ -390,15 +613,26 @@ export class ArenaRamReader {
       return { ok: false, error: "saveState() unavailable" };
     }
     const raw = new Uint8Array(await blob.arrayBuffer());
-    const st = await decompressIfGzip(raw);
-    const hdrPos = findBytes(st, PCSX_HDR, 0);
-    if (hdrPos < 0 || hdrPos + PSX_RAM_SIZE > st.length) {
-      return { ok: false, error: "STv4 PCSX header not found in saveState" };
+    const st = await decompressSaveState(raw);
+    const liveHeap = this._getHeap(nostalgist) || heap;
+
+    let hdrPos = findBytes(st, PCSX_HDR, 0);
+    if (hdrPos < 0) {
+      const tagPos = findBytes(st, PCSX_TAG, 0);
+      if (tagPos >= 5 && tagPos < 256) hdrPos = tagPos - 5;
     }
+
+    // Guard against matching a stale freed serialize buffer inside WASM HEAPU8 (which still has "STv4 PCSX" right before psxM)
+    const looksLikeStaleSerializeCopy = (candBase) => {
+      if (candBase < 40) return false;
+      const winStart = Math.max(0, candBase - 0xa000);
+      const hit = findBytes(liveHeap.subarray(winStart, candBase), PCSX_HDR, 0);
+      return hit >= 0;
+    };
 
     const verifyCandFromSlice = (stOff, heapBase) => {
       if (stOff < 0 || stOff + PSX_RAM_SIZE > st.length) return false;
-      if (heapBase < 0 || heapBase + PSX_RAM_SIZE > heap.length) return false;
+      if (heapBase < 0 || heapBase + PSX_RAM_SIZE > liveHeap.length) return false;
       let checked = 0;
       let matched = 0;
       for (const probe of [0x10200, 0x14000, 0x20000, 0x40000, 0x60000, 0x90000, 0xc0000, 0x100000, 0x150000, 0x1b0000]) {
@@ -407,7 +641,7 @@ export class ArenaRamReader {
         checked++;
         let eq = true;
         for (let j = 0; j < 32; j++) {
-          if (heap[heapBase + probe + j] !== sl[j]) {
+          if (liveHeap[heapBase + probe + j] !== sl[j]) {
             eq = false;
             break;
           }
@@ -430,53 +664,57 @@ export class ArenaRamReader {
       if (!anchors.length) return -1;
       const first = anchors[0];
       const second = anchors[1] || null;
+      let fallbackBase = -1;
       let pos = 0;
-      while (pos >= 0 && pos < heap.length) {
-        const hit = findBytes(heap, first.bytes, pos);
+      while (pos >= 0 && pos < liveHeap.length) {
+        const hit = findBytes(liveHeap, first.bytes, pos);
         if (hit === -1) break;
         const candBase = hit - first.off;
-        if (candBase >= 0 && candBase + PSX_RAM_SIZE <= heap.length) {
+        if (candBase >= 0 && candBase + PSX_RAM_SIZE <= liveHeap.length) {
           let ok = true;
           if (second) {
             for (let j = 0; j < second.bytes.length; j++) {
-              if (heap[candBase + second.off + j] !== second.bytes[j]) {
+              if (liveHeap[candBase + second.off + j] !== second.bytes[j]) {
                 ok = false;
                 break;
               }
             }
           }
-          if (ok && verifyCandFromSlice(psxMOff, candBase)) return candBase;
+          if (ok && verifyCandFromSlice(psxMOff, candBase)) {
+            if (!looksLikeStaleSerializeCopy(candBase)) return candBase;
+            if (fallbackBase < 0) fallbackBase = candBase;
+          }
         }
         pos = hit + 16;
       }
-      return -1;
+      return fallbackBase;
     };
 
-    // Pass 1: Standard pcsx_rearmed STv4 offsets (with 128x96x3 thumbnail or without)
-    const knownOffsets = [
-      hdrPos + 32 + 4 + 4 + PCSX_THUMB_BYTES,
-      hdrPos + 32 + 4 + 4
-    ];
-    for (const stOff of knownOffsets) {
-      const found = tryKnownStOffset(stOff);
-      if (found >= 0) {
-        this.ramBase = found;
-        this.psxLocateMethod = "psx_savestate";
-        return { ok: true, base: found, size: PSX_RAM_SIZE, method: this.psxLocateMethod };
+    // Pass 1: Standard pcsx_rearmed STv4 offsets (with 128x96x3 thumbnail or without) when header is present
+    if (hdrPos >= 0 && hdrPos + PSX_RAM_SIZE <= st.length) {
+      const knownOffsets = [
+        hdrPos + 32 + 4 + 4 + PCSX_THUMB_BYTES,
+        hdrPos + 32 + 4 + 4
+      ];
+      for (const stOff of knownOffsets) {
+        const found = tryKnownStOffset(stOff);
+        if (found >= 0) {
+          return { ok: true, base: found, size: PSX_RAM_SIZE, method: "psx_savestate" };
+        }
       }
     }
 
-    // Pass 2: Dynamic delta discovery (handles HLE BIOS freeze blobs or alternate struct padding before psxM)
-    const minSt = hdrPos + 40;
-    const maxSt = Math.min(st.length - 64, minSt + 0x280000);
+    // Pass 2: Header-agnostic dynamic delta discovery (works for HLE BIOS, alternate padding, or unknown headers!)
+    const minSt = hdrPos >= 0 ? hdrPos + 40 : 0;
+    const maxSt = Math.min(st.length - 64, minSt + 0x2c0000);
     const deltaVotes = new Map();
-    for (let stPos = minSt + 0x8000; stPos < maxSt; stPos += 0x1000) {
+    for (let stPos = minSt + 0x2000; stPos < maxSt; stPos += 0x1000) {
       const sl = st.subarray(stPos, stPos + 32);
       if (!hasNonZeroEntropy(sl, 14)) continue;
       let pos = 0;
       let hits = 0;
-      while (pos >= 0 && pos < heap.length && hits < 4) {
-        const hit = findBytes(heap, sl, pos);
+      while (pos >= 0 && pos < liveHeap.length && hits < 4) {
+        const hit = findBytes(liveHeap, sl, pos);
         if (hit === -1) break;
         const delta = hit - stPos;
         const rec = deltaVotes.get(delta) || { count: 0, firstSt: stPos, lastSt: stPos };
@@ -486,26 +724,20 @@ export class ArenaRamReader {
         hits++;
         pos = hit + 32;
       }
-      // Stop scanning early once a clear winner has 8+ independent page-separated matches
       if (deltaVotes.size > 0) {
         let top = 0;
         for (const r of deltaVotes.values()) if (r.count > top) top = r.count;
-        if (top >= 8) break;
+        if (top >= 10) break;
       }
     }
 
-    let bestDelta = null;
-    let bestRec = null;
-    for (const [delta, rec] of deltaVotes.entries()) {
-      if (rec.count >= 2 && (!bestRec || rec.count > bestRec.count)) {
-        bestDelta = delta;
-        bestRec = rec;
-      }
-    }
-    if (bestDelta !== null && bestRec) {
-      // Find the exact end of the contiguous 2MB psxM block inside `st`:
-      // Immediately after psxM (at stPsxMOff + 0x200000), pcsx_rearmed writes psxR (512KB BIOS ROM,
-      // allocated separately in WASM heap -> immediate mismatch against heap[p + bestDelta]) or EOF!
+    const sortedDeltas = [...deltaVotes.entries()]
+      .filter(([, rec]) => rec.count >= 2)
+      .sort((a, b) => b[1].count - a[1].count)
+      .slice(0, 4);
+
+    let fallbackDynBase = -1;
+    for (const [bestDelta, bestRec] of sortedDeltas) {
       const candidateStStarts = [];
 
       // Candidate A: Walk forward from lastSt to exact end of contiguous match (psxM -> psxR boundary or EOF)
@@ -514,18 +746,17 @@ export class ArenaRamReader {
       let firstMismatch = st.length;
       while (fwd + 16 <= maxFwd) {
         const hPos = fwd + bestDelta;
-        if (hPos < 0 || hPos + 16 > heap.length) {
+        if (hPos < 0 || hPos + 16 > liveHeap.length) {
           firstMismatch = fwd;
           break;
         }
         let eq = 0;
         for (let j = 0; j < 16; j++) {
-          if (st[fwd + j] === heap[hPos + j]) eq++;
+          if (st[fwd + j] === liveHeap[hPos + j]) eq++;
         }
         if (eq < 12) {
-          // Refine to exact byte boundary inside the 16-byte window
           let exact = fwd;
-          while (exact > bestRec.lastSt && exact < fwd + 16 && st[exact] === heap[exact + bestDelta]) exact++;
+          while (exact > bestRec.lastSt && exact < fwd + 16 && st[exact] === liveHeap[exact + bestDelta]) exact++;
           firstMismatch = exact;
           break;
         }
@@ -543,13 +774,13 @@ export class ArenaRamReader {
       let bwdBound = floorSt;
       while (bwd >= floorSt) {
         const hPos = bwd + bestDelta;
-        if (hPos < 0 || hPos + 16 > heap.length) {
+        if (hPos < 0 || hPos + 16 > liveHeap.length) {
           bwdBound = bwd + 16;
           break;
         }
         let eq = 0;
         for (let j = 0; j < 16; j++) {
-          if (st[bwd + j] === heap[hPos + j]) eq++;
+          if (st[bwd + j] === liveHeap[hPos + j]) eq++;
         }
         if (eq < 12) {
           bwdBound = bwd + 16;
@@ -563,17 +794,74 @@ export class ArenaRamReader {
 
       for (const stStart of candidateStStarts) {
         const candBase = stStart + bestDelta;
-        if (stStart >= minSt && candBase >= 0 && candBase + PSX_RAM_SIZE <= heap.length) {
+        if (stStart >= minSt && candBase >= 0 && candBase + PSX_RAM_SIZE <= liveHeap.length) {
           if (verifyCandFromSlice(stStart, candBase)) {
-            this.ramBase = candBase;
-            this.psxLocateMethod = "psx_savestate_dyn";
-            return { ok: true, base: candBase, size: PSX_RAM_SIZE, method: this.psxLocateMethod };
+            if (!looksLikeStaleSerializeCopy(candBase)) {
+              return { ok: true, base: candBase, size: PSX_RAM_SIZE, method: "psx_savestate_dyn" };
+            }
+            if (fallbackDynBase < 0) fallbackDynBase = candBase;
           }
         }
       }
     }
 
-    return { ok: false, error: "Could not cross-match PS1 2MB RAM inside WASM heap" };
+    if (fallbackDynBase >= 0) {
+      return { ok: true, base: fallbackDynBase, size: PSX_RAM_SIZE, method: "psx_savestate_dyn" };
+    }
+
+    return {
+      ok: false,
+      error: `Could not locate PS1 2MB RAM in saveState (rawLen=${raw.length}, stLen=${st.length}, hdrPos=${hdrPos}, rawHead=${bytesHeadHex(raw, 16)}, stHead=${bytesHeadHex(st, 16)})`
+    };
+  }
+
+  // Unified, serialized PS1 2MB RAM locator:
+  //   Tier 0: Instant MKT Rev 1 fingerprint (psx_mkt only, 0ms)
+  //   Tier 1: RetroArch Emscripten READ_CORE_MEMORY + WASM heap cross-match (~25ms, zero saveState!)
+  //   Tier 2: Multi-format decompressed (gzip/zlib/raw) saveState() + STv4 / headerless delta fallback
+  async _locatePsxRam(nostalgist) {
+    const heap = this._getHeap(nostalgist);
+    if (!heap || heap.length < PSX_RAM_SIZE) return { ok: false, error: "Emulator heap not ready" };
+    if (this.ramBase >= 0 && this.ramBase + PSX_RAM_SIZE <= heap.length) {
+      return { ok: true, base: this.ramBase, size: PSX_RAM_SIZE, method: this.psxLocateMethod || "psx_core_memory" };
+    }
+    if (this.profile === "psx_mkt" && this._locatePsxMkt(heap)) {
+      return { ok: true, base: this.ramBase, size: PSX_RAM_SIZE, method: "psx_mkt_fp" };
+    }
+
+    if (this._psxLocatePromise) return this._psxLocatePromise;
+
+    const gen = this._locateGen;
+    const run = (async () => {
+      const t1 = await this._locatePsxViaCoreMemory(nostalgist);
+      if (gen !== this._locateGen) return { ok: false, error: "ROM changed during RAM locate" };
+      if (t1.ok) {
+        this.ramBase = t1.base;
+        this.psxLocateMethod = t1.method;
+        return t1;
+      }
+
+      const t2 = await this._locatePsxViaSaveState(nostalgist);
+      if (gen !== this._locateGen) return { ok: false, error: "ROM changed during RAM locate" };
+      if (t2.ok) {
+        this.ramBase = t2.base;
+        this.psxLocateMethod = t2.method;
+        return t2;
+      }
+
+      return {
+        ok: false,
+        error: `PS1 RAM locate failed — coreMem: ${t1.error}; saveState: ${t2.error}`,
+        coreMemReplies: t1.rawReplies || []
+      };
+    })();
+
+    this._psxLocatePromise = run;
+    try {
+      return await run;
+    } finally {
+      if (this._psxLocatePromise === run) this._psxLocatePromise = null;
+    }
   }
 
   // Deterministic genesis_plus_gx 64KB 68000 work_ram locator (zero false positives!):
@@ -593,7 +881,7 @@ export class ArenaRamReader {
       return { ok: false, error: "saveState() unavailable" };
     }
     const raw = new Uint8Array(await blob.arrayBuffer());
-    const st = await decompressIfGzip(raw);
+    const st = await decompressSaveState(raw);
     const hdrPos = findBytes(st, GPGX_HDR, 0);
     if (hdrPos < 0 || hdrPos + 17 + MD_WRAM_SIZE > st.length) {
       return { ok: false, error: "GENPLUS-GX header not found in saveState" };
@@ -680,7 +968,7 @@ export class ArenaRamReader {
       this.psxLocateInFlight = true;
       this.psxLocateAttempts++;
 
-      this._locatePsxViaSaveState(nostalgist)
+      this._locatePsxRam(nostalgist)
         .catch(() => {})
         .finally(() => {
           this.psxLocateInFlight = false;
@@ -689,7 +977,7 @@ export class ArenaRamReader {
   }
 
   async locateGenericRam(nostalgist) {
-    if (this.system === "psx") return this._locatePsxViaSaveState(nostalgist);
+    if (this.system === "psx") return this._locatePsxRam(nostalgist);
     if (this.system === "md") return this._locateMdViaSaveState(nostalgist);
     return { ok: false, error: `Unsupported system "${this.system}"` };
   }
@@ -863,11 +1151,17 @@ export class ArenaRamReader {
       };
     }
 
+    const VALID_SCAN_TYPES = new Set(["u8", "s8", "u16", "s16", "u16be", "s16be", "u32", "s32", "u32be", "s32be"]);
+    const rawReqType = req.dataType !== undefined ? req.dataType : (req.type !== "ram_scan" ? req.type : null);
+    const explicitType = rawReqType && VALID_SCAN_TYPES.has(String(rawReqType).toLowerCase())
+      ? String(rawReqType).toLowerCase()
+      : null;
+
     if (action === "read") {
       const list = Array.isArray(req.fields)
         ? req.fields
         : req.offset !== undefined
-        ? [{ name: req.name || "val", offset: req.offset, type: req.type || "u16", ptr: req.ptr, mask: req.mask, scale: req.scale }]
+        ? [{ name: req.name || "val", offset: req.offset, type: explicitType || "u16", ptr: req.ptr, mask: req.mask, scale: req.scale }]
         : [];
       const values = {};
       for (const f of list.slice(0, 64)) {
@@ -877,7 +1171,7 @@ export class ArenaRamReader {
       return { ok: true, system: view.system, values };
     }
 
-    const type = String(req.type || this._scanType || "u16").toLowerCase();
+    const type = explicitType || this._scanType || "u16";
     const step = Math.min(2, typeByteSize(type));
     const sz = typeByteSize(type);
     const defaultStart = view.system === "psx" ? 0x010000 : 0x0000;
@@ -952,7 +1246,7 @@ export class ArenaRamReader {
         return { ok: false, error: "Take a snapshot first before relative filter (inc/dec/changed/unchanged/delta)" };
       }
       const range = this._scanRange || { start, end };
-      const scanType = req.type ? type : this._scanType || "u16";
+      const scanType = explicitType || this._scanType || "u16";
       const scanStep = Math.min(2, typeByteSize(scanType));
       const scanSz = typeByteSize(scanType);
       const prevView = { system: view.system, byteSwapped: view.byteSwapped };

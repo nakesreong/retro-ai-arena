@@ -1417,7 +1417,12 @@ const server = http.createServer(async (req, res) => {
     try {
       eventBus.noteAgentActivity();
       const body = await readJsonBody(req);
-      const rpcRes = await requestBrowserRpc({ type: "ram_scan", ...body }, { timeoutMs: 8000 });
+      const scanPayload = { ...body };
+      if (scanPayload.type && scanPayload.type !== "ram_scan" && !scanPayload.dataType) {
+        scanPayload.dataType = scanPayload.type;
+      }
+      scanPayload.type = "ram_scan";
+      const rpcRes = await requestBrowserRpc(scanPayload, { timeoutMs: 8000 });
       const status = rpcRes.ok ? 200 : rpcRes.statusCode || 200;
       return sendJson(res, status, rpcRes);
     } catch (err) {
