@@ -534,6 +534,7 @@ select.select-compact, select.input-full {
 .mood-badge,
 .gambit-badge,
 .policy-badge,
+.agreement-badge,
 .cortex-badge {
   font-family: var(--font-mono);
   font-size: 10px;
@@ -601,6 +602,18 @@ select.select-compact, select.input-full {
   color: var(--ink-dark);
   border: 2px solid var(--ink);
   box-shadow: 2px 2px 0 0 var(--shadow-ink);
+}
+
+.agreement-badge {
+  background: var(--mint);
+  color: var(--ink-dark);
+  border: 2px solid var(--ink-dark);
+  box-shadow: 2px 2px 0 0 var(--volt);
+  cursor: pointer;
+}
+
+.agreement-badge:hover {
+  background: var(--volt);
 }
 
 .gambit-badge {
@@ -1083,6 +1096,17 @@ body.shader-soft .crt-vignette {
   color: var(--ink-dark);
   box-shadow: 3px 3px 0 0 var(--volt);
   animation: micPulse 0.6s steps(2) infinite;
+}
+
+.chat-mic-btn.opening {
+  background: var(--orange);
+  border-color: var(--ink);
+  color: var(--ink-dark);
+}
+
+.chat-mic-btn.warm:not(.recording):not(.processing):not(.opening) {
+  border-color: var(--mint);
+  box-shadow: 3px 3px 0 0 var(--mint);
 }
 
 .chat-mic-btn.processing {

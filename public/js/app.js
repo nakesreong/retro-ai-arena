@@ -21,7 +21,7 @@ import { PartnerVoice } from "./voice.js";
 import { PartnerBrain, TACTIC_LABELS } from "./partner_brain.js";
 import { ReplayRecorder } from "./replay_recorder.js";
 import { TouchPadController } from "./touchpad.js";
-import { installAudioContextTracker, closeAllTrackedAudioContexts, createRomLoader } from "./rom_loader.js";
+import { installAudioContextTracker, closeAllTrackedAudioContexts, resumeAllTrackedAudioContexts, createRomLoader } from "./rom_loader.js";
 import { createBridgeClient } from "./bridge_client.js";
 import { createChatPanel } from "./ui/chat_panel.js";
 import { createMoveRail } from "./ui/move_rail.js";
@@ -113,6 +113,8 @@ let p1ActiveInSession = false;
 let lastRamP1Hp = 100;
 let lastRamP2Hp = 100;
 let lastRamScreen = null;
+let lastRamP1FighterId = null;
+let lastRamP2FighterId = null;
 let prevInMatchForReplay = false;
 let lastPixVisionAt = 0;
 let lastPixVision = null;
@@ -243,6 +245,39 @@ function updatePolicyBadge(status) {
   }
 }
 
+function updateAgreementBadge(ag) {
+  const el = $("agreement-badge");
+  if (!el) return;
+  if (!ag || !ag.hasAnyActive) {
+    el.classList.add("hidden");
+    return;
+  }
+  const isRu = prefs.lang === "ru";
+  const labels = [];
+  if (ag.holdStill?.active) {
+    labels.push(
+      ag.holdStill.guard
+        ? (isRu ? "СТОЮ (БЛОК)" : "HOLD (GUARD)")
+        : (isRu ? "СТОЮ" : "HOLD")
+    );
+  }
+  if (ag.noFinishers) labels.push(isRu ? "БЕЗ ФАТАЛИТИ" : "NO FATALITY");
+  if (ag.noSpecials) labels.push(isRu ? "БЕЗ СПЕЦОВ" : "NO SPECIALS");
+  if (ag.noThrows) labels.push(isRu ? "БЕЗ БРОСКОВ" : "NO THROWS");
+  if (ag.noSweeps) labels.push(isRu ? "БЕЗ ПОДСЕЧЕК" : "NO SWEEPS");
+  if (ag.noBlock) labels.push(isRu ? "БЕЗ БЛОКА" : "NO BLOCK");
+  if (ag.noAttack) labels.push(isRu ? "НЕ БЬЮ" : "NO ATTACK");
+  if (ag.letP1Finish) labels.push(isRu ? "ДОБИВАЙ" : "LET FINISH");
+  if (!labels.length && ag.note) labels.push(ag.note.slice(0, 18).toUpperCase());
+
+  el.classList.remove("hidden");
+  el.textContent = `🤝 ${labels.slice(0, 2).join(" • ")}${labels.length > 2 ? ` +${labels.length - 2}` : ""}`;
+  const fullDesc = [labels.join(", "), ag.note || ""].filter(Boolean).join(" — ");
+  el.title = isRu
+    ? `Активная договорённость: ${fullDesc} (кликни, чтобы сбросить)`
+    : `Active agreement: ${fullDesc} (click to clear)`;
+}
+
 function sendVirtualPad(type, rpBtn, player) {
   if (!nostalgist) return;
   if (type === "keydown" && isPaused) return;
@@ -277,6 +312,7 @@ const partner = new PartnerBrain({
   },
   onArenaEvent: (eventType, payload = {}) => bridge.send({ kind: "arena_event", eventType, payload }),
   onPolicyChange: (status) => updatePolicyBadge(status),
+  onAgreementsChange: (ag) => updateAgreementBadge(ag),
   onTowerAutoPause: (reason) => {
     if (!nostalgist || isPaused) return;
     if (replayRecorder.recording) {
@@ -459,6 +495,7 @@ const settingsUi = createSettingsUi({
     updateVoiceToggleUi();
     chatPanel.updateMoodBadge(partner.mood);
     updatePolicyBadge(partner.getPolicyStatus());
+    updateAgreementBadge(partner.getAgreementsSnapshot());
   },
   onRefreshServerInfo: () => refreshServerInfo(),
   onRenderMoveAndLegend: () => {
@@ -485,6 +522,13 @@ const voiceInput = createVoiceInput({
   },
   onStatus: (msg) => {
     if (partnerQuipEl && msg) partnerQuipEl.textContent = msg;
+  },
+  onMicOpened: () => {
+    resumeAllTrackedAudioContexts();
+  },
+  onMicReleased: () => {
+    resumeAllTrackedAudioContexts();
+    setTimeout(() => resumeAllTrackedAudioContexts(), 120);
   },
   onFocusCanvas: () => { if (nostalgist) emuCanvas.focus(); }
 });
@@ -724,6 +768,8 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
     lastRamP1Hp = 100;
     lastRamP2Hp = 100;
     lastRamScreen = null;
+    lastRamP1FighterId = null;
+    lastRamP2FighterId = null;
     lastPixVisionAt = 0;
     lastPixVision = null;
 
@@ -856,12 +902,30 @@ function onVisionTick() {
     vision.state.inMatch = v.inMatch;
     vision.state.p2FacesLeft = v.p2FacesLeft;
 
-    if (isFightingMode(partner.sessionMode) && (ram.screen === "CHAR_SELECT" || ram.screen === "VS_SCREEN" || ram.inMatch)) {
-      const nextP1 = ram.p1FighterId && ram.p1FighterId !== p1FighterId ? ram.p1FighterId : null;
+    const screenChanged = ram.screen !== lastRamScreen;
+    const syncScreen =
+      ram.screen === "CHAR_SELECT" ||
+      ram.screen === "VS_SCREEN" ||
+      ram.inMatch ||
+      ram.profile === "md_umkt";
+    if (isFightingMode(partner.sessionMode) && syncScreen) {
+      const p1RamChanged = Boolean(ram.p1FighterId && ram.p1FighterId !== lastRamP1FighterId);
+      const p2CanSync = Boolean(ram.p2FighterId && (ram.p2Human || ram.inMatch || ram.screen === "VS_SCREEN"));
+      const p2RamChanged = Boolean(p2CanSync && ram.p2FighterId !== lastRamP2FighterId);
+      const forceSyncOnScreen =
+        screenChanged && (ram.screen === "CHAR_SELECT" || ram.screen === "VS_SCREEN" || ram.screen === "FIGHTING");
+
+      const nextP1 =
+        ram.p1FighterId && (p1RamChanged || forceSyncOnScreen) && ram.p1FighterId !== p1FighterId
+          ? ram.p1FighterId
+          : null;
       const nextP2 =
-        ram.p2FighterId && ram.p2FighterId !== p2FighterId && (ram.p2Human || ram.inMatch || ram.screen === "VS_SCREEN")
+        p2CanSync && (p2RamChanged || forceSyncOnScreen) && ram.p2FighterId !== p2FighterId
           ? ram.p2FighterId
           : null;
+
+      if (ram.p1FighterId) lastRamP1FighterId = ram.p1FighterId;
+      if (p2CanSync) lastRamP2FighterId = ram.p2FighterId;
       if (nextP1 || nextP2) partner.setFighters({ p1: nextP1, p2: nextP2, source: "ram" });
     }
 
@@ -1092,6 +1156,8 @@ function onVisionTick() {
           p2Human: ram.supported ? ram.p2Human : null,
           winnerStays: ram.supported ? ram.winnerStays || null : null,
           holdStillActive: partner.isHoldingStill(),
+          agreements: partner.getAgreementsSnapshot(),
+          bodyState: partner.getBodyTelemetry(),
           screenStatic: Boolean(v.screenStatic),
           system: activeSystem,
           romName: currentRomName,
@@ -1168,7 +1234,13 @@ async function refreshServerInfo() {
     romLoader.setServerBiosFiles(info.biosFiles || []);
     settingsUi.renderBiosStatus();
     if (info.voice) {
-      voiceInput.setServerAvailable(Boolean(info.voice.sttScriptAvailable));
+      const sttAvail = Boolean(
+        info.voice.sttServerReady ||
+        info.voice.sttGeminiConfigured ||
+        info.voice.sttReady ||
+        info.voice.sttWhisperInstalled
+      );
+      voiceInput.setServerAvailable(sttAvail);
       settingsUi.renderVoiceStatus(info.voice);
     }
     if (typeof info.ffmpegAvailable === "boolean") {
@@ -1234,6 +1306,18 @@ function bindUiEvents() {
     partnerQuipEl.textContent = partner.enabled
       ? t().partnerEnabledMsg(prefs.partnerName)
       : t().partnerDisabledMsg(prefs.partnerName);
+  });
+
+  $("agreement-badge")?.addEventListener("click", async () => {
+    partner.setAgreements(null);
+    try {
+      await fetch("/api/agreements", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clear: true, by: "player" })
+      });
+    } catch {}
+    if (nostalgist) emuCanvas.focus();
   });
 
   $("btn-wake-agent")?.addEventListener("click", async () => {
@@ -1372,6 +1456,7 @@ function bindUiEvents() {
     }
     telemetry.clearHeld();
     partner.releaseAll();
+    voiceInput.cancelRecording?.();
   };
 
   window.addEventListener("keydown", (e) => {
@@ -1418,7 +1503,11 @@ function bindUiEvents() {
         launcherOverlay.classList.add("hidden");
         emuCanvas.focus();
       } else if (e.code === "KeyM" && modalsClosed) { $("btn-movelist").click(); }
-      else if (e.code === "KeyP" && nostalgist && modalsClosed) {
+      else if (
+        (e.code === "Pause" || e.code === "F9" || (e.code === "KeyP" && !codeToP1Action.has("KeyP"))) &&
+        nostalgist &&
+        modalsClosed
+      ) {
         e.preventDefault();
         setPausedState(!isPaused);
       }

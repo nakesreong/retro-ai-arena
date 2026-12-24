@@ -15,6 +15,13 @@ const {
 const { DossierStore } = require("./server/dossier_store");
 const { AgencyLedger } = require("./server/agency_ledger");
 const { ArenaEventBus, classifyPlayerChatRoute } = require("./server/event_bus");
+const { AgreementsStore } = require("./server/agreements");
+const {
+  buildBodySnapshot,
+  renderActiveBodyMarkdown,
+  getBodyDocSignature,
+  syncActiveBodyDocs
+} = require("./server/body_schema");
 const { queryCortex } = require("./server/cortex_proxy");
 const { VoiceBridge } = require("./server/voice_bridge");
 const { ReplayStore } = require("./server/replay_store");
@@ -25,11 +32,15 @@ const PKG_META = (() => {
   try {
     return require("./package.json");
   } catch {
-    return { version: "37.0.0" };
+    return { version: "38.0.0" };
   }
 })();
-const APP_VERSION = String(PKG_META.version || "37.0.0");
-const APP_VERSION_SHORT = `v${APP_VERSION.split(".").slice(0, 2).join(".")}`;
+const APP_VERSION = String(PKG_META.version || "38.0.0");
+const _verParts = APP_VERSION.split(".");
+const APP_VERSION_SHORT =
+  _verParts[2] && _verParts[2] !== "0"
+    ? `v${_verParts[0]}.${_verParts[1]}.${_verParts[2]}`
+    : `v${_verParts[0]}.${_verParts[1] || "0"}`;
 
 function readCliArg(flag) {
   const argv = process.argv.slice(2);
@@ -124,6 +135,8 @@ const eventBus = new ArenaEventBus({
     broadcastMessage({ kind: "agent_status", ...status });
   }
 });
+const agreementsStore = new AgreementsStore();
+eventBus.updateCortexBoard({ agreements: agreementsStore.getSnapshot() });
 
 const realWorldPulse = new RealWorldPulse({
   enabled: !IS_ISOLATED_PROFILE,
@@ -210,10 +223,17 @@ let activeTabId = null;
 let activeTabUpdatedAt = 0;
 let lastEmittedSpecialKey = "";
 let lastEmittedSpecialMs = 0;
+let lastEmittedBigSwingMs = 0;
+let lastEmittedGambitMs = 0;
 let activePolicyPayload = null;
 let activeRamMap = null;
 let lastAutoLoadedP2Fighter = null;
 let lastPolicyNumbEmitMs = 0;
+let lastCommandStatus = null;
+let lastBodyDocSig = "";
+let lastPolicyDisabledNotifiedId = null;
+let lastHoldDamageAlertMs = 0;
+const AGENTS_MD_PATH = path.join(ROOT_DIR, ".agents", "AGENTS.md");
 const pendingRpcs = new Map();
 const POLICY_JS_FILE = path.join(LIVE_DIR, "fight_policy.js");
 const POLICY_JSON_FILE = path.join(LIVE_DIR, "fight_policy.json");
@@ -314,6 +334,7 @@ function applyActiveRamMap(mapDef) {
   activeRamMap = mapDef && typeof mapDef === "object" ? mapDef : null;
   latestState.customRamMap = activeRamMap ? activeRamMap.name || "Custom RAM Map" : null;
   const delivered = broadcastCommand({ type: "set_ram_map", map: activeRamMap });
+  maybeSyncActiveBodyDocs();
   dossierStore.appendMatchLog({
     event: activeRamMap ? "ram_map_loaded" : "ram_map_cleared",
     name: activeRamMap?.name || null
@@ -460,6 +481,7 @@ function applyActivePolicy(spec, { say = "" } = {}) {
   const cmd = { type: "set_policy", ...activePolicyPayload };
   if (say) cmd.say = String(say);
   const delivered = broadcastCommand(cmd);
+  maybeSyncActiveBodyDocs();
   dossierStore.appendMatchLog({
     event: "policy_armed",
     id: activePolicyPayload.id,
@@ -753,6 +775,110 @@ function maybeEmitConsolidationReady() {
   }
 }
 
+function getCurrentBodySnapshot(nowMs = Date.now(), { role = "deep" } = {}) {
+  return buildBodySnapshot({
+    latestState,
+    latestTelemetry,
+    agreements: agreementsStore.getSnapshot(nowMs),
+    activeRamMap,
+    activePolicy: activePolicyPayload,
+    wsClients: wsClients.size,
+    lastCommandStatus,
+    role
+  });
+}
+
+function maybeSyncActiveBodyDocs(nowMs = Date.now(), { force = false } = {}) {
+  const deepSnap = getCurrentBodySnapshot(nowMs, { role: "deep" });
+  const sig = getBodyDocSignature(deepSnap);
+  if (force || sig !== lastBodyDocSig) {
+    lastBodyDocSig = sig;
+    const fastSnap = getCurrentBodySnapshot(nowMs, { role: "fast" });
+    syncActiveBodyDocs({
+      liveDir: LIVE_DIR,
+      agentsMdPath: AGENTS_MD_PATH,
+      fastSnap,
+      deepSnap,
+      isIsolatedProfile: IS_ISOLATED_PROFILE
+    });
+  }
+  return deepSnap;
+}
+
+function emitBodyFeedback(reason, details = {}) {
+  const payload = {
+    reason: String(reason || "body_fault").slice(0, 64),
+    game: latestState.romName || null,
+    sessionMode: latestState.sessionMode || "fighting_2p",
+    ...details
+  };
+  dossierStore.appendMatchLog({ event: "body_feedback", ...payload });
+  return eventBus.emit("body_feedback", payload);
+}
+
+function noteMotorCommandResult(cmdLabel, delivered, extra = {}) {
+  const ok = delivered > 0;
+  lastCommandStatus = {
+    ok,
+    cmd: String(cmdLabel || "command").slice(0, 64),
+    delivered,
+    at: new Date().toISOString(),
+    ...extra
+  };
+  if (!ok) {
+    emitBodyFeedback("command_undelivered", {
+      cmd: lastCommandStatus.cmd,
+      wsClients: wsClients.size,
+      hint: "No active browser tab received this controller command — tell the player you cannot move the controller right now."
+    });
+  }
+  return lastCommandStatus;
+}
+
+function applyAgreementsUpdate(patch = {}, { by = "agent", say = "", source = "agent" } = {}) {
+  const res = agreementsStore.update(patch, { by });
+  const snap = res.agreements;
+  latestState.holdStillActive = Boolean(snap.holdStill?.active);
+  latestState.agreements = snap;
+  eventBus.updateCortexBoard({ agreements: snap });
+  const cmd = { type: "set_agreements", agreements: snap };
+  if (say) {
+    cmd.say = String(say);
+    eventBus.recordChat({
+      sender: latestState.partnerName || DEFAULT_PARTNER_NAME,
+      source: String(source || by || "agent").toLowerCase(),
+      text: String(say),
+      topic: "agreement",
+      fighters: { p1: latestState.p1Fighter, p2: latestState.p2Fighter },
+      phase: latestState.phase,
+      ramScreen: latestState.ramScreen
+    });
+    latestState.lastTaunt = String(say);
+  }
+  const delivered = broadcastCommand(cmd);
+  if (by !== "player") {
+    noteMotorCommandResult(`agree:${res.changedKeys.join(",") || "sync"}`, delivered);
+  }
+  if (res.changed) {
+    dossierStore.appendMatchLog({
+      event: "agreement_updated",
+      by,
+      changedKeys: res.changedKeys,
+      activeFlags: snap.activeFlags,
+      note: snap.note || null
+    });
+    eventBus.emit("agreement_updated", {
+      by,
+      changedKeys: res.changedKeys,
+      agreements: snap,
+      phase: latestState.phase,
+      ramScreen: latestState.ramScreen || null
+    });
+  }
+  dossierStore.persistLiveState(latestState);
+  return { ok: true, delivered, changed: res.changed, changedKeys: res.changedKeys, agreements: snap };
+}
+
 function buildLiveNowSnapshot(nowMs = Date.now(), { role = "agent", compact = false } = {}) {
   const frameAgeSec = latestFrameUpdatedAt
     ? Number(Math.max(0, (nowMs - Date.parse(latestFrameUpdatedAt)) / 1000).toFixed(2))
@@ -820,7 +946,9 @@ function buildLiveNowSnapshot(nowMs = Date.now(), { role = "agent", compact = fa
     p1Human: latestState.p1Human ?? null,
     p2Human: latestState.p2Human ?? null,
     winnerStays: latestState.winnerStays ?? null,
-    holdStillActive: Boolean(latestState.holdStillActive),
+    holdStillActive: Boolean(agreementsStore.getSnapshot(nowMs).holdStill.active || latestState.holdStillActive),
+    agreements: agreementsStore.getSnapshot(nowMs),
+    body: getCurrentBodySnapshot(nowMs, { role: compact || role === "fast" || role === "fast_pilot" ? "fast" : "deep" }),
     p1ActiveInSession: Boolean(latestState.p1ActiveInSession),
     policy: policySnap,
     telemetryLoadPct: dossierStore.getConsolidationStatus().telemetryLoadPct,
@@ -1325,7 +1453,8 @@ const server = http.createServer(async (req, res) => {
 
   // Event-driven long-poll endpoint with Unified Mind Workspace & True Delta Compaction!
   if (req.method === "GET" && pathname === "/api/events/wait") {
-    const since = Math.max(0, Number(reqUrl.searchParams.get("since") || 0));
+    const sinceRaw = Number(reqUrl.searchParams.get("since") || 0);
+    const since = Number.isFinite(sinceRaw) ? Math.max(0, sinceRaw) : 0;
     const timeoutSec = Math.min(45, Math.max(1, Number(reqUrl.searchParams.get("timeout") || 25)));
     const role = (reqUrl.searchParams.get("role") || "agent").toLowerCase();
     const compact = reqUrl.searchParams.get("compact") === "1" || role === "fast" || role === "fast_pilot";
@@ -1431,6 +1560,7 @@ const server = http.createServer(async (req, res) => {
       let audioBuf;
       let mimeType = ct;
       let language = reqUrl.searchParams.get("lang") || "auto";
+      let provider = reqUrl.searchParams.get("provider") || "auto";
       let prompt = "";
 
       if (ct.includes("application/json")) {
@@ -1439,12 +1569,13 @@ const server = http.createServer(async (req, res) => {
         audioBuf = Buffer.from(String(body.audioBase64), "base64");
         mimeType = body.mimeType || "audio/webm";
         language = body.language || language;
+        provider = body.provider || provider;
         prompt = body.prompt || "";
       } else {
         audioBuf = await readRawBody(req, 10 * 1024 * 1024);
       }
 
-      const result = await voiceBridge.transcribeBuffer(audioBuf, { mimeType, language, prompt });
+      const result = await voiceBridge.transcribeBuffer(audioBuf, { mimeType, language, prompt, provider });
       return sendJson(res, 200, result);
     } catch (err) {
       return sendJson(res, 503, { ok: false, error: err.message });
@@ -1785,6 +1916,356 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // Universal Game-Agnostic Role-Scoped Body Schema & Finger Sheet endpoint (v38.2)
+  if (req.method === "GET" && pathname === "/api/body") {
+    const nowMs = Date.now();
+    const roleParam = (reqUrl.searchParams.get("role") || "deep").toLowerCase();
+    const role = roleParam === "fast" || roleParam === "fast_pilot" ? "fast" : "deep";
+    maybeSyncActiveBodyDocs(nowMs);
+    const bodySnap = getCurrentBodySnapshot(nowMs, { role });
+    return sendJson(res, 200, {
+      ok: true,
+      role,
+      bodyFile: `${LIVE_REL_DIR}/${role === "fast" ? "ACTIVE_BODY_FAST.md" : "ACTIVE_BODY_DEEP.md"}`,
+      body: bodySnap,
+      markdown: renderActiveBodyMarkdown(bodySnap),
+      agreements: agreementsStore.getSnapshot(nowMs),
+      liveNow: buildLiveNowSnapshot(nowMs, { role, compact: role === "fast" })
+    });
+  }
+
+  // Unified Atomic Embodied Turn Endpoint (Hands + Rules + Pad + Say + Triage in ONE call — zero Truth Gate!)
+  if (req.method === "POST" && pathname === "/api/act") {
+    try {
+      eventBus.noteAgentActivity();
+      const body = await readJsonBody(req);
+      const VALID_HANDS = new Set(["keep", "drop", "guard", "pause", "resume", "clear_rules"]);
+      const hands = String(body.hands || "").trim().toLowerCase();
+      if (!VALID_HANDS.has(hands)) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: "Missing or invalid required field 'hands'. Use one of: keep | drop | guard | pause | resume | clear_rules"
+        });
+      }
+
+      const source = String(body.source || body.by || "agent").trim().toLowerCase();
+      const handsApplied = [];
+      let delivered = wsClients.size;
+
+      // 1. Execute explicit physical hand posture FIRST
+      if (hands === "drop" || hands === "guard") {
+        const sec = body.sec !== undefined && body.sec !== null ? Number(body.sec) : null;
+        const setPatch = {
+          ...(body.rules && typeof body.rules === "object" ? body.rules : {}),
+          holdStill: {
+            active: true,
+            guard: hands === "guard",
+            indefinite: sec === null || !Number.isFinite(sec),
+            durationSec: sec !== null && Number.isFinite(sec) ? sec : null
+          }
+        };
+        if (body.note !== undefined) setPatch.note = body.note;
+        const rAg = applyAgreementsUpdate({ set: setPatch }, { by: source, source });
+        delivered = rAg.delivered;
+        handsApplied.push(hands === "guard" ? "hold_still_guard" : "hold_still");
+      } else if (hands === "pause") {
+        latestState.paused = true;
+        delivered = broadcastCommand({ type: "pause", paused: true });
+        noteMotorCommandResult("act:pause", delivered);
+        dossierStore.persistLiveState(latestState);
+        handsApplied.push("pause_on");
+        if (body.rules && typeof body.rules === "object" && Object.keys(body.rules).length > 0) {
+          applyAgreementsUpdate({ set: body.rules }, { by: source, source });
+          handsApplied.push("rules_updated");
+        }
+      } else if (hands === "resume") {
+        const setPatch = {
+          ...(body.rules && typeof body.rules === "object" ? body.rules : {}),
+          holdStill: false,
+          noAttack: false,
+          letP1Finish: false
+        };
+        const rAg = applyAgreementsUpdate({ set: setPatch }, { by: source, source });
+        delivered = rAg.delivered;
+        handsApplied.push("hold_still_off");
+        if (latestState.paused) {
+          latestState.paused = false;
+          delivered = broadcastCommand({ type: "pause", paused: false });
+          noteMotorCommandResult("act:unpause", delivered);
+          dossierStore.persistLiveState(latestState);
+          handsApplied.push("pause_off");
+        }
+      } else if (hands === "clear_rules") {
+        const rAg = applyAgreementsUpdate({ clear: true }, { by: source, source });
+        delivered = rAg.delivered;
+        handsApplied.push("agreements_cleared");
+        if (latestState.paused) {
+          latestState.paused = false;
+          delivered = broadcastCommand({ type: "pause", paused: false });
+          noteMotorCommandResult("act:unpause", delivered);
+          dossierStore.persistLiveState(latestState);
+          handsApplied.push("pause_off");
+        }
+      } else if (hands === "keep") {
+        handsApplied.push("keep");
+        if (
+          (body.rules && typeof body.rules === "object" && Object.keys(body.rules).length > 0) ||
+          body.note !== undefined
+        ) {
+          const setPatch = { ...(body.rules && typeof body.rules === "object" ? body.rules : {}) };
+          if (body.note !== undefined) setPatch.note = body.note;
+          const rAg = applyAgreementsUpdate({ set: setPatch }, { by: source, source });
+          delivered = rAg.delivered;
+          handsApplied.push("rules_updated");
+        }
+      }
+
+      // Optional direct RetroPad & Fast Reflex actions in the same atomic nerve impulse!
+      if (body.padRelease) {
+        delivered = broadcastCommand({ type: "pad_release", buttons: Array.isArray(body.padRelease) ? body.padRelease : [] });
+        noteMotorCommandResult("act:pad_release", delivered);
+        handsApplied.push("pad_release");
+      }
+      const padHoldList = Array.isArray(body.padHold)
+        ? body.padHold
+        : typeof body.padHold === "string" && body.padHold.trim()
+          ? body.padHold.split(/[,\s+]+/).map((s) => s.trim()).filter(Boolean)
+          : null;
+      if (padHoldList) {
+        delivered = broadcastCommand({ type: "pad_hold", buttons: padHoldList, merge: Boolean(body.merge) });
+        noteMotorCommandResult("act:pad_hold", delivered);
+        handsApplied.push(`pad_hold:${padHoldList.join("+") || "none"}`);
+      }
+      const padPressList = Array.isArray(body.padPress)
+        ? body.padPress
+        : typeof body.padPress === "string" && body.padPress.trim()
+          ? body.padPress.split(/[,\s+]+/).map((s) => s.trim()).filter(Boolean)
+          : [];
+      if (padPressList.length > 0) {
+        const wantsStart = padPressList.some((b) => String(b || "").toUpperCase() === "START");
+        const durMs =
+          body.padMs !== undefined
+            ? Number(body.padMs)
+            : wantsStart
+              ? 220
+              : 120;
+        const wasCpuBeforeStart = wantsStart && latestState.ramActive && latestState.p2Human === false;
+        delivered = broadcastCommand({
+          type: "pad_press",
+          buttons: padPressList,
+          durationMs: durMs
+        });
+        noteMotorCommandResult(`act:pad_press:${padPressList.join("+")}`, delivered);
+        handsApplied.push(`pad_press:${padPressList.join("+")}`);
+        if (wasCpuBeforeStart && delivered > 0) {
+          setTimeout(() => {
+            if (latestState.ramActive && latestState.p2Human === false) {
+              emitBodyFeedback("start_join_unconfirmed", {
+                paused: Boolean(latestState.paused),
+                ramScreen: latestState.ramScreen || null,
+                hint: latestState.paused
+                  ? "Emulator is paused so START did not register — unpause first, then press START."
+                  : "START press did not switch P2 from CPU to Human yet — retry START or check screen."
+              });
+            }
+          }, 900);
+        }
+      }
+      if (body.finisher) {
+        const fKind = body.finisher === true ? "auto" : String(body.finisher).trim().toLowerCase();
+        delivered = broadcastCommand({ type: "finisher", finisherKind: fKind });
+        noteMotorCommandResult(`act:finisher:${fKind}`, delivered);
+        agencyLedger.recordDecision({
+          kind: "finisher",
+          decision: `Commanded finisher (${fKind})`,
+          rationale: body.say || "",
+          latestState,
+          auto: true
+        });
+        handsApplied.push(`finisher:${fKind}`);
+      }
+      if (body.stance) {
+        const stRes = applyActiveStance({ stance: body.stance, rationale: body.why || body.say || "" });
+        if (stRes.ok) {
+          delivered = stRes.delivered;
+          handsApplied.push(`stance:${stRes.stance}`);
+        } else {
+          emitBodyFeedback("stance_switch_failed", { stance: body.stance, error: stRes.error });
+        }
+      }
+      if (body.pick) {
+        const fighter = String(body.pick).trim();
+        delivered = broadcastCommand({ type: "pick_fighter", fighter });
+        noteMotorCommandResult(`act:pick:${fighter}`, delivered);
+        agencyLedger.recordDecision({
+          kind: "pick_fighter",
+          decision: `Chose fighter "${fighter}"${latestState.p1Fighter ? ` vs ${latestState.p1Fighter}` : ""}`,
+          rationale: body.why || body.say || "",
+          latestState,
+          auto: true
+        });
+        handsApplied.push(`pick:${fighter}`);
+      }
+
+      // Optional inline shared Mind Workspace + invisible innerPocket + private Agency Ledger update (0 extra calls!)
+      let mindUpdated = false;
+      const mindPatch = body.mind && typeof body.mind === "object" ? { ...body.mind } : {};
+      if (body.felt) {
+        const rawFelt = String(body.felt).trim();
+        const colon = rawFelt.indexOf(":");
+        if (colon > 0 && colon < 40) {
+          mindPatch.feltState = { mood: rawFelt.slice(0, colon).trim(), note: rawFelt.slice(colon + 1).trim() };
+        } else {
+          mindPatch.feltState = { mood: rawFelt };
+        }
+      }
+      if (body.moment) {
+        mindPatch.moment = { text: String(body.moment), kind: String(body.momentKind || "felt") };
+      }
+      if (body.hyp) mindPatch.addHypothesis = String(body.hyp);
+      if (body.intent) mindPatch.addIntention = String(body.intent);
+      if (body.remind) mindPatch.addReminder = String(body.remind);
+      if (body.meta && typeof body.meta === "object") mindPatch.setMeta = body.meta;
+      if (body.wakeDeep) mindPatch.wakeDeep = true;
+      if (Object.keys(mindPatch).length > 0) {
+        mindPatch.by = source === "fast_pilot" ? "fast" : source;
+        eventBus.updateMindWorkspace(mindPatch, { romName: latestState.romName || null });
+        mindUpdated = true;
+      }
+      if (body.decide && String(body.decide).trim()) {
+        agencyLedger.recordDecision({
+          kind: String(body.decideKind || "tactical"),
+          decision: String(body.decide).trim(),
+          rationale: String(body.why || ""),
+          latestState,
+          auto: false
+        });
+      }
+
+      // 2. Optional speech in the exact same turn (anti-echo protected, ZERO Truth Gate censorship!)
+      let sayResult = null;
+      const sayText = typeof body.say === "string" ? body.say.trim() : "";
+      if (sayText) {
+        const gate = eventBus.evaluateSayGate({
+          text: sayText,
+          source,
+          topic: body.topic || null,
+          ifNotSpokenSinceSec: body.ifNotSpokenSinceSec ?? null,
+          replyToSeq: body.replyToSeq || null,
+          force: Boolean(body.force)
+        });
+        if (!gate.allowed) {
+          dossierStore.appendMatchLog({
+            event: "say_blocked_anti_echo",
+            source,
+            reason: gate.reason,
+            spokenBy: gate.spokenBy,
+            ageSec: gate.ageSec,
+            text: sayText.slice(0, 120)
+          });
+          sayResult = { sent: false, skipped: "anti_echo", gate };
+        } else {
+          eventBus.recordChat({
+            sender: latestState.partnerName || DEFAULT_PARTNER_NAME,
+            source,
+            text: sayText,
+            topic: body.topic || null,
+            replyToSeq: body.replyToSeq || null,
+            fighters: { p1: latestState.p1Fighter, p2: latestState.p2Fighter },
+            phase: latestState.phase,
+            ramScreen: latestState.ramScreen
+          });
+          if (body.boardPatch) eventBus.updateCortexBoard(body.boardPatch);
+          const sayDelivered = broadcastCommand({
+            type: "say",
+            text: sayText,
+            source,
+            topic: body.topic || null
+          });
+          latestState.lastTaunt = sayText;
+          dossierStore.persistLiveState(latestState);
+          dossierStore.appendMatchLog({ event: "partner_act_say", source, hands, text: sayText, delivered: sayDelivered });
+          sayResult = { sent: true, delivered: sayDelivered };
+        }
+      }
+
+      // 3. Optional chat triage in the exact same call (eliminates separate triage shell spawn!)
+      let triageResult = null;
+      if (body.triage) {
+        const tAct = String(body.triage).trim().toLowerCase();
+        const origSeq = Number(body.replyToSeq || body.seq || 0);
+        if (tAct === "escalate") {
+          const already = origSeq && eventBus.recentEvents.some((e) => e.type === "escalate_chat" && e.origSeq === origSeq);
+          if (!already) {
+            const origEv = eventBus.recentEvents.find((e) => e.seq === origSeq && e.type === "player_chat") || null;
+            eventBus.cortexBoard.pendingEscalationSeq = origSeq || null;
+            const escEv = eventBus.emit("escalate_chat", {
+              origSeq,
+              sender: origEv?.sender || latestState.playerName || "Player 1",
+              text: String(body.triageText || origEv?.text || "").slice(0, 320),
+              reason: String(body.triageReason || body.reason || "needs_deep_reasoning").slice(0, 140),
+              phase: latestState.phase,
+              ramScreen: latestState.ramScreen || null,
+              matchMode: latestState.matchMode || null
+            });
+            dossierStore.appendMatchLog({ event: "escalate_chat", origSeq, text: escEv.text, reason: escEv.reason });
+            triageResult = { action: "escalate", seq: escEv.seq };
+          } else {
+            triageResult = { action: "already_escalated", origSeq };
+          }
+        } else if (tAct === "handled") {
+          dossierStore.appendMatchLog({ event: "chat_handled_fast", origSeq, handledBy: source });
+          triageResult = { action: "handled", origSeq };
+        }
+      }
+
+      const nowMs = Date.now();
+      const bodyRole = source === "fast_pilot" || source === "fast" ? "fast" : "deep";
+      return sendJson(res, 200, {
+        ok: true,
+        hands,
+        handsApplied,
+        delivered,
+        mindUpdated,
+        sayResult,
+        triageResult,
+        body: getCurrentBodySnapshot(nowMs, { role: bodyRole }),
+        liveNow: buildLiveNowSnapshot(nowMs, { role: bodyRole, compact: bodyRole === "fast" })
+      });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Voluntary Live Agreements ("Договорённости") endpoints (v38.0 — pure freehand, zero rails)
+  if (req.method === "GET" && pathname === "/api/agreements") {
+    const nowMs = Date.now();
+    return sendJson(res, 200, {
+      ok: true,
+      agreements: agreementsStore.getSnapshot(nowMs),
+      liveNow: buildLiveNowSnapshot(nowMs)
+    });
+  }
+
+  if (req.method === "POST" && pathname === "/api/agreements") {
+    try {
+      const body = await readJsonBody(req);
+      const by = String(body.by || body.source || "agent").slice(0, 32);
+      if (by !== "player") eventBus.noteAgentActivity();
+      const resObj = applyAgreementsUpdate(body, {
+        by,
+        say: body.say || "",
+        source: body.source || by
+      });
+      return sendJson(res, 200, {
+        ...resObj,
+        liveNow: buildLiveNowSnapshot()
+      });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
   // Local Agent Bridge command endpoint with Anti-Echo gate & Corpus Callosum logging
   if (req.method === "POST" && (pathname === "/api/partner/command" || pathname === "/api/tiger/command")) {
     try {
@@ -1859,11 +2340,50 @@ const server = http.createServer(async (req, res) => {
             text: cmd.text
           });
         }
+      } else if (cmd.type === "hold_still") {
+        // Keep legacy `hold_still` commands 100% unified with the AgreementsStore (indefinite when durationSec omitted/null)
+        const hasDur = cmd.durationSec !== undefined && cmd.durationSec !== null;
+        const secVal = hasDur ? Number(cmd.durationSec) : null;
+        const turnOff = cmd.active === false || (hasDur && (!Number.isFinite(secVal) || secVal <= 0));
+        const resAg = applyAgreementsUpdate(
+          {
+            set: {
+              holdStill: turnOff
+                ? false
+                : {
+                    active: true,
+                    guard: Boolean(cmd.guard),
+                    indefinite: cmd.indefinite === true || !hasDur,
+                    durationSec: hasDur ? secVal : null
+                  }
+            }
+          },
+          { by: cmd.source || "agent", say: cmd.say || "", source: cmd.source || "agent" }
+        );
+        return sendJson(res, 200, {
+          ok: true,
+          delivered: resAg.delivered,
+          cmd,
+          agreements: resAg.agreements,
+          liveNow: buildLiveNowSnapshot()
+        });
       } else if (cmd.type === "pause") {
         if (cmd.paused === true || cmd.paused === false) {
           latestState.paused = cmd.paused;
         } else {
           latestState.paused = !latestState.paused;
+        }
+        if (cmd.say) {
+          eventBus.recordChat({
+            sender: latestState.partnerName || DEFAULT_PARTNER_NAME,
+            source: String(cmd.source || "agent").toLowerCase(),
+            text: String(cmd.say),
+            topic: "pause",
+            fighters: { p1: latestState.p1Fighter, p2: latestState.p2Fighter },
+            phase: latestState.phase,
+            ramScreen: latestState.ramScreen
+          });
+          latestState.lastTaunt = String(cmd.say);
         }
         dossierStore.persistLiveState(latestState);
       } else if (cmd.type === "set_fighters") {
@@ -2002,6 +2522,10 @@ wss.on("connection", (ws) => {
   if (activeRamMap) {
     ws.send(JSON.stringify({ kind: "command", type: "set_ram_map", map: activeRamMap }));
   }
+  const initAg = agreementsStore.getSnapshot();
+  if (initAg.hasAnyActive) {
+    ws.send(JSON.stringify({ kind: "command", type: "set_agreements", agreements: initAg }));
+  }
   ws.send(JSON.stringify({ kind: "agent_status", ...eventBus.getAgentStatus() }));
 
   ws.on("message", (raw) => {
@@ -2012,6 +2536,7 @@ wss.on("connection", (ws) => {
         const prevInMatch = latestState.inMatch;
         const prevP1 = latestState.p1Hp;
         const prevP2 = latestState.p2Hp;
+        const prevRamScreen = latestState.ramScreen;
         const prevP2Fighter = sanitizeFighterSlug(latestState.p2Fighter);
         latestState = {
           ...latestState,
@@ -2023,6 +2548,27 @@ wss.on("connection", (ws) => {
         if (latestState.playerName) dossierStore.dossier.playerName = latestState.playerName;
         if (latestState.partnerName) dossierStore.dossier.partnerName = latestState.partnerName;
 
+        // Fast-reflex Finisher window: wake Tier 1 Fast Sensory immediately when P2 clinches FINISH HIM!
+        if (
+          latestState.ramScreen === "FINISH_HIM" &&
+          prevRamScreen !== "FINISH_HIM" &&
+          latestState.p2Human !== false &&
+          (latestState.p2Hp || 0) > 0 &&
+          (latestState.p1Hp || 0) <= 0
+        ) {
+          const agFinish = agreementsStore.getSnapshot();
+          eventBus.emit("finish_him_ready", {
+            p1Fighter: latestState.p1Fighter || null,
+            p2Fighter: latestState.p2Fighter || null,
+            p2Hp: latestState.p2Hp,
+            noFinishers: Boolean(agFinish.noFinishers),
+            letP1Finish: Boolean(agFinish.letP1Finish),
+            hint: agFinish.noFinishers
+              ? "Active rule: noFinishers! Finish with a clean hit or sweep."
+              : "FINISH HIM window open (~4s)! Decide immediately: act --finisher fatality|friendship|babality|animality|stage or spare."
+          });
+        }
+
         // Auto-load persistent fighter motor engram when P2 locks/switches to a fighter with a saved file
         const curP2Fighter = sanitizeFighterSlug(latestState.p2Fighter);
         if (
@@ -2031,6 +2577,33 @@ wss.on("connection", (ws) => {
           (curP2Fighter !== prevP2Fighter || (!prevInMatch && latestState.inMatch))
         ) {
           maybeAutoLoadFighterEngram(curP2Fighter);
+        }
+        maybeSyncActiveBodyDocs();
+
+        // Somatic feedback: alert brain immediately if active motor engram crashed and auto-disabled
+        if (latestState.policy?.disabledByErrors && latestState.policy.id !== lastPolicyDisabledNotifiedId) {
+          lastPolicyDisabledNotifiedId = latestState.policy.id || "disabled";
+          emitBodyFeedback("engram_runtime_disabled", {
+            policyName: latestState.policy.name || null,
+            error: latestState.policy.lastError || "Disabled after consecutive runtime errors"
+          });
+        }
+
+        // Somatic feedback: alert brain if P1 took damage while P2's holdStill pact was armed
+        const agNow = agreementsStore.getSnapshot();
+        if (
+          latestState.inMatch &&
+          agNow.holdStill.active &&
+          prevP1 - latestState.p1Hp >= 5 &&
+          Date.now() - lastHoldDamageAlertMs > 2500
+        ) {
+          lastHoldDamageAlertMs = Date.now();
+          emitBodyFeedback("damage_during_hold_still", {
+            p1HpPrev: prevP1,
+            p1HpNow: latestState.p1Hp,
+            handsState: getCurrentBodySnapshot().handsState,
+            hint: "P1 lost HP while holdStill was active — check live state or hit pause."
+          });
         }
 
         const allowTowerSoloState =
@@ -2069,7 +2642,9 @@ wss.on("connection", (ws) => {
             if (Math.abs(d1) >= 8 || Math.abs(d2) >= 8) {
               dossierStore.appendMatchLog({ event: "hp_swing", p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp, distance: latestState.distance });
             }
-            if (Math.abs(d1) >= 14 || Math.abs(d2) >= 14) {
+            const nowSwingMs = Date.now();
+            if ((Math.abs(d1) >= 18 || Math.abs(d2) >= 18) && nowSwingMs - lastEmittedBigSwingMs >= 3000) {
+              lastEmittedBigSwingMs = nowSwingMs;
               if (dossierStore.dossier.consolidation) {
                 dossierStore.dossier.consolidation.swingsSince = (dossierStore.dossier.consolidation.swingsSince || 0) + 1;
               }
@@ -2085,10 +2660,20 @@ wss.on("connection", (ws) => {
 
           if (latestState.inMatch) {
             const prop = latestState.policy?.proprioception;
+            const curAg = agreementsStore.getSnapshot();
+            const isLiveFightingScreen = !latestState.ramActive || latestState.ramScreen === "FIGHTING";
+            const roundAgeSec = Number(latestTelemetry.roundSec || 0);
             if (
               latestState.policy?.active &&
               prop?.muscleNumb === true &&
-              Date.now() - lastPolicyNumbEmitMs > 6000
+              latestState.p2Human !== false &&
+              isLiveFightingScreen &&
+              (latestState.p1Hp || 0) > 0 &&
+              (latestState.p2Hp || 0) > 0 &&
+              roundAgeSec >= 4 &&
+              !curAg.holdStill.active &&
+              !curAg.noAttack &&
+              Date.now() - lastPolicyNumbEmitMs > 15000
             ) {
               lastPolicyNumbEmitMs = Date.now();
               dossierStore.appendMatchLog({
@@ -2216,7 +2801,13 @@ wss.on("connection", (ws) => {
         const r = dossierStore.recordGambitEvent(msg.payload, { isTowerCpu: isSoloTowerGambit || latestState.matchMode === "TOWER_P2_VS_CPU" });
         if (r) {
           dossierStore.appendMatchLog({ event: "gambit_resolved", result: r });
-          eventBus.emit("gambit_resolved", { result: r, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
+          // NEVER wake Fast Sensory on WHIFFED gambits (eliminates 4x/7s queue flooding!);
+          // throttle HIT/PUNISHED gambit wakeups to >= 6s so player_chat stays crisp (~1-2s).
+          const nowGMs = Date.now();
+          if (r.outcome !== "WHIFFED" && nowGMs - lastEmittedGambitMs >= 6000) {
+            lastEmittedGambitMs = nowGMs;
+            eventBus.emit("gambit_resolved", { result: r, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
+          }
           maybeEmitConsolidationReady();
         }
       } else if (msg.kind === "telemetry" && msg.payload) {
@@ -2236,13 +2827,18 @@ wss.on("connection", (ws) => {
         if (curLastSpec && (!prevLastSpec || curLastSpec.name !== prevLastSpec.name || curLastSpec.at !== prevLastSpec.at)) {
           const specKey = `${latestTelemetry.round || 1}:${curLastSpec.name}:${curLastSpec.at}`;
           const nowMs = Date.now();
-          if (specKey !== lastEmittedSpecialKey && nowMs - lastEmittedSpecialMs >= 420) {
+          if (specKey !== lastEmittedSpecialKey) {
             lastEmittedSpecialKey = specKey;
-            lastEmittedSpecialMs = nowMs;
             const isTowerSpec = latestState.sessionMode === "tower_solo" || latestState.matchMode === "TOWER_P2_VS_CPU";
             dossierStore.recordP1Special(curLastSpec, { isTowerCpu: isTowerSpec });
             dossierStore.appendMatchLog({ event: "p1_special", special: curLastSpec, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
-            eventBus.emit("p1_special", { special: curLastSpec, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
+            // Prevent anonymous RAM sub-action spam from flooding Fast Sensory's queue (keeps chat latency crisp!)
+            const isAnonymousRamCode = String(curLastSpec.key || "").startsWith("ram_act_");
+            const emitCooldownMs = isAnonymousRamCode ? 4500 : 2400;
+            if (nowMs - lastEmittedSpecialMs >= emitCooldownMs) {
+              lastEmittedSpecialMs = nowMs;
+              eventBus.emit("p1_special", { special: curLastSpec, p1Hp: latestTelemetry.p1Hp, p2Hp: latestTelemetry.p2Hp });
+            }
           }
         }
         dossierStore.persistTelemetry(latestTelemetry);
@@ -2296,6 +2892,8 @@ wss.on("connection", (ws) => {
         }
         // Sync sessionMode, auto-load matching RAM map & game-level Co-op/Freehand engram on ROM boot (v27.1)
         if (evType === "rom_loaded") {
+          if (evPayload.romName) latestState.romName = String(evPayload.romName);
+          if (evPayload.system) latestState.system = String(evPayload.system);
           if (evPayload.sessionMode) latestState.sessionMode = evPayload.sessionMode;
           const matchedMap = findMatchingRamMap(evPayload.romName, evPayload.system);
           if (matchedMap) {
@@ -2307,6 +2905,7 @@ wss.on("connection", (ws) => {
             const gameSlug = romNameToPolicySlug(evPayload.romName);
             if (gameSlug) maybeAutoLoadFighterEngram(gameSlug);
           }
+          maybeSyncActiveBodyDocs(Date.now(), { force: true });
         }
         if (evType === "p2_finisher_attempt") {
           agencyLedger.resolveFinisherOutcome({
@@ -2319,6 +2918,7 @@ wss.on("connection", (ws) => {
         if (evType === "session_mode_changed" && evPayload.mode) {
           latestState.sessionMode = String(evPayload.mode);
           dossierStore.persistLiveState(latestState);
+          maybeSyncActiveBodyDocs(Date.now(), { force: true });
         }
       } else if (msg.kind === "ram_scan_result") {
         resolveBrowserRpc(msg.requestId, msg.result || { ok: false, error: "Empty ram_scan result" });

@@ -10,19 +10,19 @@ const STREAM_PROFILES = {
     role: "fast",
     compact: "1",
     timeout: 30,
-    types: "p1_special,big_swing,gambit_resolved,show_move_done,p2_finisher_attempt,player_chat,ram_trigger,world_shift,mind_nudge"
+    types: "p1_special,big_swing,gambit_resolved,show_move_done,finish_him_ready,p2_finisher_attempt,player_chat,agreement_updated,body_feedback,ram_trigger,world_shift,mind_nudge"
   },
   prefrontal: {
     role: "agent",
     compact: "0",
     timeout: 35,
-    types: "rom_loaded,char_select_entered,p1_fighter_locked,round_end,match_exited,replay_ready,callout,escalate_chat,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed,policy_numb,session_mode_changed,ram_map_loaded,ram_trigger,world_shift,mind_nudge,real_world_pulse,paused_changed"
+    types: "rom_loaded,char_select_entered,p1_fighter_locked,round_end,match_exited,replay_ready,callout,escalate_chat,body_feedback,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed,policy_numb,session_mode_changed,ram_map_loaded,ram_trigger,world_shift,mind_nudge,real_world_pulse"
   },
   tower: {
     role: "agent",
     compact: "0",
     timeout: 35,
-    types: "rom_loaded,tower_match_won,tower_match_lost,tower_menu,tower_auto_paused,tower_destiny_selected,replay_ready,ram_p2_pick_failed,char_select_entered,match_exited,policy_numb,policy_loaded,engram_autoloaded,consolidation_ready,callout,player_chat,session_mode_changed,mind_nudge,real_world_pulse"
+    types: "rom_loaded,tower_match_won,tower_match_lost,tower_menu,tower_auto_paused,tower_destiny_selected,replay_ready,ram_p2_pick_failed,char_select_entered,match_exited,policy_numb,policy_loaded,engram_autoloaded,agreement_updated,body_feedback,consolidation_ready,callout,player_chat,session_mode_changed,mind_nudge,real_world_pulse"
   },
   all: {
     role: "agent",
@@ -89,7 +89,10 @@ Usage:
   node scripts/arena_cli.mjs recall "<query>" | --recent   (on-demand episodic memory lookup in AI Mirror)
   node scripts/arena_cli.mjs clock                         (live local time, NOC shift status & external cross-chat cues)
   node scripts/arena_cli.mjs meter [start|stop] [--label "<name>"] [--quota <5h%>] [--quota-weekly <wk%>] [--scope <gaming|all>] [--notes "<text>"]
-  node scripts/arena_cli.mjs pause <on|off|toggle> [--say "<msg>"]
+  node scripts/arena_cli.mjs body [--role fast|deep] [--md] (role-scoped live body schema, fingerMap & moves)
+  node scripts/arena_cli.mjs act --hands <keep|drop|guard|pause|resume|clear_rules> [--sec <N>] [--no-finishers] [--no-specials] [--no-throws] [--no-sweeps] [--no-block] [--no-attack] [--let-p1-finish] [--note "<text>"] [--pad-press "BTN1,BTN2"] [--pad-hold "BTN"] [--pad-release] [--finisher [kind]] [--stance <name>] [--pick <fighter>] [--felt "<mood>: <note>"] [--moment "<flash>"] [--hyp "<private>"] [--intent "<private>"] [--remind "<text>"] [--meta k=v] [--decide "<private>"] [--why "<why>"] [--wake-deep] [--source <fast_pilot|prefrontal>] [--topic <topic>] [--say "<msg>"] [--reply-to <seq>] [--triage <handled|escalate>] [--reason "<why>"]
+  node scripts/arena_cli.mjs agree <status|hold|go|set|clear> [--sec <N>] [--guard] [--no-finishers] [--no-specials] [--no-throws] [--no-sweeps] [--no-block] [--no-attack] [--let-p1-finish] [--note "<text>"] [--source <fast_pilot|prefrontal>] [--say "<msg>"]
+  node scripts/arena_cli.mjs pause <on|off|toggle> [--source <fast_pilot|prefrontal>] [--say "<msg>"]
   node scripts/arena_cli.mjs tower [--limit 20] [--column <novice|warrior|master|champion>] [--autopause <on|off>]
   node scripts/arena_cli.mjs replay [list|latest|keep <label>|auto <on|off|tower>|start|stop] [--id <replayId>] [--limit 10]
   node scripts/arena_cli.mjs trace                        (inspect RAM-verified combat intent timeline & per-cast branch ROI)
@@ -495,10 +498,161 @@ async function main() {
       process.exit(2);
     }
     const body = { type: "pause", paused };
+    if (flags.source) body.source = String(flags.source);
     if (flags.say) body.say = String(flags.say);
     const resp = await httpJson("POST", "/api/partner/command", body);
     console.log(JSON.stringify(resp));
     return;
+  }
+
+  if (subcmd === "body" || subcmd === "fingers") {
+    const role = String(flags.role || positional[0] || "deep").trim().toLowerCase();
+    const qs = role === "fast" || role === "fast_pilot" ? "?role=fast" : "?role=deep";
+    const data = await httpJson("GET", `/api/body${qs}`);
+    if (flags.md || flags.markdown) {
+      console.log(data.markdown || "");
+    } else {
+      console.log(JSON.stringify(data.body, null, 2));
+    }
+    return;
+  }
+
+  if (subcmd === "act") {
+    const hands = String(flags.hands || positional[0] || "").trim().toLowerCase();
+    if (!["keep", "drop", "guard", "pause", "resume", "clear_rules"].includes(hands)) {
+      console.error("Usage: node scripts/arena_cli.mjs act --hands <keep|drop|guard|pause|resume|clear_rules> [--say \"...\"] [--source fast_pilot|prefrontal] [--triage handled|escalate]");
+      process.exit(2);
+    }
+    const payload = {
+      hands,
+      source: String(flags.source || flags.by || "agent").trim()
+    };
+    if (flags.sec !== undefined) payload.sec = Number(flags.sec);
+    if (flags.note !== undefined) payload.note = String(flags.note);
+
+    const parseBoolFlag = (val) => val !== "false" && val !== "0" && val !== "off";
+    const rules = {};
+    if (flags["no-finishers"] !== undefined) rules.noFinishers = parseBoolFlag(flags["no-finishers"]);
+    if (flags["no-specials"] !== undefined) rules.noSpecials = parseBoolFlag(flags["no-specials"]);
+    if (flags["no-throws"] !== undefined) rules.noThrows = parseBoolFlag(flags["no-throws"]);
+    if (flags["no-sweeps"] !== undefined) rules.noSweeps = parseBoolFlag(flags["no-sweeps"]);
+    if (flags["no-block"] !== undefined) rules.noBlock = parseBoolFlag(flags["no-block"]);
+    if (flags["no-attack"] !== undefined) rules.noAttack = parseBoolFlag(flags["no-attack"]);
+    if (flags["let-p1-finish"] !== undefined) rules.letP1Finish = parseBoolFlag(flags["let-p1-finish"]);
+    if (Object.keys(rules).length > 0) payload.rules = rules;
+
+    const splitBtns = (v) =>
+      String(v || "")
+        .split(/[,\s+]+/)
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+    if (flags["pad-press"] !== undefined) payload.padPress = splitBtns(flags["pad-press"]);
+    if (flags["pad-hold"] !== undefined) payload.padHold = splitBtns(flags["pad-hold"]);
+    if (flags["pad-release"] !== undefined) {
+      payload.padRelease = flags["pad-release"] === true ? true : splitBtns(flags["pad-release"]);
+    }
+    if (flags.ms !== undefined) payload.padMs = Number(flags.ms);
+    if (flags.merge) payload.merge = true;
+
+    if (flags.finisher !== undefined) {
+      payload.finisher = flags.finisher === true ? "auto" : String(flags.finisher).trim();
+    }
+    if (flags.stance) payload.stance = String(flags.stance).trim();
+    if (flags.pick) payload.pick = String(flags.pick).trim();
+
+    if (flags.felt) payload.felt = String(flags.felt);
+    if (flags.moment) payload.moment = String(flags.moment);
+    if (flags.kind) payload.momentKind = String(flags.kind);
+    if (flags.hyp) payload.hyp = String(flags.hyp);
+    if (flags.intent) payload.intent = String(flags.intent);
+    if (flags.remind) payload.remind = String(flags.remind);
+    if (flags.meta) {
+      const mStr = String(flags.meta);
+      const eq = mStr.indexOf("=");
+      if (eq > 0) payload.meta = { [mStr.slice(0, eq).trim()]: mStr.slice(eq + 1).trim() };
+    }
+    if (flags.decide) payload.decide = String(flags.decide);
+    if (flags.why) payload.why = String(flags.why);
+    if (flags["wake-deep"]) payload.wakeDeep = true;
+
+    if (flags.say !== undefined) payload.say = String(flags.say);
+    else if (flags.text !== undefined) payload.say = String(flags.text);
+    if (flags.topic) payload.topic = String(flags.topic);
+    if (flags["reply-to"] !== undefined) payload.replyToSeq = Number(flags["reply-to"]);
+    if (flags.seq !== undefined && payload.replyToSeq === undefined) payload.replyToSeq = Number(flags.seq);
+    if (flags.force) payload.force = true;
+    if (flags.board) payload.boardPatch = JSON.parse(String(flags.board));
+    if (flags.triage) payload.triage = String(flags.triage);
+    if (flags.reason) payload.triageReason = String(flags.reason);
+
+    const resp = await httpJson("POST", "/api/act", payload);
+    console.log(JSON.stringify(resp));
+    return;
+  }
+
+  if (subcmd === "agree" || subcmd === "agreements" || subcmd === "pact") {
+    const action = String(positional[0] || "status").trim().toLowerCase();
+    const source = String(flags.source || flags.by || "agent").trim();
+    if (action === "status" || action === "get") {
+      const data = await httpJson("GET", "/api/agreements");
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    const payload = { by: source, source };
+    if (flags.say) payload.say = String(flags.say);
+    if (action === "hold" || action === "stand" || action === "drop") {
+      const sec = flags.sec !== undefined ? Number(flags.sec) : null;
+      payload.set = {
+        holdStill: {
+          active: true,
+          guard: Boolean(flags.guard),
+          indefinite: sec === null || !Number.isFinite(sec),
+          durationSec: sec !== null && Number.isFinite(sec) ? sec : null
+        }
+      };
+      if (flags.note !== undefined) payload.set.note = String(flags.note);
+      const resp = await httpJson("POST", "/api/agreements", payload);
+      console.log(JSON.stringify(resp));
+      return;
+    }
+    if (action === "go" || action === "resume" || action === "fight") {
+      payload.set = { holdStill: false, noAttack: false, letP1Finish: false };
+      const resp = await httpJson("POST", "/api/agreements", payload);
+      console.log(JSON.stringify(resp));
+      return;
+    }
+    if (action === "clear" || action === "reset") {
+      const target = positional.slice(1).map((s) => s.trim()).filter(Boolean);
+      payload.clear = target.length > 0 ? target : true;
+      const resp = await httpJson("POST", "/api/agreements", payload);
+      console.log(JSON.stringify(resp));
+      return;
+    }
+    if (action === "set") {
+      const set = {};
+      const parseBoolFlag = (val) => val !== "false" && val !== "0" && val !== "off";
+      if (flags.hold !== undefined) {
+        const on = parseBoolFlag(flags.hold);
+        const sec = flags.sec !== undefined ? Number(flags.sec) : null;
+        set.holdStill = on
+          ? { active: true, guard: Boolean(flags.guard), indefinite: sec === null || !Number.isFinite(sec), durationSec: sec }
+          : false;
+      }
+      if (flags["no-finishers"] !== undefined) set.noFinishers = parseBoolFlag(flags["no-finishers"]);
+      if (flags["no-specials"] !== undefined) set.noSpecials = parseBoolFlag(flags["no-specials"]);
+      if (flags["no-throws"] !== undefined) set.noThrows = parseBoolFlag(flags["no-throws"]);
+      if (flags["no-sweeps"] !== undefined) set.noSweeps = parseBoolFlag(flags["no-sweeps"]);
+      if (flags["no-block"] !== undefined) set.noBlock = parseBoolFlag(flags["no-block"]);
+      if (flags["no-attack"] !== undefined) set.noAttack = parseBoolFlag(flags["no-attack"]);
+      if (flags["let-p1-finish"] !== undefined) set.letP1Finish = parseBoolFlag(flags["let-p1-finish"]);
+      if (flags.note !== undefined) set.note = String(flags.note);
+      payload.set = set;
+      const resp = await httpJson("POST", "/api/agreements", payload);
+      console.log(JSON.stringify(resp));
+      return;
+    }
+    console.error("Usage: node scripts/arena_cli.mjs agree <status|hold|go|set|clear> [flags] [--say \"...\"]");
+    process.exit(2);
   }
 
   if (subcmd === "tower") {

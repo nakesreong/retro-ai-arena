@@ -814,6 +814,7 @@ export class PolicyRuntime {
         dmgTaken3s: this._lastPropSnapshot?.dmgTaken3s || 0,
         specialExecRate: this._lastPropSnapshot?.specialExecRate ?? null
       },
+      agreements: fighterMeta.agreements || null,
       nowMs,
       roundMs
     };

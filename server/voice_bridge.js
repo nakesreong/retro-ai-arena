@@ -1,10 +1,19 @@
-// Local Voice Bridge: GPU/CPU Whisper STT Worker + Official Gemini 3.8 Flash TTS Proxy (v24)
-// 100% optional & graceful: if Python/faster-whisper or API key is absent, degrades cleanly.
+// Local Voice Bridge: GPU/CPU Whisper STT Worker + Gemini Flash Audio STT + Official Gemini 3.8 Flash TTS Proxy (v37.4)
+// 100% optional & graceful: if local faster-whisper is absent, automatically uses Gemini Flash Audio STT (zero downloads, ~1s latency).
 
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { spawn } = require("child_process");
+const { spawn, execFile } = require("child_process");
+
+const ALLOWED_STT_MODELS = new Set([
+  "gemini-3.5-flash-lite",
+  "gemini-3.5-flash",
+  "gemini-3.8-flash"
+]);
+
+const DEFAULT_STT_VOCAB =
+  "Mortal Kombat Trilogy, Шао Кан, Рейн, Скорпион, Саб-Зиро, Сайракс, Сектор, Нуб Сайбот, Кунг Лао, Мотаро, Кинтаро, Горо, Рептилия, Ермак, Рейден, Джейд, Китана, Милина, Барака, Кабал, Синдел, Шанг Цунг, Лю Канг, Джонни Кейдж, Джакс, Страйкер, Соня, Кано, Шива, постой столбом, фаталити, анималити, бруталити, апперкот, подсечка, гарпун, блок, телепорт, пауза.";
 
 const ALLOWED_TTS_MODELS = new Set([
   "gemini-3.8-flash-lite-tts",
@@ -23,11 +32,19 @@ const ALLOWED_TTS_VOICES = new Set([
   "Schedar"
 ]);
 
-function resolvePythonBin() {
+function resolvePythonBin(rootDir = "") {
   if (process.env.STT_PYTHON && fs.existsSync(process.env.STT_PYTHON)) {
     return process.env.STT_PYTHON;
   }
+  if (rootDir) {
+    const venvWin = path.join(rootDir, ".venv_stt", "Scripts", "python.exe");
+    if (fs.existsSync(venvWin)) return venvWin;
+    const venvUnix = path.join(rootDir, ".venv_stt", "bin", "python");
+    if (fs.existsSync(venvUnix)) return venvUnix;
+  }
   if (process.platform === "win32") {
+    const py312 = path.join(os.homedir(), "AppData", "Local", "Programs", "Python", "Python312", "python.exe");
+    if (fs.existsSync(py312)) return py312;
     const localPy = path.join(os.homedir(), "AppData", "Local", "Python", "bin", "python.exe");
     if (fs.existsSync(localPy)) return localPy;
     return "python";
@@ -73,15 +90,57 @@ function mimeToExt(mimeType = "") {
   return ".webm";
 }
 
+function cleanAudioMimeType(mimeType = "") {
+  const low = String(mimeType || "audio/webm").toLowerCase().split(";")[0].trim();
+  if (low === "audio/wav" || low === "audio/x-wav") return "audio/wav";
+  if (low === "audio/ogg") return "audio/ogg";
+  if (low === "audio/mp4" || low === "audio/m4a" || low === "audio/x-m4a") return "audio/mp4";
+  if (low === "audio/mpeg" || low === "audio/mp3") return "audio/mp3";
+  if (low === "audio/flac") return "audio/flac";
+  return "audio/webm";
+}
+
+function cleanGeminiTranscript(raw = "") {
+  let t = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!t) return "";
+  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("«") && t.endsWith("»"))) {
+    t = t.slice(1, -1).trim();
+  }
+  // Guard against accidental exact double-repetition from lightweight audio models
+  const half = Math.floor(t.length / 2);
+  if (t.length >= 16) {
+    const first = t.slice(0, half).trim();
+    const second = t.slice(half).trim();
+    if (first && first === second) t = first;
+  }
+  const low = t.toLowerCase().replace(/[.\s!?…,:;\[\]()]/g, "");
+  if (
+    !low ||
+    low === "nospeech" ||
+    low === "empty" ||
+    low === "silence" ||
+    low === "none" ||
+    low === "inaudible" ||
+    low === "unintelligible" ||
+    low === "тишина" ||
+    low === "нетречи"
+  ) {
+    return "";
+  }
+  return t;
+}
+
 class VoiceBridge {
   constructor({ rootDir }) {
     this.rootDir = rootDir;
     this.workerScript = path.join(rootDir, "scripts", "stt_worker.py");
-    this.pythonBin = resolvePythonBin();
+    this.pythonBin = resolvePythonBin(rootDir);
 
     this.worker = null;
     this.workerReady = false;
     this.workerLoading = false;
+    this.whisperInstalled = null; // null = not probed yet, true/false = probed
+    this._whisperProbePromise = null;
     this.workerMeta = { model: process.env.STT_MODEL || "large-v3-turbo", device: null, computeType: null };
     this.workerError = null;
     this.stdoutBuf = "";
@@ -92,10 +151,47 @@ class VoiceBridge {
     this.ttsCache = new Map();
     this.ttsMaxCache = 24;
 
+    // Non-blocking startup probe: if local faster-whisper is installed, auto-warm it into GPU VRAM
+    // so the very first Push-to-Talk press responds in ~150ms instead of cold-loading!
+    this.probeLocalWhisper()
+      .then((ok) => {
+        if (ok && process.env.STT_AUTO_WARMUP !== "false") {
+          this.ensureSttWorker().catch(() => {});
+        }
+      })
+      .catch(() => {});
+
     const cleanup = () => this.shutdown();
     process.once("exit", cleanup);
     process.once("SIGINT", cleanup);
     process.once("SIGTERM", cleanup);
+  }
+
+  probeLocalWhisper() {
+    if (this.whisperInstalled !== null) return Promise.resolve(this.whisperInstalled);
+    if (!fs.existsSync(this.workerScript)) {
+      this.whisperInstalled = false;
+      return Promise.resolve(false);
+    }
+    if (this._whisperProbePromise) return this._whisperProbePromise;
+    this._whisperProbePromise = new Promise((resolve) => {
+      execFile(
+        this.pythonBin,
+        ["-c", "import faster_whisper"],
+        { timeout: 5000, windowsHide: true },
+        (err) => {
+          this.whisperInstalled = !err;
+          this._whisperProbePromise = null;
+          resolve(this.whisperInstalled);
+        }
+      );
+    });
+    return this._whisperProbePromise;
+  }
+
+  getSttModel(explicitModel = "") {
+    const raw = String(explicitModel || process.env.GEMINI_STT_MODEL || "gemini-3.5-flash").trim();
+    return ALLOWED_STT_MODELS.has(raw) ? raw : "gemini-3.5-flash";
   }
 
   getTtsKey(explicitKey = "") {
@@ -109,14 +205,28 @@ class VoiceBridge {
 
   getStatus() {
     const workerExists = fs.existsSync(this.workerScript);
+    const geminiConfigured = Boolean(this.getTtsKey());
+    const whisperUsable = workerExists && this.whisperInstalled === true;
+    const sttActiveEngine = this.workerReady
+      ? "whisper"
+      : whisperUsable
+      ? "whisper"
+      : geminiConfigured
+      ? "gemini"
+      : "browser";
     return {
       sttScriptAvailable: workerExists,
+      sttWhisperInstalled: this.whisperInstalled,
       sttReady: this.workerReady,
       sttLoading: this.workerLoading,
       sttModel: this.workerMeta.model,
       sttDevice: this.workerMeta.device,
       sttError: this.workerError,
-      ttsGeminiConfigured: Boolean(this.getTtsKey()),
+      sttGeminiConfigured: geminiConfigured,
+      sttGeminiModel: this.getSttModel(),
+      sttActiveEngine,
+      sttServerReady: Boolean(this.workerReady || whisperUsable || geminiConfigured),
+      ttsGeminiConfigured: geminiConfigured,
       ttsDefaultModel: process.env.GEMINI_TTS_MODEL || "gemini-3.8-flash-lite-tts",
       ttsDefaultVoice: process.env.GEMINI_TTS_VOICE || "Fenrir",
       ttsVoices: Array.from(ALLOWED_TTS_VOICES)
@@ -264,10 +374,76 @@ class VoiceBridge {
     });
   }
 
-  async transcribeBuffer(audioBuf, { mimeType = "audio/webm", language = "auto", prompt = "" } = {}) {
-    if (!audioBuf || audioBuf.length < 200) {
-      return { ok: true, text: "", empty: true };
+  async transcribeViaGemini(audioBuf, { mimeType = "audio/webm", language = "auto", prompt = "", model = "", apiKey = "" } = {}) {
+    const key = this.getTtsKey(apiKey);
+    if (!key) {
+      throw new Error("Gemini STT API key not configured");
     }
+    const cleanMime = cleanAudioMimeType(mimeType);
+    const b64 = audioBuf.toString("base64");
+    const langHint =
+      language === "ru"
+        ? "The speaker is speaking Russian (possibly with English gaming terms)."
+        : language === "en"
+        ? "The speaker is speaking English."
+        : "The speaker is speaking Russian or English.";
+    const vocab = String(prompt || DEFAULT_STT_VOCAB).trim();
+    const instruction =
+      `Transcribe the user's spoken speech verbatim in its original language. ${langHint} ` +
+      `Ignore background retro game sound effects/music and focus only on human speech. ` +
+      `Domain vocabulary: ${vocab} ` +
+      `Output ONLY the exact transcribed text, with no quotes, labels, or explanations. ` +
+      `If there is no intelligible human speech (only silence or game audio), output an empty string.`;
+
+    const primary = this.getSttModel(model);
+    const candidates = primary === "gemini-3.8-flash" ? [primary] : [primary, "gemini-3.8-flash"];
+    let lastErr = null;
+
+    for (const chosenModel of candidates) {
+      const t0 = Date.now();
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(chosenModel)}:generateContent?key=${encodeURIComponent(key)}`;
+      const genConfig = { temperature: 0, maxOutputTokens: 200 };
+      if (!chosenModel.includes("lite")) {
+        genConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { inlineData: { mimeType: cleanMime, data: b64 } },
+                { text: instruction }
+              ]
+            }
+          ],
+          generationConfig: genConfig
+        })
+      });
+      if (!resp.ok) {
+        const errBody = await resp.text().catch(() => "");
+        lastErr = new Error(`Gemini STT (${chosenModel}) HTTP ${resp.status}: ${errBody.slice(0, 220)}`);
+        if (resp.status === 404 || resp.status === 400) continue;
+        throw lastErr;
+      }
+      const data = await resp.json();
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const rawText = parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join(" ");
+      const text = cleanGeminiTranscript(rawText);
+      return {
+        ok: true,
+        text,
+        language: language && language !== "auto" ? language : /[а-яё]/i.test(text) ? "ru" : "en",
+        durationMs: Date.now() - t0,
+        device: "gemini",
+        model: chosenModel
+      };
+    }
+    throw lastErr || new Error("Gemini STT failed");
+  }
+
+  async _transcribeViaLocalWhisper(audioBuf, { mimeType = "audio/webm", language = "auto", prompt = "" } = {}) {
     await this.ensureSttWorker();
 
     const id = this.nextReqId++;
@@ -294,6 +470,46 @@ class VoiceBridge {
         // Ignore cleanup failure
       }
     }
+  }
+
+  async transcribeBuffer(audioBuf, { mimeType = "audio/webm", language = "auto", prompt = "", provider = "auto" } = {}) {
+    if (!audioBuf || audioBuf.length < 200) {
+      return { ok: true, text: "", empty: true };
+    }
+    const mode = String(provider || process.env.STT_PROVIDER || "auto").trim().toLowerCase();
+
+    if (mode === "gemini") {
+      return this.transcribeViaGemini(audioBuf, { mimeType, language, prompt });
+    }
+    if (mode === "whisper") {
+      return this._transcribeViaLocalWhisper(audioBuf, { mimeType, language, prompt });
+    }
+
+    // Auto mode: prefer hot/installed local Whisper (0 API cost); if absent or failing, seamlessly use Gemini Flash STT!
+    const hasGemini = Boolean(this.getTtsKey());
+    if (this.workerReady) {
+      try {
+        return await this._transcribeViaLocalWhisper(audioBuf, { mimeType, language, prompt });
+      } catch (err) {
+        if (hasGemini) return this.transcribeViaGemini(audioBuf, { mimeType, language, prompt });
+        throw err;
+      }
+    }
+
+    const whisperOk = await this.probeLocalWhisper();
+    if (whisperOk) {
+      try {
+        return await this._transcribeViaLocalWhisper(audioBuf, { mimeType, language, prompt });
+      } catch (err) {
+        if (hasGemini) return this.transcribeViaGemini(audioBuf, { mimeType, language, prompt });
+        throw err;
+      }
+    }
+
+    if (hasGemini) {
+      return this.transcribeViaGemini(audioBuf, { mimeType, language, prompt });
+    }
+    throw new Error("No STT backend available (install faster-whisper or set GEMINI_TTS_API_KEY in .env)");
   }
 
   async synthesizeGeminiTts({

@@ -21,6 +21,7 @@ export function createMoveRail({
   onManualFighterChange
 }) {
   let activeMovesSide = "p1";
+  let lastRenderedMoveKey = null;
 
   const DEFAULT_SECTIONS = { specials: true, combos: true, finishers: false };
   let sectionOpen = { ...DEFAULT_SECTIONS };
@@ -269,6 +270,10 @@ export function createMoveRail({
       ? `<span class="fighter-live-pill${isP1 ? "" : " p2"}">${tr.movesLiveSync} ${isP1 ? "1P" : "2P"}</span>`
       : `<span class="fighter-live-pill${isP1 ? "" : " p2"}">${isP1 ? "1P" : "2P"}</span>`;
 
+    const nextRenderKey = `${activeMovesSide}:${fighter.id}`;
+    const fighterChanged = nextRenderKey !== lastRenderedMoveKey;
+    lastRenderedMoveKey = nextRenderKey;
+
     els.movelistBodyEl.innerHTML = `
       <div class="fighter-head-row">
         <h3>${isRu ? `${fighter.ru} (${fighter.name})` : fighter.name}</h3>
@@ -279,6 +284,9 @@ export function createMoveRail({
       ${renderGroup("combos", tr.combos, fighter.combos)}
       ${renderGroup("finishers", tr.finishers, fighter.finishers)}
     `;
+    if (fighterChanged) {
+      els.movelistBodyEl.scrollTop = 0;
+    }
   }
 
   function toggleRail() {

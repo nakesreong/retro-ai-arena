@@ -32,7 +32,7 @@
         <div class="brand-text">
           <div class="brand-title-row">
             <h1 id="brand-title">RETRO AI CONSOLE</h1>
-            <span id="app-version-badge" class="version-badge" title="App version">v37.0</span>
+            <span id="app-version-badge" class="version-badge" title="App version">v38.2</span>
           </div>
           <span id="status-pill" class="status-pill">Bring Your Own ROM (.bin / .md / .chd / .cue)</span>
         </div>
@@ -53,6 +53,7 @@
             <span id="score-badge" class="score-badge" title="Series Score (1P : 2P)">0 : 0</span>
             <span id="gambit-badge" class="gambit-badge hidden">🎯 TRAP</span>
             <span id="policy-badge" class="policy-badge hidden" title="Live AI-authored combat policy active">🧠 POLICY</span>
+            <button id="agreement-badge" class="agreement-badge hidden" type="button" title="Active agreement (click to clear)">🤝 HOLD</button>
             <span id="cortex-badge" class="cortex-badge offline">NO AGENT</span>
           </div>
           <p id="partner-quip" class="partner-quip">Drop a Sega MD or PS1 ROM — your AI partner is ready on Controller 2!</p>
@@ -326,7 +327,8 @@
             <div class="setting-block">
               <label for="sel-stt-mode" id="lbl-stt-mode">Mic STT Engine (Hold V)</label>
               <select id="sel-stt-mode" class="input-full">
-                <option value="auto">Auto (Local GPU Whisper → Browser)</option>
+                <option value="auto">Auto (Local Whisper → Gemini Flash → Browser)</option>
+                <option value="gemini">Gemini Flash STT (/api/stt)</option>
                 <option value="whisper">Local Whisper (/api/stt)</option>
                 <option value="browser">Browser Web Speech API</option>
               </select>

@@ -57,6 +57,7 @@ export class PartnerBrain {
     onArenaEvent,
     onFightersChange,
     onPolicyChange,
+    onAgreementsChange,
     onSessionModeChange,
     onTowerAutoPause,
     onEnsureUnpaused,
@@ -73,6 +74,7 @@ export class PartnerBrain {
     this.onArenaEvent = onArenaEvent;
     this.onFightersChange = onFightersChange;
     this.onPolicyChange = onPolicyChange;
+    this.onAgreementsChange = onAgreementsChange;
     this.onSessionModeChange = onSessionModeChange;
     this.onTowerAutoPause = onTowerAutoPause;
     this.onEnsureUnpaused = onEnsureUnpaused;
@@ -103,7 +105,21 @@ export class PartnerBrain {
     this.p2WinStreak = 0;
     this.teachingPauseUntil = 0;
     this.holdStillUntil = 0;
+    this.holdStillIndefinite = false;
     this.holdStillGuard = false;
+    this.agreements = {
+      holdStill: { active: false, guard: false, indefinite: false, untilMs: null },
+      noFinishers: false,
+      noSpecials: false,
+      noThrows: false,
+      noSweeps: false,
+      noBlock: false,
+      noAttack: false,
+      letP1Finish: false,
+      note: "",
+      activeFlags: [],
+      hasAnyActive: false
+    };
     this.p1ActiveInSession = false;
 
     this.reflexTuning = {
@@ -245,26 +261,195 @@ export class PartnerBrain {
     return true;
   }
 
-  setHoldStill({ durationSec = 12, guard = false, say = "" } = {}) {
-    const sec = Number(durationSec);
-    if (!Number.isFinite(sec) || sec <= 0) {
+  setHoldStill({ durationSec = null, guard = false, indefinite = false, active = true, say = "" } = {}) {
+    const hasDur = durationSec !== undefined && durationSec !== null;
+    const sec = hasDur ? Number(durationSec) : null;
+    const turnOff = active === false || (hasDur && (!Number.isFinite(sec) || sec <= 0));
+    if (turnOff) {
+      this.holdStillIndefinite = false;
       this.holdStillUntil = 0;
       this.holdStillGuard = false;
+      this.agreements.holdStill = { active: false, guard: false, indefinite: false, untilMs: null };
+      this._refreshAgreementFlags();
       this.releaseAll();
       this._pushEvent("hold_still(off)");
+      this.onAgreementsChange?.(this.getAgreementsSnapshot());
       if (say) this._say(String(say), true);
       return;
     }
-    const clamped = Math.min(60, Math.max(2, sec));
+    const isIndef = Boolean(indefinite) || !hasDur || !Number.isFinite(sec);
+    const clamped = isIndef ? null : Math.min(600, Math.max(2, sec));
     this.releaseAll();
-    this.holdStillUntil = performance.now() + clamped * 1000;
+    this.finisherEngine.abort();
+    this.holdStillIndefinite = isIndef;
+    this.holdStillUntil = isIndef ? Infinity : performance.now() + clamped * 1000;
     this.holdStillGuard = Boolean(guard);
-    this._pushEvent(`hold_still(${clamped}s${guard ? ",guard" : ""})`);
+    this.agreements.holdStill = {
+      active: true,
+      guard: this.holdStillGuard,
+      indefinite: isIndef,
+      untilMs: isIndef ? null : Date.now() + clamped * 1000
+    };
+    this._refreshAgreementFlags();
+    this._pushEvent(`hold_still(${isIndef ? "until_go" : `${clamped}s`}${guard ? ",guard" : ""})`);
+    this.onAgreementsChange?.(this.getAgreementsSnapshot());
     if (say) this._say(String(say), true);
   }
 
+  _refreshAgreementFlags() {
+    const ag = this.agreements;
+    const holdOn = this.isHoldingStill();
+    ag.holdStill.active = holdOn;
+    ag.holdStill.guard = holdOn ? this.holdStillGuard : false;
+    ag.holdStill.indefinite = holdOn ? this.holdStillIndefinite : false;
+    const flags = [];
+    if (holdOn) flags.push(this.holdStillGuard ? "hold_still_guard" : "hold_still");
+    for (const k of ["noFinishers", "noSpecials", "noThrows", "noSweeps", "noBlock", "noAttack", "letP1Finish"]) {
+      if (ag[k]) flags.push(k);
+    }
+    ag.activeFlags = flags;
+    ag.hasAnyActive = flags.length > 0 || Boolean(ag.note);
+  }
+
+  setAgreements(ag = null, { say = "" } = {}) {
+    const prevHold = this.isHoldingStill();
+    const src = ag && typeof ag === "object" ? ag : {};
+    const hs = src.holdStill && typeof src.holdStill === "object" ? src.holdStill : {};
+    const holdOn = Boolean(hs.active);
+    if (!holdOn) {
+      this.holdStillIndefinite = false;
+      this.holdStillUntil = 0;
+      this.holdStillGuard = false;
+    } else {
+      const isIndef = Boolean(hs.indefinite) || (!hs.remainingSec && !hs.untilMs);
+      const remSec = Number.isFinite(Number(hs.remainingSec))
+        ? Math.max(1, Number(hs.remainingSec))
+        : hs.untilMs
+          ? Math.max(1, (Number(hs.untilMs) - Date.now()) / 1000)
+          : null;
+      this.holdStillIndefinite = isIndef;
+      this.holdStillUntil = isIndef ? Infinity : performance.now() + (remSec || 12) * 1000;
+      this.holdStillGuard = Boolean(hs.guard);
+    }
+    this.agreements = {
+      holdStill: {
+        active: holdOn,
+        guard: holdOn ? this.holdStillGuard : false,
+        indefinite: holdOn ? this.holdStillIndefinite : false,
+        untilMs: holdOn && !this.holdStillIndefinite ? hs.untilMs || null : null
+      },
+      noFinishers: Boolean(src.noFinishers),
+      noSpecials: Boolean(src.noSpecials),
+      noThrows: Boolean(src.noThrows),
+      noSweeps: Boolean(src.noSweeps),
+      noBlock: Boolean(src.noBlock),
+      noAttack: Boolean(src.noAttack),
+      letP1Finish: Boolean(src.letP1Finish),
+      note: typeof src.note === "string" ? src.note : "",
+      activeFlags: [],
+      hasAnyActive: false
+    };
+    this._refreshAgreementFlags();
+    if (holdOn || this.agreements.noAttack || this.agreements.letP1Finish || prevHold !== holdOn) {
+      this.releaseAll();
+    }
+    if (holdOn || this.agreements.noFinishers || this.agreements.letP1Finish) {
+      this.finisherEngine.abort();
+    }
+    this._pushEvent(
+      this.agreements.activeFlags.length
+        ? `agreements(${this.agreements.activeFlags.join(",")})`
+        : "agreements(clear)"
+    );
+    this.onAgreementsChange?.(this.getAgreementsSnapshot());
+    if (say) this._say(String(say), true);
+  }
+
+  getAgreementsSnapshot() {
+    this._refreshAgreementFlags();
+    const ag = this.agreements;
+    return {
+      ...ag,
+      holdStill: { ...ag.holdStill },
+      activeFlags: [...ag.activeFlags]
+    };
+  }
+
   isHoldingStill() {
+    if (this.holdStillIndefinite) return true;
     return performance.now() < this.holdStillUntil;
+  }
+
+  _filterMoveByAgreements(move, vision = null) {
+    if (!move) return null;
+    const ag = this.agreements;
+    if (!ag?.hasAnyActive) return move;
+    const m = String(move);
+    if (ag.noAttack || ag.letP1Finish) {
+      const passive = new Set(["wait", "idle", "retreat", "step_back", "advance", "block", "crouch_block"]);
+      if (!passive.has(m)) return "wait";
+    }
+    if (ag.noBlock && (m === "block" || m === "crouch_block" || m === "block_counter" || m === "crouch_punish")) {
+      return vision?.distance === "close" ? "step_back" : "wait";
+    }
+    if (ag.noSpecials && (m.startsWith("special:") || m.includes("projectile") || m.includes("teleport"))) {
+      return vision?.distance === "close" ? "lp_jab" : vision?.distance === "mid" ? "hk_poke" : "advance";
+    }
+    if (ag.noThrows && m === "throw") {
+      return "lp_jab";
+    }
+    if (ag.noSweeps && (m === "sweep" || m === "sweep_rush" || m === "jumpkick_sweep")) {
+      return vision?.distance === "close" ? "lp_jab" : "hk_poke";
+    }
+    return m;
+  }
+
+  _filterPolicyDecisionByAgreements(decision, vision = null) {
+    if (!decision) return null;
+    const ag = this.agreements;
+    if (!ag?.hasAnyActive) return decision;
+    const out = { ...decision };
+    const ATTACK_BTNS = new Set(["HP", "LP", "HK", "LK"]);
+
+    if (ag.noFinishers || ag.letP1Finish) {
+      delete out.finisher;
+    }
+    if (ag.noBlock) {
+      if (Array.isArray(out.hold)) out.hold = out.hold.filter((b) => String(b).toUpperCase() !== "BLK");
+      if (Array.isArray(out.tap)) out.tap = out.tap.filter((b) => String(b).toUpperCase() !== "BLK");
+    }
+    if (ag.noAttack || ag.letP1Finish) {
+      if (Array.isArray(out.hold)) out.hold = out.hold.filter((b) => !ATTACK_BTNS.has(String(b).toUpperCase()));
+      delete out.tap;
+      delete out.steps;
+      delete out.rawSteps;
+      if (out.action) out.action = this._filterMoveByAgreements(out.action, vision);
+      return out;
+    }
+    if (out.action) {
+      out.action = this._filterMoveByAgreements(out.action, vision);
+    }
+    const tagLow = String(out.tag || "").toLowerCase();
+    if (ag.noSpecials && (out.steps || out.rawSteps)) {
+      const looksSpecial =
+        /(special|proj|fireball|net|spear|freeze|ice|slam|tele|lightning|acid|hat|fan|ball|missile|bomb|scream|rocket|slide|shadow|wave|zap|bolt|harpo)/i.test(tagLow);
+      if (looksSpecial) {
+        delete out.steps;
+        delete out.rawSteps;
+        out.action = this._filterMoveByAgreements("hk_poke", vision);
+      }
+    }
+    if (ag.noSweeps && (out.steps || out.rawSteps) && /sweep|подсеч/i.test(tagLow)) {
+      delete out.steps;
+      delete out.rawSteps;
+      out.action = this._filterMoveByAgreements("hk_poke", vision);
+    }
+    if (ag.noThrows && (out.steps || out.rawSteps) && /throw|бросок/i.test(tagLow)) {
+      delete out.steps;
+      delete out.rawSteps;
+      out.action = this._filterMoveByAgreements("lp_jab", vision);
+    }
+    return out;
   }
 
   applyReflexTuning(tuning = {}) {
@@ -620,7 +805,8 @@ export class PartnerBrain {
   }
 
   async pressStartP2() {
-    await this.runSequence([{ hold: ["START"], ms: 160 }]);
+    // 220ms hold guarantees reliable PS1 MKT 2P join on CONTINUE & mid-match takeover
+    await this.runSequence([{ hold: ["START"], ms: 220 }]);
   }
 
   async _runRelativeSteps(steps, facesLeft = true) {
@@ -675,6 +861,17 @@ export class PartnerBrain {
     return this.policyRuntime.getStatus();
   }
 
+  getBodyTelemetry() {
+    return {
+      heldButtons: Array.from(this.heldP2),
+      lastMove: this.lastMove || null,
+      macroBusy: Boolean(this.macroBusy),
+      finisherInFlight: Boolean(this.finisherEngine.inFlight),
+      p2Hitstun: Boolean(this.lastVision?.p2ActionInfo?.isHitstun),
+      p2Airborne: Boolean(this.lastVision?.p2Airborne)
+    };
+  }
+
   _pickHonestP2SpecialKey() {
     const keys = this.getP2RunnableSpecials();
     if (!keys.length) return null;
@@ -683,14 +880,30 @@ export class PartnerBrain {
 
   async performSpecial(moveId, facesLeft = true) {
     const spec = this._resolveSpecialSpec(moveId);
-    if (!spec || !spec.steps) return false;
+    if (!spec || !spec.steps) {
+      this.onArenaEvent?.("body_feedback", {
+        reason: "move_unavailable",
+        requested: String(moveId || ""),
+        fighter: this.p2FighterId || this.p2Fighter || null,
+        available: this.getP2RunnableSpecials()
+      });
+      return false;
+    }
     this.lastMove = `special:${spec.id}`;
     return this._runRelativeSteps(spec.steps, facesLeft);
   }
 
   async showAndTeachMove({ id, say = "", repeat = 1, pauseAfterMs = 2400 } = {}) {
     const spec = this._resolveSpecialSpec(id);
-    if (!spec) return false;
+    if (!spec) {
+      this.onArenaEvent?.("body_feedback", {
+        reason: "move_unavailable",
+        requested: String(id || ""),
+        fighter: this.p2FighterId || this.p2Fighter || null,
+        available: this.getP2RunnableSpecials()
+      });
+      return false;
+    }
     const facesLeft = this.lastVision?.p2FacesLeft ?? true;
     const p1Labels = this.getP1KeyLabels?.() || null;
     const gameMode = isTekkenRom(this.romName) ? "tekken" : "mk";
@@ -775,17 +988,17 @@ export class PartnerBrain {
     // in Metal Slug X, PS1 Diablo, TMNT, Streets of Rage, or arbitrary RetroPad games!
     if (!isFightingMode(this.sessionMode)) {
       if (!this.enabled) {
-        if (this.heldP2.size > 0 || this.policyHeld.size > 0) this.releaseAll();
+        if (this.heldP2.size > 0 || this.policyHeld.size > 0 || this.macroBusy) this.releaseAll();
         return;
       }
-      if (now < this.holdStillUntil) {
-        if (this.policyHeld.size > 0) this._syncPolicyHold([]);
+      if (this.isHoldingStill()) {
+        if (this.heldP2.size > 0 || this.policyHeld.size > 0 || this.macroBusy) this.releaseAll();
         return;
       }
       if (now < this.manualPadOverrideUntil) return;
       if (this.macroBusy || now < this.nextThinkAt) return;
       if (this.policyRuntime.isActive()) {
-        const decision = this.policyRuntime.evaluate(
+        const rawDecision = this.policyRuntime.evaluate(
           { ...vision, sessionMode: this.sessionMode, system: this.system, romName: this.romName },
           this.lastTelemetry,
           {
@@ -793,9 +1006,11 @@ export class PartnerBrain {
             p1Name: this.p1Fighter,
             p2Id: this.p2FighterId,
             p2Name: this.p2Fighter,
-            specials: []
+            specials: [],
+            agreements: this.getAgreementsSnapshot()
           }
         );
+        const decision = this._filterPolicyDecisionByAgreements(rawDecision, vision);
         if (decision) {
           if (decision.mood) this.setMood(decision.mood);
           this.nextThinkAt = now + (decision.nextDelayMs ?? 80);
@@ -919,10 +1134,31 @@ export class PartnerBrain {
 
     if (!this.enabled) return;
 
-    // Clean FINISH HIM! takeover (v26): the instant either HP reaches 0 (or ROUND_OVER begins),
-    // freeze policy evaluation AND immediately cancel any active non-finisher policy/combo `steps`
-    // so stray hits never interrupt FINISH HIM! or spoil Fatality distance/timing!
-    const isRoundKoOrFinish = vision.p1Hp <= 0 || vision.p2Hp <= 0 || vision.ramScreen === "ROUND_OVER";
+    // Voluntary "Put Controller Down" (v38.0): checked BEFORE macroBusy & FinisherEngine so
+    // putting the gamepad down cancels in-flight combos/finishers immediately within 1 frame!
+    const wasHoldActive = Boolean(this.agreements.holdStill.active);
+    const holdingNow = this.isHoldingStill();
+    if (holdingNow) {
+      if (this.macroBusy || this.policyHeld.size > 0) this.releaseAll();
+      if (this.finisherEngine.inFlight) this.finisherEngine.abort();
+      if (this.holdStillGuard && !this.agreements.noBlock) this._press("BLK");
+      else this._release("BLK");
+      return;
+    } else if (wasHoldActive || this.holdStillGuard) {
+      this.holdStillGuard = false;
+      this.agreements.holdStill.active = false;
+      this._refreshAgreementFlags();
+      this._release("BLK");
+      this.onAgreementsChange?.(this.getAgreementsSnapshot());
+    }
+
+    // Clean FINISH HIM! / ROUND_VICTORY takeover (v26 -> v38.2):
+    // Freeze policy evaluation the instant HP reaches 0 OR ROUND_OVER / ROUND_VICTORY begins (including timeout wins!)
+    const isRoundKoOrFinish =
+      vision.p1Hp <= 0 ||
+      vision.p2Hp <= 0 ||
+      vision.ramScreen === "ROUND_OVER" ||
+      vision.ramScreen === "ROUND_VICTORY";
     if (isRoundKoOrFinish) {
       if (this.finisherEngine.inFlight) return;
       if (this.macroBusy) {
@@ -935,7 +1171,8 @@ export class PartnerBrain {
           flowMode: this.flowMode,
           enabled: this.enabled,
           p2WinsAtRoundStart: this.p2WinsAtRoundStart,
-          p2BlockedInRound: this.p2BlockedInRound
+          p2BlockedInRound: this.p2BlockedInRound,
+          agreements: this.getAgreementsSnapshot()
         });
       }
       return;
@@ -962,26 +1199,24 @@ export class PartnerBrain {
     }
     if (now < this.nextThinkAt) return;
     if (now < this.teachingPauseUntil) return;
-    if (now < this.holdStillUntil) {
-      if (this.holdStillGuard) this._press("BLK");
-      else this._release("BLK");
-      return;
-    } else if (this.holdStillGuard) {
-      this.holdStillGuard = false;
-      this._release("BLK");
-    }
 
     // Freehand Programmable Cerebellum (v26): if Prefrontal hot-loaded a custom JS motor engram/policy,
     // let Prefrontal's decide(v, tel, fighter, mem, helpers) drive actions, custom combos, stances & pacing
     // under the human neurobiology floor (>=120ms decision cadence + ~120ms perceptual lag)!
     if (this.policyRuntime.isActive()) {
-      const decision = this.policyRuntime.evaluate(vision, this.lastTelemetry, {
-        p1Id: this.p1FighterId,
-        p1Name: this.p1Fighter,
-        p2Id: this.p2FighterId,
-        p2Name: this.p2Fighter,
-        specials: this.getP2RunnableSpecials()
-      });
+      const rawDecision = this.policyRuntime.evaluate(
+        vision,
+        this.lastTelemetry,
+        {
+          p1Id: this.p1FighterId,
+          p1Name: this.p1Fighter,
+          p2Id: this.p2FighterId,
+          p2Name: this.p2Fighter,
+          specials: this.getP2RunnableSpecials(),
+          agreements: this.getAgreementsSnapshot()
+        }
+      );
+      const decision = this._filterPolicyDecisionByAgreements(rawDecision, vision);
       if (decision) {
         if (decision.mood) this.setMood(decision.mood);
         if (decision.finisher) this.finisherEngine.queueFinisher(decision.finisher);
@@ -1031,7 +1266,11 @@ export class PartnerBrain {
       } else {
         const fb = this.policyRuntime.fallbackMode || "reflex";
         if (fb === "crouch_guard") {
-          this._syncPolicyHold(["DOWN", "BLK"], { facesLeft: vision.p2FacesLeft });
+          if (this.agreements.noBlock) {
+            if (this.policyHeld.size > 0) this._syncPolicyHold([]);
+          } else {
+            this._syncPolicyHold(["DOWN", "BLK"], { facesLeft: vision.p2FacesLeft });
+          }
           this.lastMove = "policy:fallback_crouch_guard";
           this.nextThinkAt = now + HUMAN_DEFAULT_DELAY_MIN_MS;
           return;
@@ -1079,20 +1318,23 @@ export class PartnerBrain {
     const delay = Math.max(115, rawDelay);
     this.nextThinkAt = now + delay;
 
-    const gambitMacro = this.gambitEngine.checkTrigger(vision, this.lastTelemetry);
-    if (gambitMacro) {
-      this.performMacro(gambitMacro, vision.p2FacesLeft);
-      return;
+    if (!this.agreements.noAttack && !this.agreements.letP1Finish) {
+      const rawGambitMacro = this.gambitEngine.checkTrigger(vision, this.lastTelemetry);
+      const gambitMacro = this._filterMoveByAgreements(rawGambitMacro, vision);
+      if (gambitMacro && gambitMacro !== "wait" && gambitMacro !== "idle") {
+        this.performMacro(gambitMacro, vision.p2FacesLeft);
+        return;
+      }
+      this.gambitEngine.maybeAutoArm(vision, this.lastTelemetry, prof, this.selectedTactic, this.mood);
     }
-
-    this.gambitEngine.maybeAutoArm(vision, this.lastTelemetry, prof, this.selectedTactic, this.mood);
 
     if (Math.random() < prof.idleChance) return;
 
-    const move = this._chooseReflexMove(vision, prof, this.lastTelemetry);
-    if (move && move.startsWith("special:")) {
+    const move = this._filterMoveByAgreements(this._chooseReflexMove(vision, prof, this.lastTelemetry), vision);
+    if (!move || move === "wait" || move === "idle") return;
+    if (move.startsWith("special:")) {
       this.performSpecial(move.slice("special:".length), vision.p2FacesLeft);
-    } else if (move) {
+    } else {
       this.performMacro(move, vision.p2FacesLeft);
     }
   }
@@ -1418,8 +1660,9 @@ export class PartnerBrain {
       case "press":
       case "pad_press":
         if (Array.isArray(cmd.buttons) && cmd.buttons.length > 0) {
-          const duration = Math.min(2500, Math.max(40, Number(cmd.durationMs) || 120));
           const wantsStart = cmd.buttons.some((b) => String(b || "").trim().toUpperCase() === "START");
+          const defaultMs = wantsStart ? 220 : 120;
+          const duration = Math.min(2500, Math.max(40, Number(cmd.durationMs) || defaultMs));
           if (!isFightingMode(this.sessionMode)) {
             this.manualPadOverrideUntil = Math.max(this.manualPadOverrideUntil, performance.now() + duration + 180);
             if (wantsStart && this.policyHeld.size > 0) {
@@ -1539,10 +1782,15 @@ export class PartnerBrain {
         break;
       case "hold_still":
         this.setHoldStill({
-          durationSec: cmd.durationSec !== undefined ? cmd.durationSec : 12,
+          durationSec: cmd.durationSec !== undefined ? cmd.durationSec : null,
+          indefinite: cmd.indefinite === true || cmd.durationSec === undefined || cmd.durationSec === null,
+          active: cmd.active !== false,
           guard: Boolean(cmd.guard),
           say: cmd.say || ""
         });
+        break;
+      case "set_agreements":
+        this.setAgreements(cmd.agreements || cmd, { say: cmd.say || "" });
         break;
       case "tune_reflex":
         if (cmd.tuning) this.applyReflexTuning(cmd.tuning);
@@ -1601,6 +1849,14 @@ export class PartnerBrain {
           sourceKind: status.sourceKind,
           error: res.ok ? null : res.error
         });
+        if (!res.ok) {
+          this.onArenaEvent?.("body_feedback", {
+            reason: "engram_compile_error",
+            policyName: status.name || cmd.name || null,
+            fighter: status.fighter || cmd.fighter || null,
+            error: res.error || "Policy failed to compile"
+          });
+        }
         if (res.ok && cmd.say) this._say(String(cmd.say), true);
         break;
       }
@@ -1616,6 +1872,14 @@ export class PartnerBrain {
           policyName: status.name,
           error: res.ok ? null : res.error
         });
+        if (!res.ok) {
+          this.onArenaEvent?.("body_feedback", {
+            reason: "engram_compile_error",
+            policyName: status.name || cmd.name || null,
+            fighter: status.fighter || cmd.fighter || null,
+            error: res.error || "Policy failed to compile"
+          });
+        }
         if (res.ok && cmd.say) this._say(String(cmd.say), true);
         break;
       }

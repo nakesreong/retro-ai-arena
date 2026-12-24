@@ -1456,60 +1456,47 @@ export class ArenaRamReader {
     const p1Human = p1State === 1;
     const p2Human = p2State === 1;
 
-    // Character Select live hover preview (left pedestal = P1, right pedestal = P2).
-    // v30.0 fix: filter out off-screen/uninitialized background objects (e.g. x=319/399 or x=0 with ochar=0 "Phantom Kano")
-    // AND in solo 1P-as-P2 mode (!p1Human && p2Human), never steal P2's pedestal into P1 or overwrite P2 with 0!
+    // Character Select live hover preview (verified directly from PS1 FLUFF.BIN @ 0x801077b0 / 0x801085b4):
+    //   - `p1_obj` (0x80032134) & `p2_obj` (0x800322ac) point directly to each player's live pedestal object.
+    //   - On EVERY cursor step, FLUFF.BIN writes the hovered character ID into `obj->ochar` (+0x3e)!
+    //   - Inactive slots have `p_state === 0` and `obj->oflags & 0x20` (M_INVIS) set by 0x801085b4.
+    //   - Replaces legacy hardcoded pool slots (0x0282e2/0x02832e) and brittle X/Y bounds that broke live hover sync!
     let p1SelectChar = p1CharRaw;
     let p2SelectChar = p2CharRaw;
     let selectDebug = null;
     if (screen === "CHAR_SELECT") {
-      const cA = rawS16(0x0282e2 + sh);
-      const xA = rawS16(0x0282b6 + sh);
-      const yA = rawS16(0x0282ba + sh);
-      const cB = rawS16(0x02832e + sh);
-      const xB = rawS16(0x028302 + sh);
-      const yB = rawS16(0x028306 + sh);
-      const isPedestalA = cA >= 0 && cA <= 0x24 && xA >= 20 && xA <= 305 && yA >= 120 && yA <= 240;
-      const isPedestalB = cB >= 0 && cB <= 0x24 && xB >= 20 && xB <= 305 && yB >= 120 && yB <= 240;
-      selectDebug = { cA, xA, yA, isPedestalA, cB, xB, yB, isPedestalB, p1CharRaw, p2CharRaw, p2ObjChar };
+      const p1Flags = p1ObjValid ? rawU16(p1Obj + 0x2c) : 0x20;
+      const p2Flags = p2ObjValid ? rawU16(p2Obj + 0x2c) : 0x20;
+      const p1Invis = (p1Flags & 0x20) !== 0;
+      const p2Invis = (p2Flags & 0x20) !== 0;
+      const p1HasValidChar = p1ObjValid && p1ObjChar >= 0 && p1ObjChar <= 0x24;
+      const p2HasValidChar = p2ObjValid && p2ObjChar >= 0 && p2ObjChar <= 0x24;
+      const isPedestalA = p1Human && p1HasValidChar && !p1Invis && p1Y !== 0;
+      const isPedestalB = p2Human && p2HasValidChar && !p2Invis && p2Y !== 0;
 
-      if (!p1Human && p2Human) {
-        if (isPedestalA && isPedestalB) {
-          p2SelectChar = xA >= xB ? cA : cB;
-        } else if (isPedestalA) {
-          p2SelectChar = cA;
-        } else if (isPedestalB) {
-          p2SelectChar = cB;
-        } else if (p2ObjValid && p2ObjChar >= 0 && p2ObjChar <= 0x24) {
-          p2SelectChar = p2ObjChar;
-        }
-      } else if (p1Human && !p2Human) {
-        if (isPedestalA && isPedestalB) {
-          p1SelectChar = xA <= xB ? cA : cB;
-        } else if (isPedestalA) {
-          p1SelectChar = cA;
-        } else if (isPedestalB) {
-          p1SelectChar = cB;
-        } else if (p1ObjValid && p1ObjChar >= 0 && p1ObjChar <= 0x24) {
-          p1SelectChar = p1ObjChar;
-        }
-      } else {
-        if (isPedestalA && isPedestalB) {
-          if (xA <= xB) {
-            p1SelectChar = cA;
-            p2SelectChar = cB;
-          } else {
-            p1SelectChar = cB;
-            p2SelectChar = cA;
-          }
-        } else if (isPedestalA) {
-          if (xA < 160) p1SelectChar = cA;
-          else p2SelectChar = cA;
-        } else if (isPedestalB) {
-          if (xB < 160) p1SelectChar = cB;
-          else p2SelectChar = cB;
-        }
+      if (p1Human && p1HasValidChar && !p1Invis) {
+        p1SelectChar = p1ObjChar;
       }
+      if (p2Human && p2HasValidChar && !p2Invis) {
+        p2SelectChar = p2ObjChar;
+      }
+
+      selectDebug = {
+        p1Obj: p1ObjValid ? `0x${p1Obj.toString(16)}` : null,
+        p2Obj: p2ObjValid ? `0x${p2Obj.toString(16)}` : null,
+        p1ObjChar,
+        p2ObjChar,
+        p1Flags,
+        p2Flags,
+        p1X,
+        p1Y,
+        p2X,
+        p2Y,
+        isPedestalA,
+        isPedestalB,
+        p1CharRaw,
+        p2CharRaw
+      };
     }
 
     // Keep inMatch continuous across FIGHTING (0x02), ROUND_VICTORY (0x05), ROUND_PREP (0x06),

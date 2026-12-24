@@ -30,6 +30,16 @@ export async function closeAllTrackedAudioContexts() {
   }
 }
 
+export async function resumeAllTrackedAudioContexts() {
+  for (const ctx of trackedAudioContexts) {
+    try {
+      if (ctx && ctx.state === "suspended") await ctx.resume();
+    } catch {
+      // Ignore restricted or closed contexts
+    }
+  }
+}
+
 export function snapshotFeedItems(feedListEl) {
   if (!feedListEl) return [];
   return Array.from(feedListEl.querySelectorAll(".feed-item"))

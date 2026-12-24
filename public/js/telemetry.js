@@ -307,11 +307,14 @@ export class CombatTelemetry {
       if (act !== this.lastRamP1Action) {
         this.lastRamP1Action = act;
         if (actInfo?.isSpecial || actInfo?.isFinisher) {
-          // Deduplicate multi-action burst within 420ms so one move doesn't emit both named + generic fallback
-          if (now - this.lastAnyRamSpecialAt >= 420) {
-            const cand = this.pendingSpecialCandidate;
+          // Deduplicate multi-action bursts: allow input-verified named specials quickly (550ms),
+          // but throttle anonymous RAM sub-action codes (`ram_act_1xx`) to 1800ms so they never spam the bus!
+          const cand = this.pendingSpecialCandidate;
+          const isNamedCand = Boolean(cand && cand.key !== "sweep" && cand.key !== "uppercut");
+          const minGapMs = isNamedCand ? 550 : 1800;
+          if (now - this.lastAnyRamSpecialAt >= minGapMs) {
             let recorded = false;
-            if (cand && cand.key !== "sweep" && cand.key !== "uppercut") {
+            if (isNamedCand) {
               recorded = this._recordConfirmedSpecial(cand, now, "ram", act);
               this.pendingSpecialCandidate = null;
             } else {

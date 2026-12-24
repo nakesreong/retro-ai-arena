@@ -1,4 +1,4 @@
-const CACHE_NAME = "retro-ai-console-v37-3-hydrogen-meter-label";
+const CACHE_NAME = "retro-ai-console-v38-2-fast-reflex-role-context";
 const STATIC_ASSETS = [
   "/",
   "/index.html",

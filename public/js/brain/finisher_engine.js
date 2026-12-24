@@ -83,17 +83,25 @@ export class FinisherEngine {
 
     this.attemptedForMatch = false;
     this.inFlight = false;
+    this.aborted = false;
     this.queuedKind = null;
     this.lastAttemptAt = -Infinity;
   }
 
+  abort() {
+    this.aborted = true;
+    this.queuedKind = null;
+  }
+
   resetMatch() {
     this.attemptedForMatch = false;
+    this.aborted = false;
   }
 
   resetAll() {
     this.attemptedForMatch = false;
     this.inFlight = false;
+    this.aborted = false;
     this.queuedKind = null;
     this.lastAttemptAt = -Infinity;
   }
@@ -123,7 +131,7 @@ export class FinisherEngine {
 
   maybeAttemptOnFinishHim(
     vision,
-    { fighterId, romName, flowMode, enabled, p2WinsAtRoundStart = 0, p2BlockedInRound = true }
+    { fighterId, romName, flowMode, enabled, p2WinsAtRoundStart = 0, p2BlockedInRound = true, agreements = null }
   ) {
     if (!vision) return false;
 
@@ -134,6 +142,12 @@ export class FinisherEngine {
       (vision.ramActive && (vision.p2Wins || 0) === 0 && p2WinsAtRoundStart === 0)
     ) {
       this.attemptedForMatch = false;
+      this.aborted = false;
+      return false;
+    }
+
+    if (agreements?.noFinishers || agreements?.holdStill?.active || agreements?.letP1Finish) {
+      this.queuedKind = null;
       return false;
     }
 
@@ -172,11 +186,13 @@ export class FinisherEngine {
   async executeFinisher(finisher, fighterObj, initialVision = null) {
     if (this.inFlight || !finisher?.steps?.length) return false;
     this.inFlight = true;
+    this.aborted = false;
     const startedAt = performance.now();
     this.lastAttemptAt = startedAt;
 
     try {
       const isStillFinishWindow = (snap) => {
+        if (this.aborted) return false;
         if (!snap || !snap.supported) return false;
         const scrOk = snap.screen === "ROUND_OVER" || snap.screen === "FIGHTING";
         return scrOk && snap.p1Hp === 0 && snap.p2Hp > 0;

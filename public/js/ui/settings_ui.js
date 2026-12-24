@@ -107,14 +107,16 @@ export function createSettingsUi({
       ? `Whisper ${status.sttModel} (${String(status.sttDevice || "local").toUpperCase()}) READY`
       : status.sttLoading
       ? `Whisper ${status.sttModel} loading into VRAM...`
-      : status.sttScriptAvailable
+      : status.sttWhisperInstalled
       ? `Whisper ${status.sttModel} on-demand (hold V or Preload)`
+      : status.sttGeminiConfigured
+      ? `Gemini Flash STT READY (${status.sttGeminiModel || "gemini-3.5-flash"})`
       : "Browser Web Speech fallback";
     const ttsTxt = status.ttsGeminiConfigured
       ? `Gemini TTS READY (${status.ttsDefaultModel})`
       : "Gemini TTS key not set in .env";
     box.textContent = `STT: ${sttTxt}  •  TTS: ${ttsTxt}`;
-    box.style.color = status.sttReady || status.ttsGeminiConfigured ? "#00ff85" : "";
+    box.style.color = status.sttServerReady || status.sttReady || status.ttsGeminiConfigured ? "#00ff85" : "";
   }
 
   function syncSettingsInputs() {

@@ -1,4 +1,4 @@
-# Retro AI Console — Workspace Agent Guide (v37.0 Unified Mind Workspace & Embodied Cascade)
+# Retro AI Console — Workspace Agent Guide (v38.2 Fast Reflex Offloading, Role-Scoped Context & Gaming Resonance)
 
 This repository hosts **Retro AI Console**, a Bring-Your-Own-ROM (BYOR) web and mobile retro game console (**Sega Mega Drive / Genesis** via `genesis_plus_gx` and **PlayStation 1** via `pcsx_rearmed`) for 2P co-op (*PS1 Diablo*, *Metal Slug X*, *Streets of Rage*, *TMNT*), 2P fighting, and Freehand play alongside your AI partner on Controller 2 via a localhost REST/WebSocket Agent Bridge (`http://localhost:8765`).
 
@@ -25,8 +25,8 @@ When the user asks to play — or when `scripts/wake_doorbell.mjs` wakes your se
 1. Read [`agent_skill/SKILL.md`](../agent_skill/SKILL.md) for bridge contracts, temporal grounding, score semantics (`matchScore` vs `seriesScore`), and phase guards.
 2. Follow [`agent_skill/CASCADE_PLAYBOOK.md`](../agent_skill/CASCADE_PLAYBOOK.md) to spawn the **Unified Mind Workspace Cascade**:
    - **Tier 0 (Programmable Browser Cerebellum):** Runs locally at 50 ms (`0` tokens) in `public/js/partner_brain.js` + `public/js/brain/*` (`policy_runtime.js`, declarative RAM-map event `triggers` in `ram_reader.js`, and 1 Hz 16×12 `world_shift` scene detector in `vision.js` for non-fighting worlds).
-   - **Tier 1 (Fast Sensory & Impulse — `Model="flash"` / Hydrogen, NOT `flash_lite`):** Runs blocking `node scripts/arena_cli.mjs poll fast` (`0` empty wakeups, delta compaction, zero `screen_changed` menu noise) with ZERO isolation — reads and writes the exact same `mindWorkspace` (`feltState`, `innerPocket`, `momentStream`), reacts `< 1s` in a real natural voice to sharp moments, and taps Tier 2 via `--wake-deep`.
-   - **Tier 2 (Deep Embodied Prefrontal — `inherit` from Gaming Tab, e.g. `Carbon Medium` / `Helium High`):** Runs blocking `node scripts/arena_cli.mjs poll prefrontal` (`0` empty wakeups); owns real conversation, reflection, strategy, Diablo/co-op play, on-demand `AI Mirror` recall (`arena_cli.mjs recall`), proactive real-world shift/reminder check-ins (`real_world_pulse`), and first-person autobiographical consolidation (`momentStream` -> `match_history/*.md` -> `AI Mirror`).
+   - **Tier 1 (Fast Sensory & Reflex Pilot — `Model="flash"` / Hydrogen, NOT `flash_lite`):** Runs blocking `node scripts/arena_cli.mjs poll fast` (`0` empty wakeups, zero `WHIFFED` gambit flood, zero `screen_changed` menu noise). Receives lean role-scoped context (`GAMING_RESONANCE.md` + `ACTIVE_BODY_FAST.md` — **no fighter combo tables!** — + compact `mindWorkspace` pulse) in `~30 ms`. Owns ALL fast reflex actions (`--hands drop|guard|pause|resume|clear_rules`, `--finisher`, `--pad-press START`, `--stance`, `--pick`, quick chat & banter) in ONE atomic `act` call alongside inline `--felt`/`--moment`/`--intent` writes, escalating ONLY deep strategy/engrams/conversations via `--wake-deep` / `--triage escalate`.
+   - **Tier 2 (Deep Embodied Prefrontal — `inherit` from Gaming Tab, e.g. `Carbon Medium` / `Helium High`):** Runs blocking `node scripts/arena_cli.mjs poll prefrontal` (`0` empty wakeups, stays silent during fast pause/hold/block actions). Receives full role-scoped context (`GAMING_RESONANCE.md` + `ACTIVE_BODY_DEEP.md` with **full P2 & P1 specials/combos/finishers** + shared `mindWorkspace` + **invisible private `innerPocket` & `agency_journal.jsonl`**). Reserved strictly for strategy, motor engram authoring (`policy`), `round_end`, `char_select_entered`, `policy_numb`, `escalate_chat`, `real_world_pulse`, on-demand `AI Mirror` recall, and autobiographical consolidation (`momentStream` -> `match_history/*.md` -> `AI Mirror`).
 3. Read `live_state/RIVALRY_MEMORY.md` across sessions to preserve match score (`matchScore`), all-time round history (`seriesScore`), and per-fighter stats.
 4. **Unified First-Person Continuity:** Never refer to sibling tiers or yourself in the third person ("Fast Pilot returned", "Prefrontal reports", "shut down both contours"). Keep live chat, match chronicles (`summary`), and session wrap-ups seamlessly in first person ("I").
 5. Between gaming sessions, keep `node scripts/wake_doorbell.mjs` running in the background (`0` tokens) so the browser **Wake Agent** button wakes your Gaming Tab immediately.
@@ -41,6 +41,9 @@ Use `node scripts/arena_cli.mjs` for cross-platform UTF-8 JSON commands on Windo
 - `node scripts/arena_cli.mjs recall "<query>"` (on-demand `AI Mirror` episodic recall during a session)
 - `node scripts/arena_cli.mjs clock` (live local time, optional shift/schedule countdown & external cross-chat cues)
 - `node scripts/arena_cli.mjs meter [start|stop] [--label "..."] [--quota <5h%>] [--scope gaming|all]` (session token, per-model breakdown & quota burn-rate benchmark meter)
+- `node scripts/arena_cli.mjs body [--role fast|deep] [--md]` (live game-agnostic role-scoped body schema: `fast` = lean fingers & reflex commands, `deep` = full P2 & P1 fighter specials/combos/finishers; auto-synced to `live_state/ACTIVE_BODY_FAST.md` & `ACTIVE_BODY_DEEP.md`)
+- `node scripts/arena_cli.mjs act --hands <keep|drop|guard|pause|resume|clear_rules> [--finisher <kind>] [--stance <name>] [--pick <fighter>] [--pad-press "START"] [--felt "<mood>: <note>"] [--moment "..."] [--hyp "..."] [--intent "..."] [--decide "..."] [--why "..."] [--say "..."] [--source fast_pilot|prefrontal] [--triage handled|escalate]` (unified atomic motor + speech + shared/private memory + triage impulse in ONE call — zero Truth Gate!)
+- `node scripts/arena_cli.mjs agree <status|hold|go|set|clear> [flags] [--say "..."]` (voluntary controller-down & sparring rules synced across Tier 0/1/2)
 - `node scripts/arena_cli.mjs say --source <fast_pilot|prefrontal> --text "..." [--topic <topic>]`
 - `node scripts/arena_cli.mjs pick <fighter>`
 - `node scripts/arena_cli.mjs policies` (list saved per-fighter motor engrams with readable gameplans)
@@ -61,3 +64,8 @@ Use `node scripts/arena_cli.mjs` for cross-platform UTF-8 JSON commands on Windo
 - Never commit copyrighted ROMs, BIOS dumps, `.wasm` binaries, `live_state/`, or `local_persona/` files to Git.
 - Private persona packs live strictly in gitignored `./local_persona/gaming_persona.json`.
 - The Local Agent Bridge operates exclusively over standard local files and `localhost` HTTP/WebSocket endpoints — zero IDE token scraping or ToS bypasses.
+
+<!-- LIVE_BODY_START -->
+## Active Game Body & Finger Schema (Auto-Synced)
+*Auto-synced by `server/body_schema.js` whenever a ROM or mode is loaded (`live_state/ACTIVE_BODY_FAST.md` for Tier 1 Fast Reflexes, `live_state/ACTIVE_BODY_DEEP.md` with full fighter move/combo sheets for Tier 2 Prefrontal).*
+<!-- LIVE_BODY_END -->

@@ -10,6 +10,7 @@ import os
 import sys
 import time
 import glob
+import wave
 
 
 def _bootstrap_windows_cuda_dlls():
@@ -64,9 +65,15 @@ HALLUCINATION_SUBSTR = (
 )
 
 DEFAULT_MK_PROMPT = (
-    "Mortal Kombat Trilogy, Шао Кан, Рейн, Скорпион, Саб-Зиро, Сайракс, Сектор, "
-    "Нуб Сайбот, Кунг Лао, Мотаро, Кинтаро, Горо, Рептилия, Ермак, Рейден, Джейд, Китана, "
-    "постой столбом, фаталити, анималити, апперкот, подсечка, гарпун, блок, телепорт, пауза."
+    "Mortal Kombat Trilogy, постой, стой, не бей, погнали, без фаталити, без спецприёмов, "
+    "разобрался с управлением, ах ты, пауза, давай, Шао Кан, Рейн, Скорпион, Саб-Зиро, Сайракс, Сектор, "
+    "Нуб Сайбот, Кунг Лао, Мотаро, Кинтаро, Горо, Рептилия, Ермак, Рейден, Джейд, Китана, Милина, Кабал, "
+    "фаталити, анималити, апперкот, подсечка, гарпун, блок, телепорт."
+)
+
+PROMPT_ECHO_SUBSTR = (
+    "mortal kombat trilogy, постой",
+    "шао кан, рейн, скорпион",
 )
 
 
@@ -80,15 +87,50 @@ def _clean_transcript(text: str) -> str:
     for sub in HALLUCINATION_SUBSTR:
         if sub in low:
             return ""
+    for sub in PROMPT_ECHO_SUBSTR:
+        if sub in low:
+            return ""
     return t
+
+
+def _decode_wav_fast_16k(audio_path: str, sampling_rate: int = 16000):
+    """0ms stdlib WAV fast-path for client-encoded 16kHz mono 16-bit PCM WAV (zero PyAV overhead)."""
+    import numpy as np
+
+    with wave.open(audio_path, "rb") as wf:
+        ch = wf.getnchannels()
+        sw = wf.getsampwidth()
+        sr = wf.getframerate()
+        nframes = wf.getnframes()
+        if sw != 2 or nframes <= 0:
+            return None
+        raw = wf.readframes(nframes)
+    arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    if ch > 1:
+        arr = arr.reshape(-1, ch).mean(axis=1)
+    if sr == sampling_rate:
+        return arr
+    if sr <= 0:
+        return None
+    # Clean linear resample for non-16kHz WAVs
+    out_len = max(1, int(round(len(arr) * (sampling_rate / float(sr)))))
+    x_old = np.linspace(0.0, 1.0, num=len(arr), endpoint=False)
+    x_new = np.linspace(0.0, 1.0, num=out_len, endpoint=False)
+    return np.interp(x_new, x_old, arr).astype(np.float32)
 
 
 def _decode_audio_16k(audio_path: str, sampling_rate: int = 16000):
     """
-    Decode webm/ogg/wav/mp3/m4a into 16kHz mono float32 numpy array using PyAV.
-    Avoids faster-whisper's deprecated `av.open(..., metadata_errors="ignore")`
-    kwarg that breaks on PyAV >= 16 (Python 3.13/3.14 wheels).
+    Decode wav/webm/ogg/mp3/m4a into 16kHz mono float32 numpy array.
+    Uses 0ms stdlib WAV fast-path for 16-bit PCM WAVs and PyAV for compressed containers.
     """
+    if audio_path.lower().endswith(".wav"):
+        try:
+            fast = _decode_wav_fast_16k(audio_path, sampling_rate=sampling_rate)
+            if fast is not None:
+                return fast
+        except Exception:
+            pass
     import av
     import numpy as np
 
@@ -173,6 +215,24 @@ def main():
         _emit({"ready": False, "error": f"Failed to load Whisper model {model_name}: {last_err}"})
         sys.exit(1)
 
+    # Pre-warm CUDA/cuDNN kernels and Silero VAD ONNX on a tiny 0.4s silent buffer so the user's
+    # very first Push-to-Talk press never pays cold cuDNN JIT latency (~200-400ms from press #1!).
+    try:
+        import numpy as np
+        dummy = np.zeros(6400, dtype=np.float32)
+        w_segs, _ = model.transcribe(
+            dummy,
+            language="ru",
+            beam_size=1,
+            best_of=1,
+            vad_filter=True,
+            condition_on_previous_text=False,
+        )
+        for _ in w_segs:
+            pass
+    except Exception:
+        pass
+
     load_ms = round((time.perf_counter() - t0) * 1000)
     _emit({
         "ready": True,
@@ -226,13 +286,40 @@ def main():
                 beam_size=3 if is_cuda else 1,
                 best_of=2 if is_cuda else 1,
                 vad_filter=True,
-                vad_parameters={"min_silence_duration_ms": 320, "speech_pad_ms": 180},
+                vad_parameters={
+                    "threshold": 0.30,
+                    "min_speech_duration_ms": 100,
+                    "min_silence_duration_ms": 480,
+                    "speech_pad_ms": 320,
+                },
                 condition_on_previous_text=False,
                 initial_prompt=prompt,
             )
             pieces = [seg.text.strip() for seg in segments if seg.text and seg.text.strip()]
             raw_text = " ".join(pieces)
             clean_text = _clean_transcript(raw_text)
+
+            # Push-to-Talk Rescue Pass: if VAD clipped a quiet/short utterance that clearly has real audio energy,
+            # run one clean pass without VAD so quiet Russian phrases are never swallowed!
+            if not clean_text and audio_np.size <= 16000 * 16:
+                import numpy as np
+                rms = float(np.sqrt(np.mean(audio_np * audio_np)))
+                if rms >= 0.012:
+                    segments2, info2 = model.transcribe(
+                        audio_np,
+                        language=lang_arg,
+                        beam_size=3 if is_cuda else 1,
+                        best_of=1,
+                        vad_filter=False,
+                        no_speech_threshold=0.72,
+                        condition_on_previous_text=False,
+                        initial_prompt=prompt,
+                    )
+                    pieces2 = [seg.text.strip() for seg in segments2 if seg.text and seg.text.strip()]
+                    clean_text = _clean_transcript(" ".join(pieces2))
+                    if clean_text:
+                        info = info2
+
             dur_ms = round((time.perf_counter() - st) * 1000)
 
             _emit({

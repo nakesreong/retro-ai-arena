@@ -371,23 +371,33 @@ export class MenuCopilot {
         return;
       }
       // Instant RAM-verified Continue window (PS1 MKT gstate=0x03 or 0x0B):
-      // Re-join 2P right away before the 9-second countdown dumps P1 into CPU Tower!
+      // Re-join 2P cleanly after fade-in (850ms) and verify/retry up to 3 pulses so CPU never steals 2P!
       if (p1Human && !p2Human && now - this.lastRamContinuePulseAt > 3200) {
         this.lastRamContinuePulseAt = now;
         this.lastRamContinueScreen = "CONTINUE";
         this.clearTimers();
         this.state = "POST_MATCH_CONTINUE";
-        this._continueTimer = setTimeout(async () => {
+        const fireContinuePulse = async (attempt) => {
           this._continueTimer = null;
           if (!this.hooks.getEnabled() || !this.hooks.getAutoJoin()) return;
           if (this.hooks.getPhase() !== "OUT_OF_MATCH") return;
-          const curScreen = this.hooks.getRamScreen?.();
+          const snap = this.hooks.getRamSnapshot?.();
+          const curScreen = snap?.screen || this.hooks.getRamScreen?.();
+          if (snap?.p2Human) {
+            this.state = "WAIT_P1_PICK";
+            return;
+          }
           if (curScreen && curScreen !== "CONTINUE" && curScreen !== "CHAR_SELECT") return;
           await this.hooks.pressStartP2();
           this.p2AutoJoinedAt = performance.now();
-          this.state = "WAIT_P1_PICK";
-          this.hooks.onEvent?.("auto_p2_continue", { pulse: 1, reason: "ram_continue_screen" });
-        }, 480);
+          this.hooks.onEvent?.("auto_p2_continue", { pulse: attempt, reason: "ram_continue_screen" });
+          if (attempt < 3) {
+            this._continueTimer = setTimeout(() => fireContinuePulse(attempt + 1), 1150);
+          } else {
+            this.state = "WAIT_P1_PICK";
+          }
+        };
+        this._continueTimer = setTimeout(() => fireContinuePulse(1), 850);
       }
       return;
     }

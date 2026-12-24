@@ -81,6 +81,7 @@ class ArenaEventBus {
       lastSpokeTopic: null,
       pendingEscalationSeq: null,
       activePolicy: null,
+      agreements: null,
       notes: [],
       updatedAt: new Date().toISOString()
     };
@@ -306,6 +307,7 @@ class ArenaEventBus {
     }
     if (patch.clearNotes) b.notes = [];
     if (patch.activePolicy !== undefined) b.activePolicy = patch.activePolicy;
+    if (patch.agreements !== undefined) b.agreements = patch.agreements;
     b.updatedAt = new Date().toISOString();
     return this.getCortexBoardSnapshot();
   }
@@ -543,7 +545,26 @@ class ArenaEventBus {
     const isDoorbell = role === "doorbell";
     if (!isDoorbell) this.noteAgentActivity();
 
-    const matches = this.recentEvents.filter((e) => e.seq > since && (!types || types.has(e.type)));
+    const filterBatch = (rawList) => {
+      if (role !== "fast" || rawList.length <= 1) return rawList;
+      // When player_chat or agreement_updated is in the batch, drop noisy low-priority combat pings
+      // older than 1.5s so Fast Sensory focuses immediately on the player instead of stale specials!
+      const hasPriority = rawList.some(
+        (e) => e.type === "player_chat" || e.type === "agreement_updated" || e.type === "body_feedback"
+      );
+      if (!hasPriority) return rawList;
+      const nowMs = Date.now();
+      return rawList.filter(
+        (e) =>
+          e.type === "player_chat" ||
+          e.type === "agreement_updated" ||
+          e.type === "body_feedback" ||
+          (e.type !== "p1_special" && e.type !== "big_swing") ||
+          nowMs - (e.tsMs || nowMs) < 1500
+      );
+    };
+
+    const matches = filterBatch(this.recentEvents.filter((e) => e.seq > since && (!types || types.has(e.type))));
     if (matches.length > 0) {
       return Promise.resolve({ woke: true, events: matches });
     }
@@ -564,7 +585,7 @@ class ArenaEventBus {
         timer: null,
         onClose: null,
         resolve: () => {
-          const list = this.recentEvents.filter((e) => e.seq > since && (!types || types.has(e.type)));
+          const list = filterBatch(this.recentEvents.filter((e) => e.seq > since && (!types || types.has(e.type))));
           cleanupAndResolve({ woke: list.length > 0, events: list });
         }
       };
@@ -581,17 +602,23 @@ class ArenaEventBus {
 
 function classifyPlayerChatRoute(text = "") {
   const s = String(text || "").trim();
-  const low = s.toLowerCase();
+  const low = s.toLowerCase().replace(/ё/g, "е");
   if (!s) return { directPrefrontal: false, reason: "empty" };
-  // Instant quick-combat / menu pings stay in Fast Sensory (<1s)
-  if (/^(стой|постой|погнали|го|старт|жми старт|всё,?\s*погнали|дерзай|болею|ага|ок|окей|да|нет|хилься|осторожно|назад|вперёд|вперед|бей|сюда)[!.)\s]*$/i.test(low)) {
-    return { directPrefrontal: false, reason: "quick_combat_ping" };
-  }
-  // Questions, real-world life/memory recall, planning, pause/break, and substantive conversation wake Prefrontal in 0ms!
+
+  // Fast Reflex & Immediate Couch Control stays in Tier 1 Fast Sensory (~1-2s)!
+  // Includes: stop/hold/guard, pause/unpause, press Start, pick fighter nudges, finisher calls,
+  // quick presence checks ("тут?", "где ты?", "нажал, да?"), and short sparring banter.
   if (
-    s.length >= 36 ||
-    s.includes("?") ||
-    /(пауз|перерыв|помниш|обсужд|альтман|антропик|смен|бель[еёя]|машинк|стирк|врем[яе]|устал|спать|кофе|лор|мозжеч|проверь|ром|диск|пс1|ps1|сег|sega|баг|почему|зачем|как |счёт|счет|память|подда|раската|бойц|уснул|план|карт|квест|собор|каин|мясник)/i.test(low)
+    /^(стой|постой|стоп|замри|в\s+блок|глухой\s+блок|погнали|го|старт|старт\s+жми|жми\s+старт|нажми\s+старт|снимай\s+с?\s*пауз|пауза|паузу|тормози|вс[её],?\s*погнали|дерзай|болею|ага|ок|окей|да|нет|хилься|осторожно|назад|вперед|бей|сюда|прости|проверяю|тут\??|ты\s+тут\??|где\s+ты.*|нажал,?\s*да\??|выбирай.*|добей|фаталити|без\s+фаталити|без\s+спец.*|без\s+блок.*|без\s+подсеч.*|без\s+броск.*)[!.,?)\s]*$/i.test(low)
+  ) {
+    return { directPrefrontal: false, reason: "fast_reflex_or_banter" };
+  }
+
+  // Reserve heavy Tier 2 Prefrontal STRICTLY for deep conversation, strategy/engram authoring,
+  // code/bug debugging, memory recall, lore, or real-world topics!
+  if (
+    s.length >= 90 ||
+    /(помниш|обсужд|альтман|антропик|смен[ауые]|работ[ауе]|бель[ея]|машинк|стирк|устал|спать|лор|энграмм|мозжеч|проверь\s+код|переназнач|раскладк|конфликт|баг|дебаж|перепиши|стратег|память|квест|собор|каин|мясник|почему\s+ты\s+не|зачем\s+ты)/i.test(low)
   ) {
     return { directPrefrontal: true, reason: "direct_prefrontal_route" };
   }
