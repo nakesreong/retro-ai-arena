@@ -27,6 +27,7 @@ import { createChatPanel } from "./ui/chat_panel.js";
 import { createMoveRail } from "./ui/move_rail.js";
 import { createSettingsUi } from "./ui/settings_ui.js";
 import { createVoiceInput } from "./ui/voice_input.js";
+import { createMeterUi } from "./ui/meter_ui.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -50,6 +51,7 @@ const arenaChatForm = $("arena-chat-form");
 const arenaChatInput = $("arena-chat-input");
 const touchOverlay = $("touch-overlay");
 const settingsModal = $("settings-modal");
+const meterModal = $("meter-modal");
 
 function loadCustomKeys() {
   try {
@@ -114,6 +116,7 @@ let lastRamScreen = null;
 let prevInMatchForReplay = false;
 let lastPixVisionAt = 0;
 let lastPixVision = null;
+let lastWorldShiftSampleAt = 0;
 
 const t = () => I18N[prefs.lang] || I18N.en;
 
@@ -196,6 +199,29 @@ const moveRail = createMoveRail({
       p2FighterId = fid;
       partner.setFighters({ p2: fid, source: "manual" });
     }
+  }
+});
+
+const meterUi = createMeterUi({
+  prefs,
+  t,
+  getCurrentRomName: () => currentRomName,
+  els: {
+    btnMeter: $("btn-meter"),
+    modal: meterModal,
+    btnClose: $("btn-close-meter"),
+    titleEl: $("meter-title"),
+    hintEl: $("meter-hint"),
+    inpLabel: $("inp-meter-label"),
+    inpQuotaStart: $("inp-meter-qstart"),
+    inpQuotaEnd: $("inp-meter-qend"),
+    selScope: $("sel-meter-scope"),
+    btnStart: $("btn-meter-start"),
+    btnStop: $("btn-meter-stop"),
+    btnRefresh: $("btn-meter-refresh"),
+    liveGrid: $("meter-live-grid"),
+    modelsBox: $("meter-models-box"),
+    historyBox: $("meter-history-box")
   }
 });
 
@@ -850,6 +876,20 @@ function onVisionTick() {
       partner.menuCopilot.onRamCharSelectNeedsP2();
     }
 
+    if (ram.supported && Array.isArray(ram.ramTriggers) && ram.ramTriggers.length > 0 && bridge.isOpen() && !document.hidden) {
+      for (const trig of ram.ramTriggers) {
+        bridge.send({
+          kind: "arena_event",
+          eventType: "ram_trigger",
+          payload: {
+            ...trig,
+            romName: currentRomName,
+            sessionMode: partner.sessionMode
+          }
+        });
+      }
+    }
+
     if (ram.screen !== lastRamScreen) {
       const prevScreen = lastRamScreen;
       lastRamScreen = ram.screen;
@@ -879,9 +919,8 @@ function onVisionTick() {
       }
     }
   } else if (!isFightingMode(partner.sessionMode)) {
-    // v27.0 Co-op / Freehand Zero-GPU-Readback Mode:
-    // Never waste 10Hz WebGL readbacks hunting for fighting health bars on Metal Slug / Diablo / platformers!
-    // Use declarative JSON RAM maps (`ramCustom`) for 0-cost state and on-demand `capture_frame` (`snap`) when looking at menus.
+    // v27.0 -> v37.0 Co-op / Freehand Mode:
+    // Skip 20Hz fighting-bar WebGL scans; use declarative RAM maps (`ramCustom`) + 1Hz `world_shift` below.
     v = {
       inMatch: true,
       phase: "IN_ROUND",
@@ -920,6 +959,27 @@ function onVisionTick() {
       v = { ...lastPixVision, p1DeltaHp: 0, p2DeltaHp: 0, roundReset: false, roundEnded: false, roundWinner: null };
     }
     v = { ...v, sessionMode: partner.sessionMode, ramCustom: null, system: activeSystem, romName: currentRomName };
+  }
+
+  // Ultra-light 1Hz 16x12 `world_shift` scene transition detector for Co-op / RPG / Freehand games
+  // Runs cleanly BOTH before AND after a custom RAM map is loaded (192 px @ 1Hz = ~0 GPU overhead).
+  if (!isFightingMode(partner.sessionMode) && !document.hidden && !isPaused && now - lastWorldShiftSampleAt >= 1000) {
+    lastWorldShiftSampleAt = now;
+    const ws = vision.sampleWorldShift(now);
+    if (ws.shifted && bridge.isOpen()) {
+      bridge.send({
+        kind: "arena_event",
+        eventType: "world_shift",
+        payload: {
+          transition: ws.transition,
+          diff: ws.diff,
+          meanLuma: ws.meanLuma,
+          prevLuma: ws.prevLuma,
+          romName: currentRomName,
+          sessionMode: partner.sessionMode
+        }
+      });
+    }
   }
 
   hudP1Hp.style.width = `${v.p1Hp}%`;
@@ -1100,6 +1160,11 @@ async function refreshServerInfo() {
     const resp = await fetch("/api/info");
     if (!resp.ok) return;
     const info = await resp.json();
+    const verEl = $("app-version-badge");
+    if (verEl && (info.versionShort || info.version)) {
+      verEl.textContent = info.versionShort || `v${info.version}`;
+      verEl.title = `${info.name || "Retro AI Console"} ${info.version || ""}`.trim();
+    }
     romLoader.setServerBiosFiles(info.biosFiles || []);
     settingsUi.renderBiosStatus();
     if (info.voice) {
@@ -1294,6 +1359,8 @@ function bindUiEvents() {
   moveRail.bindEvents();
   settingsUi.bindEvents();
   voiceInput.bindEvents();
+  meterUi.bindEvents();
+  $("btn-lang")?.addEventListener("click", () => meterUi.render());
 
   const releaseAllStuckInputs = () => {
     if (nostalgist && telemetry.heldActions.size > 0) {
@@ -1331,9 +1398,13 @@ function bindUiEvents() {
       }
     }
 
+    const modalsClosed =
+      settingsModal.classList.contains("hidden") &&
+      (!meterModal || meterModal.classList.contains("hidden"));
+
     if (
       nostalgist &&
-      settingsModal.classList.contains("hidden") &&
+      modalsClosed &&
       ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab", "Space", "Enter", "AltLeft", "AltRight"].includes(e.code)
     ) {
       e.preventDefault();
@@ -1341,18 +1412,20 @@ function bindUiEvents() {
     if (e.isTrusted) {
       if (e.code === "F5") { e.preventDefault(); $("btn-save-state").click(); }
       else if (e.code === "F8") { e.preventDefault(); $("btn-load-state").click(); }
-      else if (e.code === "Escape" && nostalgist && !launcherOverlay.classList.contains("hidden") && !romLoader.isBusy()) {
+      else if (e.code === "Escape" && meterModal && !meterModal.classList.contains("hidden")) {
+        meterUi.close();
+      } else if (e.code === "Escape" && nostalgist && !launcherOverlay.classList.contains("hidden") && !romLoader.isBusy()) {
         launcherOverlay.classList.add("hidden");
         emuCanvas.focus();
-      } else if (e.code === "KeyM") { $("btn-movelist").click(); }
-      else if (e.code === "KeyP" && nostalgist && settingsModal.classList.contains("hidden")) {
+      } else if (e.code === "KeyM" && modalsClosed) { $("btn-movelist").click(); }
+      else if (e.code === "KeyP" && nostalgist && modalsClosed) {
         e.preventDefault();
         setPausedState(!isPaused);
       }
-      else if (e.code === "KeyV" && settingsModal.classList.contains("hidden")) {
+      else if (e.code === "KeyV" && modalsClosed) {
         voiceInput.handleKeyDown(e);
       }
-      else if (e.code === "KeyT" && settingsModal.classList.contains("hidden") && arenaChatInput) {
+      else if (e.code === "KeyT" && modalsClosed && arenaChatInput) {
         e.preventDefault();
         e.stopImmediatePropagation();
         commentaryRail.classList.remove("hidden");

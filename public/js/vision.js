@@ -33,6 +33,14 @@ export class ArenaVision {
     this.snapCanvas = document.createElement("canvas");
     this.snapCtx = this.snapCanvas.getContext("2d");
 
+    // Ultra-lightweight 16x12 offscreen canvas (192 px) for 1Hz non-fighting `world_shift` scene transitions
+    this.worldW = 16;
+    this.worldH = 12;
+    this.worldOff = document.createElement("canvas");
+    this.worldOff.width = this.worldW;
+    this.worldOff.height = this.worldH;
+    this.worldCtx = this.worldOff.getContext("2d", { willReadFrequently: true });
+
     this.reset();
   }
 
@@ -54,6 +62,9 @@ export class ArenaVision {
     this.koReportedForRound = false;
     this.lockedBarY = null;
     this.staticFrames = 0;
+    this.prevWorldRgb = null;
+    this.prevWorldLuma = null;
+    this.lastWorldShiftAt = 0;
 
     this.state = {
       inMatch: false,
@@ -481,6 +492,59 @@ export class ArenaVision {
     };
 
     return { ...this.state, p1DeltaHp, p2DeltaHp, roundEnded, roundWinner, roundReset };
+  }
+
+  // Ultra-lightweight 1Hz scene-transition detector (16x12 = 192 pixels, ~0 GPU overhead) for Co-op / RPG / Freehand games!
+  // Detects macro world shifts (entering a dungeon, opening dialogue/menu, fade to/from black, cutscenes) without continuous screenshots.
+  sampleWorldShift(now = performance.now(), { minDiff = 0.16, cooldownMs = 4500 } = {}) {
+    if (!this.emuCanvas || this.emuCanvas.width === 0 || this.emuCanvas.height === 0) {
+      return { shifted: false, diff: 0, meanLuma: 0 };
+    }
+    try {
+      this.worldCtx.drawImage(this.emuCanvas, 0, 0, this.worldW, this.worldH);
+      const data = this.worldCtx.getImageData(0, 0, this.worldW, this.worldH).data;
+      const pxCount = this.worldW * this.worldH;
+      const curRgb = new Uint8Array(pxCount * 3);
+      let lumaSum = 0;
+      for (let i = 0, p = 0; i < data.length; i += 4, p += 3) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        curRgb[p] = r;
+        curRgb[p + 1] = g;
+        curRgb[p + 2] = b;
+        lumaSum += (r * 77 + g * 150 + b * 29) >> 8;
+      }
+      const meanLuma = Number((lumaSum / pxCount).toFixed(1));
+      if (!this.prevWorldRgb) {
+        this.prevWorldRgb = curRgb;
+        this.prevWorldLuma = meanLuma;
+        return { shifted: false, diff: 0, meanLuma };
+      }
+
+      let absDiffSum = 0;
+      for (let i = 0; i < curRgb.length; i++) {
+        absDiffSum += Math.abs(curRgb[i] - this.prevWorldRgb[i]);
+      }
+      const diff = Number((absDiffSum / (curRgb.length * 255)).toFixed(3));
+      const prevLuma = this.prevWorldLuma ?? meanLuma;
+      this.prevWorldRgb = curRgb;
+      this.prevWorldLuma = meanLuma;
+
+      let transition = null;
+      if (prevLuma >= 18 && meanLuma < 8) transition = "fade_to_dark";
+      else if (prevLuma < 8 && meanLuma >= 18) transition = "fade_from_dark";
+      else if (meanLuma - prevLuma >= 40 && diff >= 0.14) transition = "bright_flash";
+      else if (diff >= minDiff) transition = "scene_cut";
+
+      if (transition && now - this.lastWorldShiftAt >= cooldownMs) {
+        this.lastWorldShiftAt = now;
+        return { shifted: true, transition, diff, meanLuma, prevLuma };
+      }
+      return { shifted: false, diff, meanLuma, prevLuma };
+    } catch {
+      return { shifted: false, diff: 0, meanLuma: 0 };
+    }
   }
 
   captureFrameDataUrl(maxWidth = 384) {

@@ -1,4 +1,4 @@
-const CACHE_NAME = "retro-ai-arena-v36-3-psx-ram-fix";
+const CACHE_NAME = "retro-ai-console-v37-3-hydrogen-meter-label";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
@@ -30,6 +30,7 @@ const STATIC_ASSETS = [
   "/js/ui/move_rail.js",
   "/js/ui/settings_ui.js",
   "/js/ui/voice_input.js",
+  "/js/ui/meter_ui.js",
   "/js/app.js"
 ];
 

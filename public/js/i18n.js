@@ -2,7 +2,7 @@
 
 export const I18N = {
   en: {
-    title: "RETRO AI ARENA",
+    title: "RETRO AI CONSOLE",
     waitingRom: "Bring Your Own ROM (.bin / .md / .chd / .cue)",
     btnLoadRom: "📀 Load Game",
     partnerOn: "ON",
@@ -55,7 +55,7 @@ export const I18N = {
     chatQuickGo: "🔥 Fight!",
     chatQuickStandMsg: "Hold still for ~12s — I want to practice a move on you",
     chatQuickGoMsg: "Alright, let's fight",
-    launcherTitle: "RETRO AI ARENA",
+    launcherTitle: "RETRO AI CONSOLE",
     launcherSub: "Sega Mega Drive / Genesis & PlayStation 1 • 100% Offline BYOR • Play with your AI Partner",
     consoleAuto: "Console: Auto",
     consoleMd: "Sega Mega Drive",
@@ -72,7 +72,7 @@ export const I18N = {
     specials: "Special Moves",
     combos: "Combos",
     finishers: "Finishers (Fatality / Animality / Friendship)",
-    settingsTitle: "⚙️ Arena Settings",
+    settingsTitle: "⚙️ Console Settings",
     lblPlayerName: "Player 1 Name",
     lblPartnerName: "AI Partner Name (2P)",
     lblPartnerPersona: "AI Partner Personality",
@@ -128,7 +128,7 @@ export const I18N = {
     partnerDisabledMsg: (p2) => `${p2} stepped away from Player 2 (solo or local Numpad 2P).`
   },
   ru: {
-    title: "RETRO AI ARENA",
+    title: "RETRO AI CONSOLE",
     waitingRom: "Ожидание своего ROM (.bin / .md / .chd / .cue)",
     btnLoadRom: "📀 Картридж / Диск",
     partnerOn: "ВКЛ",
@@ -181,7 +181,7 @@ export const I18N = {
     chatQuickGo: "🔥 Погнали!",
     chatQuickStandMsg: "Постой столбом секунд 12 — хочу отработать на тебе приём",
     chatQuickGoMsg: "Всё, погнали драться",
-    launcherTitle: "RETRO AI ARENA",
+    launcherTitle: "RETRO AI CONSOLE",
     launcherSub: "Sega Mega Drive / Genesis и PlayStation 1 • 100% Оффлайн BYOR • Игра со своим ИИ-партнёром",
     consoleAuto: "Консоль: Авто",
     consoleMd: "Sega Mega Drive",
@@ -198,7 +198,7 @@ export const I18N = {
     specials: "Спецприёмы",
     combos: "Комбо",
     finishers: "Добивания (Fatality / Animality / Friendship)",
-    settingsTitle: "⚙️ Настройки Арены",
+    settingsTitle: "⚙️ Настройки приставки",
     lblPlayerName: "Имя Игрока 1",
     lblPartnerName: "Имя ИИ-партнёра (2P)",
     lblPartnerPersona: "Характер ИИ-партнёра",

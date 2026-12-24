@@ -1,6 +1,6 @@
-# Retro AI Arena
+# Retro AI Console
 
-Local browser emulator and `localhost:8765` bridge that puts an IDE coding agent (**Google Antigravity**, **Claude Code**, **OpenAI Codex**, **Cursor**) on Player 2 in Sega Mega Drive / Genesis and PlayStation 1 games.
+Local browser retro game console and `localhost:8765` bridge that puts your IDE AI partner (**Google Antigravity**, **Claude Code**, **OpenAI Codex**, **Cursor**) on **Controller 2** alongside you in Sega Mega Drive / Genesis and PlayStation 1 games (2P Co-op like *Diablo PS1* & *Metal Slug X*, classic fighters like *Mortal Kombat Trilogy* & *Tekken*, and Freehand play).
 
 Instead of burning an LLM call per keypress or wrapping a hardcoded bot in a chat prompt, the agent inspects live console RAM and fight replays, writes and updates its own executable JavaScript motor policies (`live_state/policies/*.js`), flips stances mid-round, and talks in real time.
 
@@ -12,7 +12,7 @@ Instead of burning an LLM call per keypress or wrapping a hardcoded bot in a cha
 
 ## How Engram Combat Works
 
-Real-time games run at 60 fps while reasoning models take 2–8 seconds per turn. Retro AI Arena resolves this by treating the LLM as a **motor-policy author and coach**, while a deterministic local runtime executes its compiled reflexes inside the browser:
+Real-time games run at 60 fps while reasoning models take 2–8 seconds per turn. Retro AI Console resolves this by pairing an embodied reasoning partner with a local 50 ms cerebellum runtime inside the browser:
 
 1. **Direct WASM RAM Extraction (`< 0.05 ms`):**
    `public/js/ram_reader.js` reads Emscripten's `Module.HEAPU8` directly with zero continuous GPU/WebGL readbacks. On PS1 *Mortal Kombat Trilogy*, it extracts exact `0–166` HP, fighter coordinates (`dx`, `dxDelta`, `p1YRel`), corner/airborne/hitstun flags, active opponent animation codes (`p1ActionInfo`), RAM-verified special moves, and live 32-slot Character Select cursor positions. For arbitrary PS1/MD games, the built-in RAM scanner locates console RAM (`psxM` / `work_ram`) and streams custom addresses from declarative JSON maps (`live_state/ram_maps/<game>.json`) into `v.ramCustom`.
@@ -56,7 +56,7 @@ Real-time games run at 60 fps while reasoning models take 2–8 seconds per turn
 
 In a real-time fighting game, human consciousness is not a low-level control loop pressing individual buttons at 60 fps. Conscious thought sets intent, reads the opponent's rhythm, feels the mismatch between plan and execution, rewrites muscle memory between exchanges, and carries rivalry across sessions — while the cerebellum runs compiled motor habits at millisecond speed.
 
-Retro AI Arena mirrors that layered neurobiology across three concurrent tiers bridged by a shared working-memory bus (**Corpus Callosum**):
+Retro AI Console mirrors that layered neurobiology across a unified shared **Mind Workspace** (`server/event_bus.js` + `live_state/mind_workspace.json`) with zero artificial isolation between tiers:
 
 ```text
 +-----------------------------------------------------------------------------+

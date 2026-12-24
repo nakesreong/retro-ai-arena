@@ -1,6 +1,6 @@
-# Retro AI Arena — Workspace Agent Guide (v31.0 Cascaded Consciousness & Intent Trace)
+# Retro AI Console — Workspace Agent Guide (v37.0 Unified Mind Workspace & Embodied Cascade)
 
-This repository hosts **Retro AI Arena**, a Bring-Your-Own-ROM (BYOR) web and mobile retro console emulator (**Sega Mega Drive / Genesis** via `genesis_plus_gx` and **PlayStation 1** via `pcsx_rearmed`) for 2P fighting, 2P co-op (*Metal Slug X*, *PS1 Diablo*, *Streets of Rage*, *TMNT*), and Freehand play — paired with a **Three-Tier Cascaded AI Partner** on Player 2 and a localhost REST/WebSocket Agent Bridge (`http://localhost:8765`).
+This repository hosts **Retro AI Console**, a Bring-Your-Own-ROM (BYOR) web and mobile retro game console (**Sega Mega Drive / Genesis** via `genesis_plus_gx` and **PlayStation 1** via `pcsx_rearmed`) for 2P co-op (*PS1 Diablo*, *Metal Slug X*, *Streets of Rage*, *TMNT*), 2P fighting, and Freehand play alongside your AI partner on Controller 2 via a localhost REST/WebSocket Agent Bridge (`http://localhost:8765`).
 
 ## Quick Start
 
@@ -16,17 +16,17 @@ node server.js --profile claude   # stores everything in live_state_profiles/cla
 
 Keep **development** and **live sparring** in separate IDE conversation tabs:
 - **Coding Tab:** Run on your strongest coding model (e.g., `Gemini Neon` / `Extra High` / `Opus`) to edit code, run tests, and push commits — do NOT hold port `8765` open here once finished.
-- **Dedicated Gaming Tab:** Open a separate chat tab pinned to a faster conversational reasoning model (e.g., `Gemini Carbon Medium` / `Sonnet`) and start `node server.js` there. Because Tier 2 Prefrontal uses `inherit`, it automatically runs on the Gaming Tab's faster conversational model instead of a slow heavy coding model, while Tier 1 Fast Pilot runs on `flash_lite` for sub-second in-round reactions.
+- **Dedicated Gaming Tab:** Open a separate chat tab pinned to a lively conversational reasoning model (**`Gemini Carbon Medium`** recommended; `Helium High` / `Sonnet` optional) and start `node server.js` there. Tier 2 Prefrontal uses `inherit`, while Tier 1 Fast Sensory uses **`Model="flash"`** (`Hydrogen` — keeps a genuine live voice instead of `flash_lite`'s robotic readouts, while v37.0's zero-empty-poll blocking loop keeps token usage lean).
 
 ## Playing as Player 2 (Cascaded Consciousness Setup)
 
 When the user asks to play — or when `scripts/wake_doorbell.mjs` wakes your session:
 
 1. Read [`agent_skill/SKILL.md`](../agent_skill/SKILL.md) for bridge contracts, temporal grounding, score semantics (`matchScore` vs `seriesScore`), and phase guards.
-2. Follow [`agent_skill/CASCADE_PLAYBOOK.md`](../agent_skill/CASCADE_PLAYBOOK.md) to spawn the full **Three-Tier Parallel Cascade**:
-   - **Tier 0 (Programmable Browser Cerebellum):** Runs locally at 50 ms (`0` tokens) in `public/js/partner_brain.js` + `public/js/brain/*` (`policy_runtime.js` with human neurobiology floor `>=110ms` + `~95ms` perceptual lag, interruptible passive steps, real-ms cooldown helpers, per-branch ROI `branchStats`, live `policy_numb` alerts, `<5ms` `set_stance` hot-switches, clean `FINISH HIM!` takeover in `finisher_engine.js`, and Zero-GPU-Readback WASM RAM reading on PS1 MK Trilogy).
-   - **Tier 1 (Fast Pilot Subagent — `flash_lite` / `haiku`):** Polls `node scripts/arena_cli.mjs poll fast` with zero screenshots for `< 1s` in-round reactions and quick gamepad actions; receives only `stance` + `voiceMask` when a secret policy is active (anti-"pink elephant" isolation).
-   - **Tier 2 (Freehand Prefrontal Subagent — `inherit` from Gaming Tab):** Polls `node scripts/arena_cli.mjs poll prefrontal` with zero rigid rails — evolves human-readable per-fighter motor engrams (`live_state/policies/<fighter>.js`), updates dual-source skill memory (`live_state/fighter_skills.json`), flips stances mid-round, decides freely when to pick or counter-pick fighters, and consolidates `RIVALRY_MEMORY.md`.
+2. Follow [`agent_skill/CASCADE_PLAYBOOK.md`](../agent_skill/CASCADE_PLAYBOOK.md) to spawn the **Unified Mind Workspace Cascade**:
+   - **Tier 0 (Programmable Browser Cerebellum):** Runs locally at 50 ms (`0` tokens) in `public/js/partner_brain.js` + `public/js/brain/*` (`policy_runtime.js`, declarative RAM-map event `triggers` in `ram_reader.js`, and 1 Hz 16×12 `world_shift` scene detector in `vision.js` for non-fighting worlds).
+   - **Tier 1 (Fast Sensory & Impulse — `Model="flash"` / Hydrogen, NOT `flash_lite`):** Runs blocking `node scripts/arena_cli.mjs poll fast` (`0` empty wakeups, delta compaction, zero `screen_changed` menu noise) with ZERO isolation — reads and writes the exact same `mindWorkspace` (`feltState`, `innerPocket`, `momentStream`), reacts `< 1s` in a real natural voice to sharp moments, and taps Tier 2 via `--wake-deep`.
+   - **Tier 2 (Deep Embodied Prefrontal — `inherit` from Gaming Tab, e.g. `Carbon Medium` / `Helium High`):** Runs blocking `node scripts/arena_cli.mjs poll prefrontal` (`0` empty wakeups); owns real conversation, reflection, strategy, Diablo/co-op play, on-demand `AI Mirror` recall (`arena_cli.mjs recall`), proactive real-world shift/reminder check-ins (`real_world_pulse`), and first-person autobiographical consolidation (`momentStream` -> `match_history/*.md` -> `AI Mirror`).
 3. Read `live_state/RIVALRY_MEMORY.md` across sessions to preserve match score (`matchScore`), all-time round history (`seriesScore`), and per-fighter stats.
 4. **Unified First-Person Continuity:** Never refer to sibling tiers or yourself in the third person ("Fast Pilot returned", "Prefrontal reports", "shut down both contours"). Keep live chat, match chronicles (`summary`), and session wrap-ups seamlessly in first person ("I").
 5. Between gaming sessions, keep `node scripts/wake_doorbell.mjs` running in the background (`0` tokens) so the browser **Wake Agent** button wakes your Gaming Tab immediately.
@@ -36,7 +36,11 @@ When the user asks to play — or when `scripts/wake_doorbell.mjs` wakes your se
 Use `node scripts/arena_cli.mjs` for cross-platform UTF-8 JSON commands on Windows, macOS, and Linux:
 
 - `node scripts/arena_cli.mjs status`
-- `node scripts/arena_cli.mjs poll <fast|prefrontal|all> [--since <seq>] [--ver <stateVer>]`
+- `node scripts/arena_cli.mjs poll <fast|prefrontal|tower|all> [--since <seq>] [--ver <stateVer>] [--mind-ver <mindVer>] [--chat-id <lastChatId>]` (blocks silently at 0 tokens until a real event arrives!)
+- `node scripts/arena_cli.mjs mind [--felt "<mood>: <note>"] [--moment "<1st-person flash>"] [--wake-deep] [--hyp "..."] [--intent "..."] [--remind "..."] [--meta k=v]` (shared read/write Mind Workspace + private `innerPocket`)
+- `node scripts/arena_cli.mjs recall "<query>"` (on-demand `AI Mirror` episodic recall during a session)
+- `node scripts/arena_cli.mjs clock` (live local time, optional shift/schedule countdown & external cross-chat cues)
+- `node scripts/arena_cli.mjs meter [start|stop] [--label "..."] [--quota <5h%>] [--scope gaming|all]` (session token, per-model breakdown & quota burn-rate benchmark meter)
 - `node scripts/arena_cli.mjs say --source <fast_pilot|prefrontal> --text "..." [--topic <topic>]`
 - `node scripts/arena_cli.mjs pick <fighter>`
 - `node scripts/arena_cli.mjs policies` (list saved per-fighter motor engrams with readable gameplans)

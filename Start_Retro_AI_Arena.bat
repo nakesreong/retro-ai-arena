@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title Retro AI Arena
+title Retro AI Console
 cd /d "%~dp0"
 
 where node >nul 2>nul
@@ -20,11 +20,11 @@ if not exist "public\cores\genesis_plus_gx_libretro.wasm" (
   call npm run setup
 )
 
-echo Starting Retro AI Arena on http://localhost:8765 ...
+echo Starting Retro AI Console on http://localhost:8765 ...
 start "" /b powershell -NoProfile -WindowStyle Hidden -Command "Start-Sleep -Seconds 2; Start-Process 'http://localhost:8765'"
 node server.js
 if errorlevel 1 (
   echo.
-  echo [ERROR] Retro AI Arena server exited with code %errorlevel%.
+  echo [ERROR] Retro AI Console server exited with code %errorlevel%.
   pause
 )

@@ -18,6 +18,18 @@ const { ArenaEventBus, classifyPlayerChatRoute } = require("./server/event_bus")
 const { queryCortex } = require("./server/cortex_proxy");
 const { VoiceBridge } = require("./server/voice_bridge");
 const { ReplayStore } = require("./server/replay_store");
+const { RealWorldPulse } = require("./server/real_world_pulse");
+const { SessionMeter } = require("./server/session_meter");
+
+const PKG_META = (() => {
+  try {
+    return require("./package.json");
+  } catch {
+    return { version: "37.0.0" };
+  }
+})();
+const APP_VERSION = String(PKG_META.version || "37.0.0");
+const APP_VERSION_SHORT = `v${APP_VERSION.split(".").slice(0, 2).join(".")}`;
 
 function readCliArg(flag) {
   const argv = process.argv.slice(2);
@@ -73,6 +85,7 @@ const dossierStore = new DossierStore({
   defaultPartnerName: DEFAULT_PARTNER_NAME
 });
 const agencyLedger = new AgencyLedger({ liveDir: LIVE_DIR });
+const sessionMeter = new SessionMeter({ liveDir: LIVE_DIR });
 const voiceBridge = new VoiceBridge({ rootDir: ROOT_DIR });
 const replayStore = new ReplayStore({
   liveDir: LIVE_DIR,
@@ -106,10 +119,25 @@ function broadcastCommand(cmd) {
 }
 
 const eventBus = new ArenaEventBus({
+  liveDir: LIVE_DIR,
   onAgentStatusBroadcast: (status) => {
     broadcastMessage({ kind: "agent_status", ...status });
   }
 });
+
+const realWorldPulse = new RealWorldPulse({
+  enabled: !IS_ISOLATED_PROFILE,
+  onPulse: (pulse) => {
+    eventBus.emit("real_world_pulse", pulse);
+    if (pulse.kind === "cross_chat_reminder" || pulse.kind === "shift_boundary_soon" || pulse.kind === "shift_boundary_now") {
+      eventBus.updateMindWorkspace({
+        by: "world_clock",
+        addReminder: pulse.message || pulse.text
+      });
+    }
+  }
+});
+realWorldPulse.start(60000);
 
 // Live Agent Bridge State
 let latestState = {
@@ -725,14 +753,13 @@ function maybeEmitConsolidationReady() {
   }
 }
 
-function buildLiveNowSnapshot(nowMs = Date.now(), { role = "agent" } = {}) {
+function buildLiveNowSnapshot(nowMs = Date.now(), { role = "agent", compact = false } = {}) {
   const frameAgeSec = latestFrameUpdatedAt
     ? Number(Math.max(0, (nowMs - Date.parse(latestFrameUpdatedAt)) / 1000).toFixed(2))
     : null;
   const stateAgeSec = latestState.updatedAt
     ? Number(Math.max(0, (nowMs - Date.parse(latestState.updatedAt)) / 1000).toFixed(2))
     : null;
-  const isFast = role === "fast" || role === "fast_pilot";
   const rawPol = latestState.policy || (activePolicyPayload
     ? {
         active: true,
@@ -751,19 +778,20 @@ function buildLiveNowSnapshot(nowMs = Date.now(), { role = "agent" } = {}) {
       }
     : null);
 
+  // Unified Mind (v2): ZERO "pink elephant" isolation — all tiers share full awareness of activePolicy!
+  // For compact fast-sensory packets, keep policy metadata intact while trimming bulky recentIntents trace.
   let policySnap = rawPol;
-  if (isFast && rawPol && rawPol.secret) {
-    // Anti-"Pink Elephant" isolation: never leak secret strategic intent/name into Fast Pilot's liveNow!
+  if (compact && rawPol && rawPol.proprioception && Array.isArray(rawPol.proprioception.recentIntents)) {
     policySnap = {
-      active: Boolean(rawPol.active),
-      secret: true,
-      stance: rawPol.stance || "default",
-      voiceMask: rawPol.voiceMask || activePolicyPayload?.voiceMask || null,
-      proprioception: rawPol.proprioception || null
+      ...rawPol,
+      proprioception: {
+        ...rawPol.proprioception,
+        recentIntents: rawPol.proprioception.recentIntents.slice(-3)
+      }
     };
   }
 
-  return {
+  const snap = {
     connected: Boolean(latestState.connected),
     paused: Boolean(latestState.paused),
     inMatch: Boolean(latestState.inMatch),
@@ -773,7 +801,6 @@ function buildLiveNowSnapshot(nowMs = Date.now(), { role = "agent" } = {}) {
     romName: latestState.romName || null,
     p1Fighter: latestState.p1Fighter || latestState.p1FighterHint || null,
     p2Fighter: latestState.p2Fighter || null,
-    p2AvailableSpecials: Array.isArray(latestState.p2AvailableSpecials) ? latestState.p2AvailableSpecials : [],
     pendingFighter: latestState.pendingFighter || null,
     p1Hp: latestTelemetry.p1Hp ?? latestState.p1Hp ?? 100,
     p2Hp: latestTelemetry.p2Hp ?? latestState.p2Hp ?? 100,
@@ -795,19 +822,25 @@ function buildLiveNowSnapshot(nowMs = Date.now(), { role = "agent" } = {}) {
     winnerStays: latestState.winnerStays ?? null,
     holdStillActive: Boolean(latestState.holdStillActive),
     p1ActiveInSession: Boolean(latestState.p1ActiveInSession),
-    towerColumn: latestState.towerColumn || "warrior",
-    autoPauseOnContinue: latestState.autoPauseOnContinue !== undefined ? Boolean(latestState.autoPauseOnContinue) : true,
-    replayRecording: Boolean(latestState.replay?.recording),
-    replayAutoMode: latestState.replay?.autoRecordMode || "tower_only",
-    lastReplay: latestState.lastReplay || replayStore.getLatest() || null,
     policy: policySnap,
-    towerStats: latestState.sessionMode === "tower_solo" || latestState.matchMode === "TOWER_P2_VS_CPU"
-      ? dossierStore.ensureTowerStats()
-      : null,
     telemetryLoadPct: dossierStore.getConsolidationStatus().telemetryLoadPct,
     frameAgeSec,
     stateAgeSec
   };
+
+  if (!compact) {
+    snap.p2AvailableSpecials = Array.isArray(latestState.p2AvailableSpecials) ? latestState.p2AvailableSpecials : [];
+    snap.towerColumn = latestState.towerColumn || "warrior";
+    snap.autoPauseOnContinue = latestState.autoPauseOnContinue !== undefined ? Boolean(latestState.autoPauseOnContinue) : true;
+    snap.replayRecording = Boolean(latestState.replay?.recording);
+    snap.replayAutoMode = latestState.replay?.autoRecordMode || "tower_only";
+    snap.lastReplay = latestState.lastReplay || replayStore.getLatest() || null;
+    snap.towerStats =
+      latestState.sessionMode === "tower_solo" || latestState.matchMode === "TOWER_P2_VS_CPU"
+        ? dossierStore.ensureTowerStats()
+        : null;
+  }
+  return snap;
 }
 
 function buildCompactTelemetry() {
@@ -887,8 +920,9 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && pathname === "/api/info") {
     const agentStatus = eventBus.getAgentStatus();
     return sendJson(res, 200, {
-      name: "Retro AI Arena",
-      version: "32.0",
+      name: "Retro AI Console",
+      version: APP_VERSION,
+      versionShort: APP_VERSION_SHORT,
       profile: IS_ISOLATED_PROFILE ? ACTIVE_PROFILE : "default",
       isolatedProfile: IS_ISOLATED_PROFILE,
       liveDir: LIVE_REL_DIR,
@@ -909,6 +943,7 @@ const server = http.createServer(async (req, res) => {
       agencyDecisionsCount: agencyLedger.getSummary({ limit: 1 }).stats.total,
       sessionMode: latestState.sessionMode || "fighting_2p",
       skillsCount: Object.keys(dossierStore.fighterSkills?.fighters || {}).length,
+      meterRecording: Boolean(sessionMeter.data.active),
       agentActive: agentStatus.agentActive,
       agentStatus
     });
@@ -934,6 +969,8 @@ const server = http.createServer(async (req, res) => {
       frameUpdatedAt: latestFrameUpdatedAt,
       eventSeq: eventBus.seq,
       stateVersion: dossierStore.stateVersion,
+      mindVersion: eventBus.mindWorkspace.version || 1,
+      lastChatId: eventBus.getLastChatId(),
       agentActive: agentStatus.agentActive,
       agentStatus
     });
@@ -960,13 +997,14 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
-  // Corpus Callosum: Shared Cortex Board & Unified Recent Chat
+  // Corpus Callosum: Shared Cortex Board, Unified Mind Workspace & Recent Chat
   if (req.method === "GET" && pathname === "/api/cortex/board") {
     const nowMs = Date.now();
     const role = (reqUrl.searchParams.get("role") || "agent").toLowerCase();
     return sendJson(res, 200, {
       ok: true,
-      cortexBoard: eventBus.getCortexBoardSnapshot(nowMs, { role }),
+      cortexBoard: eventBus.getCortexBoardSnapshot(nowMs),
+      mindWorkspace: eventBus.getMindWorkspaceSnapshot(nowMs, { momentLimit: 16 }),
       recentChat: eventBus.getRecentChatSnapshot(nowMs, 16),
       liveNow: buildLiveNowSnapshot(nowMs, { role })
     });
@@ -978,6 +1016,90 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const updated = eventBus.updateCortexBoard(body);
       return sendJson(res, 200, { ok: true, cortexBoard: updated });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Unified Read/Write Mind Workspace (feltState + innerPocket + momentStream — shared across ALL parallel tiers!)
+  if (req.method === "GET" && pathname === "/api/mind") {
+    const nowMs = Date.now();
+    const limit = Math.min(24, Math.max(4, Number(reqUrl.searchParams.get("limit") || 16)));
+    return sendJson(res, 200, {
+      ok: true,
+      mindFile: `${LIVE_REL_DIR}/mind_workspace.json`,
+      mindWorkspace: eventBus.getMindWorkspaceSnapshot(nowMs, { momentLimit: limit }),
+      cortexBoard: eventBus.getCortexBoardSnapshot(nowMs),
+      agencySummary: agencyLedger.getSummary({ limit: 6 })
+    });
+  }
+
+  if (req.method === "POST" && pathname === "/api/mind") {
+    try {
+      eventBus.noteAgentActivity();
+      const body = await readJsonBody(req);
+      const updated = eventBus.updateMindWorkspace(body, { romName: latestState.romName || null });
+      return sendJson(res, 200, { ok: true, mindWorkspace: updated });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Session Token, Model & Quota Benchmark Meter endpoints (v37.0)
+  if (req.method === "GET" && pathname === "/api/meter") {
+    return sendJson(res, 200, sessionMeter.getStatus());
+  }
+
+  if (req.method === "POST" && pathname === "/api/meter/start") {
+    try {
+      const body = await readJsonBody(req);
+      const st = sessionMeter.start({
+        label: body.label || latestState.romName || "Session",
+        romName: body.romName || latestState.romName || null,
+        quotaStart5h: body.quotaStart5h ?? body.quotaStart ?? null,
+        quotaStartWeekly: body.quotaStartWeekly ?? null,
+        scope: body.scope || "gaming"
+      });
+      return sendJson(res, 200, st);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (req.method === "POST" && pathname === "/api/meter/stop") {
+    try {
+      const body = await readJsonBody(req);
+      const st = sessionMeter.stop({
+        quotaEnd5h: body.quotaEnd5h ?? body.quotaEnd ?? null,
+        quotaEndWeekly: body.quotaEndWeekly ?? null,
+        notes: body.notes || ""
+      });
+      return sendJson(res, st.ok ? 200 : 400, st);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (req.method === "DELETE" && pathname.startsWith("/api/meter/")) {
+    const runId = decodeURIComponent(pathname.slice("/api/meter/".length));
+    return sendJson(res, 200, sessionMeter.deleteRun(runId));
+  }
+
+  // Real-World Time, Shift Boundary & Cross-Chat Pulse (fail-open; disabled in isolated profiles)
+  if (req.method === "GET" && pathname === "/api/world/pulse") {
+    return sendJson(res, 200, { ok: true, ...realWorldPulse.getBrief() });
+  }
+
+  // On-Demand Episodic Memory Recall (`AI Mirror` via search_memory.py — zero ambient bloat during gameplay!)
+  if (req.method === "POST" && pathname === "/api/memory/recall") {
+    try {
+      eventBus.noteAgentActivity();
+      const body = await readJsonBody(req);
+      const result = await realWorldPulse.searchMemory({
+        query: body.query || "",
+        recent: Boolean(body.recent)
+      });
+      return sendJson(res, result.ok ? 200 : 400, result);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }
@@ -1201,13 +1323,15 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, p ? { loaded: true, ...p } : { loaded: false });
   }
 
-  // Event-driven long-poll endpoint with Corpus Callosum (recentChat + cortexBoard) & Delta Compaction!
+  // Event-driven long-poll endpoint with Unified Mind Workspace & True Delta Compaction!
   if (req.method === "GET" && pathname === "/api/events/wait") {
     const since = Math.max(0, Number(reqUrl.searchParams.get("since") || 0));
-    const timeoutSec = Math.min(45, Math.max(1, Number(reqUrl.searchParams.get("timeout") || 20)));
+    const timeoutSec = Math.min(45, Math.max(1, Number(reqUrl.searchParams.get("timeout") || 25)));
     const role = (reqUrl.searchParams.get("role") || "agent").toLowerCase();
     const compact = reqUrl.searchParams.get("compact") === "1" || role === "fast" || role === "fast_pilot";
     const knownStateVer = Number(reqUrl.searchParams.get("knownStateVer") || 0);
+    const knownMindVer = Number(reqUrl.searchParams.get("knownMindVer") || 0);
+    const knownChatId = Number(reqUrl.searchParams.get("knownChatId") || 0);
     const typesParam = (reqUrl.searchParams.get("types") || "").trim();
     const types = typesParam
       ? new Set(typesParam.split(",").map((s) => s.trim()).filter(Boolean))
@@ -1216,6 +1340,8 @@ const server = http.createServer(async (req, res) => {
     const result = await eventBus.wait({ since, types, timeoutMs: timeoutSec * 1000, role, req });
     if (res.writableEnded || req.destroyed) return;
     const nowMs = Date.now();
+    const nowDate = new Date(nowMs);
+    const localTime = `${String(nowDate.getHours()).padStart(2, "0")}:${String(nowDate.getMinutes()).padStart(2, "0")}`;
     const groundedEvents = result.events.map((e) => {
       const evMs = e.tsMs || Date.parse(e.ts) || nowMs;
       const ageMs = Math.max(0, nowMs - evMs);
@@ -1223,29 +1349,47 @@ const server = http.createServer(async (req, res) => {
     });
 
     const stateChanged = !knownStateVer || knownStateVer !== dossierStore.stateVersion;
+    const curMindVer = eventBus.mindWorkspace.version || 1;
+    const mindChanged = !knownMindVer || knownMindVer !== curMindVer;
+    const lastChatId = eventBus.getLastChatId();
+
     const payload = {
       woke: result.woke,
       seq: eventBus.seq,
       stateVersion: dossierStore.stateVersion,
-      serverNowIso: new Date(nowMs).toISOString(),
+      mindVersion: curMindVer,
+      lastChatId,
+      localTime,
+      serverNowIso: nowDate.toISOString(),
       serverNowMs: nowMs,
-      liveNow: buildLiveNowSnapshot(nowMs, { role }),
+      liveNow: buildLiveNowSnapshot(nowMs, { role, compact }),
       events: groundedEvents,
-      recentChat: eventBus.getRecentChatSnapshot(nowMs, compact ? 10 : 14),
-      cortexBoard: eventBus.getCortexBoardSnapshot(nowMs, { role }),
+      recentChat: eventBus.getRecentChatSnapshot(nowMs, compact ? 8 : 14, { sinceId: knownChatId }),
+      chatDelta: knownChatId > 0,
+      cortexBoard: eventBus.getCortexBoardSnapshot(nowMs),
       matchScore: dossierStore.dossier.matchScore || { p1: 0, p2: 0 },
       matchesPlayed: dossierStore.dossier.matchesPlayed || 0,
       currentSet: dossierStore.dossier.currentSet || { p1: 0, p2: 0 },
       seriesScore: dossierStore.dossier.seriesScore
     };
 
+    if (mindChanged) {
+      payload.mindWorkspace = eventBus.getMindWorkspaceSnapshot(nowMs, { momentLimit: compact ? 8 : 14 });
+    } else {
+      payload.mindUnchanged = true;
+    }
+
     if (compact) {
-      payload.telemetry = buildCompactTelemetry();
+      if (latestState.sessionMode === "fighting_2p" || latestState.sessionMode === "tower_solo") {
+        payload.telemetry = buildCompactTelemetry();
+      }
       if (stateChanged) {
         payload.consolidation = dossierStore.getConsolidationStatus();
       }
     } else {
-      payload.telemetry = buildCompactTelemetry();
+      if (latestState.sessionMode === "fighting_2p" || latestState.sessionMode === "tower_solo") {
+        payload.telemetry = buildCompactTelemetry();
+      }
       if (stateChanged) {
         payload.opponentModel = dossierStore.dossier.opponentModel;
         payload.gambitStats = dossierStore.dossier.gambitStats;
@@ -1258,6 +1402,9 @@ const server = http.createServer(async (req, res) => {
           payload.activeFighterSkills = { p1: p1Skill, p2: p2Skill };
         }
         payload.agencySummary = agencyLedger.getSummary({ limit: 6 });
+        if (realWorldPulse.enabled) {
+          payload.realWorldBrief = realWorldPulse.getBrief(nowDate);
+        }
       } else {
         payload.stateUnchanged = true;
       }
@@ -1501,14 +1648,27 @@ const server = http.createServer(async (req, res) => {
       const agencyLines = sessionAgency.length
         ? sessionAgency
         : agencyLedger.formatMarkdownLines({ limit: 8 });
+      const sessionMoments = eventBus.formatMomentStreamMarkdown({
+        limit: 16,
+        sinceMs: eventBus.sessionStartedAtMs - 60000
+      });
+      const momentLines = sessionMoments.length
+        ? sessionMoments
+        : eventBus.formatMomentStreamMarkdown({ limit: 8 });
       const saved = dossierStore.saveMatchSummary({
         latestState,
         summary: body.summary || "",
         consolidate: Boolean(body.consolidate),
         tower: Boolean(body.tower),
-        agencyLines
+        agencyLines,
+        momentLines
       });
-      return sendJson(res, 200, { ok: true, agencyDecisionsAttached: agencyLines.length, ...saved });
+      return sendJson(res, 200, {
+        ok: true,
+        agencyDecisionsAttached: agencyLines.length,
+        momentsAttached: momentLines.length,
+        ...saved
+      });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }
@@ -2208,7 +2368,7 @@ server.listen(PORT, HOST, () => {
   dossierStore.persistRivalryMemoryMd();
   const ips = getLanIps();
   const cores = getInstalledCores(CORES_DIR);
-  console.log(`\n🕹️  RETRO AI ARENA v27.2 ONLINE!${IS_ISOLATED_PROFILE ? ` [ISOLATED PROFILE: ${ACTIVE_PROFILE}]` : ""}`);
+  console.log(`\n🕹️  RETRO AI CONSOLE ${APP_VERSION_SHORT} ONLINE!${IS_ISOLATED_PROFILE ? ` [ISOLATED PROFILE: ${ACTIVE_PROFILE}]` : ""}`);
   console.log(`   PC:    http://localhost:${PORT}`);
   for (const { iface, ip } of ips) {
     console.log(`   Phone: http://${ip}:${PORT}  (${iface})`);

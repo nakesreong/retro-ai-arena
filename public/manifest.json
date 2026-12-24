@@ -1,7 +1,7 @@
 {
-  "name": "Retro AI Arena",
-  "short_name": "Retro Arena",
-  "description": "Bring-Your-Own-ROM web & mobile retro fighting emulator (Sega Mega Drive + PlayStation 1) with an AI Partner.",
+  "name": "Retro AI Console",
+  "short_name": "Retro Console",
+  "description": "Bring-Your-Own-ROM web & mobile retro game console (Sega Mega Drive + PlayStation 1) to play co-op, RPGs, and fighters with your AI partner on Controller 2.",
   "start_url": "/",
   "display": "fullscreen",
   "orientation": "landscape",

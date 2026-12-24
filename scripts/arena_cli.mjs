@@ -9,25 +9,25 @@ const STREAM_PROFILES = {
   fast: {
     role: "fast",
     compact: "1",
-    timeout: 20,
-    types: "p1_special,big_swing,gambit_resolved,show_move_done,p2_finisher_attempt,player_chat,screen_changed"
+    timeout: 30,
+    types: "p1_special,big_swing,gambit_resolved,show_move_done,p2_finisher_attempt,player_chat,ram_trigger,world_shift,mind_nudge"
   },
   prefrontal: {
     role: "agent",
     compact: "0",
-    timeout: 25,
-    types: "rom_loaded,char_select_entered,p1_fighter_locked,round_end,match_exited,replay_ready,callout,escalate_chat,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed,policy_numb,session_mode_changed,ram_map_loaded"
+    timeout: 35,
+    types: "rom_loaded,char_select_entered,p1_fighter_locked,round_end,match_exited,replay_ready,callout,escalate_chat,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed,policy_numb,session_mode_changed,ram_map_loaded,ram_trigger,world_shift,mind_nudge,real_world_pulse,paused_changed"
   },
   tower: {
     role: "agent",
     compact: "0",
     timeout: 35,
-    types: "rom_loaded,tower_match_won,tower_match_lost,tower_menu,tower_auto_paused,tower_destiny_selected,replay_ready,ram_p2_pick_failed,char_select_entered,match_exited,policy_numb,policy_loaded,engram_autoloaded,consolidation_ready,callout,player_chat,session_mode_changed"
+    types: "rom_loaded,tower_match_won,tower_match_lost,tower_menu,tower_auto_paused,tower_destiny_selected,replay_ready,ram_p2_pick_failed,char_select_entered,match_exited,policy_numb,policy_loaded,engram_autoloaded,consolidation_ready,callout,player_chat,session_mode_changed,mind_nudge,real_world_pulse"
   },
   all: {
     role: "agent",
     compact: "0",
-    timeout: 20,
+    timeout: 30,
     types: ""
   }
 };
@@ -80,11 +80,15 @@ async function httpJson(method, path, body = undefined) {
 }
 
 function printUsage() {
-  console.log(`Retro AI Arena CLI (${BASE_URL})
+  console.log(`Retro AI Console CLI (${BASE_URL})
 
 Usage:
   node scripts/arena_cli.mjs status
-  node scripts/arena_cli.mjs poll <fast|prefrontal|tower|all> [--since <seq>] [--ver <stateVer>] [--timeout <sec>]
+  node scripts/arena_cli.mjs poll <fast|prefrontal|tower|all> [--since <seq>] [--ver <stateVer>] [--mind-ver <mindVer>] [--chat-id <lastChatId>] [--max-wait <sec=600>] [--once]
+  node scripts/arena_cli.mjs mind [--felt "<mood>: <note>"] [--moment "<1st-person flash>"] [--kind <felt|notice|turning_point|banter|real_world>] [--by <fast|prefrontal>] [--wake-deep] [--hyp "<text>"] [--intent "<text>"] [--remind "<text>"] [--meta key=val] [--pocket '<json>']
+  node scripts/arena_cli.mjs recall "<query>" | --recent   (on-demand episodic memory lookup in AI Mirror)
+  node scripts/arena_cli.mjs clock                         (live local time, NOC shift status & external cross-chat cues)
+  node scripts/arena_cli.mjs meter [start|stop] [--label "<name>"] [--quota <5h%>] [--quota-weekly <wk%>] [--scope <gaming|all>] [--notes "<text>"]
   node scripts/arena_cli.mjs pause <on|off|toggle> [--say "<msg>"]
   node scripts/arena_cli.mjs tower [--limit 20] [--column <novice|warrior|master|champion>] [--autopause <on|off>]
   node scripts/arena_cli.mjs replay [list|latest|keep <label>|auto <on|off|tower>|start|stop] [--id <replayId>] [--limit 10]
@@ -136,6 +140,8 @@ async function main() {
           agentActive: info.agentActive,
           eventSeq: state.eventSeq,
           stateVersion: state.stateVersion,
+          mindVersion: state.mindVersion || 1,
+          lastChatId: state.lastChatId || 0,
           liveNow: state.liveNow,
           matchScore: dossier.matchScore || { p1: 0, p2: 0 },
           matchesPlayed: dossier.matchesPlayed || 0,
@@ -163,18 +169,172 @@ async function main() {
       since = Number(st.eventSeq || 0);
     }
     const ver = flags.ver !== undefined ? Number(flags.ver) : 0;
-    const timeout = flags.timeout !== undefined ? Number(flags.timeout) : prof.timeout;
-    const qs = new URLSearchParams({
-      since: String(Math.max(0, since)),
-      timeout: String(Math.min(45, Math.max(1, timeout))),
-      role: prof.role,
-      compact: prof.compact
-    });
-    if (ver > 0) qs.set("knownStateVer", String(ver));
-    if (prof.types) qs.set("types", prof.types);
+    const mindVer = flags["mind-ver"] !== undefined ? Number(flags["mind-ver"]) : 0;
+    const chatId = flags["chat-id"] !== undefined ? Number(flags["chat-id"]) : 0;
+    const chunkTimeout = flags.timeout !== undefined ? Number(flags.timeout) : prof.timeout;
+    const onceOnly = Boolean(flags.once);
+    const maxWaitSec = flags["max-wait"] !== undefined ? Number(flags["max-wait"]) : onceOnly ? chunkTimeout : 600;
+    const startedMs = Date.now();
 
-    const data = await httpJson("GET", `/api/events/wait?${qs.toString()}`);
-    console.log(JSON.stringify(data));
+    const buildQs = (tSec) => {
+      const qs = new URLSearchParams({
+        since: String(Math.max(0, since)),
+        timeout: String(Math.min(45, Math.max(1, Math.round(tSec)))),
+        role: prof.role,
+        compact: prof.compact
+      });
+      if (ver > 0) qs.set("knownStateVer", String(ver));
+      if (mindVer > 0) qs.set("knownMindVer", String(mindVer));
+      if (chatId > 0) qs.set("knownChatId", String(chatId));
+      if (prof.types) qs.set("types", prof.types);
+      return qs;
+    };
+
+    // Zero-empty-poll blocking loop: silently re-polls inside Node.js (0 LLM tokens!)
+    // until a REAL event arrives (`woke === true`), or `--once` / `--max-wait` expires.
+    let lastData = null;
+    while (true) {
+      const elapsedSec = (Date.now() - startedMs) / 1000;
+      const remainSec = maxWaitSec > 0 ? Math.max(1, maxWaitSec - elapsedSec) : chunkTimeout;
+      const tSec = Math.min(chunkTimeout, remainSec);
+      try {
+        const res = await fetch(`${BASE_URL}/api/events/wait?${buildQs(tSec).toString()}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        lastData = data;
+        if (data.woke || onceOnly) {
+          console.log(JSON.stringify(data));
+          return;
+        }
+        if (Number.isFinite(Number(data.seq)) && Number(data.seq) > since) {
+          since = Number(data.seq);
+        }
+      } catch (err) {
+        if (onceOnly) {
+          console.error(JSON.stringify({ ok: false, error: err.message }));
+          process.exit(1);
+        }
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+      if (maxWaitSec > 0 && (Date.now() - startedMs) / 1000 >= maxWaitSec) {
+        console.log(JSON.stringify(lastData || { woke: false, seq: since, events: [] }));
+        return;
+      }
+    }
+  }
+
+  if (subcmd === "mind") {
+    const hasWrite =
+      flags.felt !== undefined ||
+      flags.mood !== undefined ||
+      flags.note !== undefined ||
+      flags.moment !== undefined ||
+      flags.hyp !== undefined ||
+      flags.intent !== undefined ||
+      flags.remind !== undefined ||
+      flags.meta !== undefined ||
+      flags.pocket !== undefined ||
+      flags["wake-deep"] !== undefined ||
+      flags["clear-reminders"] !== undefined ||
+      positional.length > 0;
+
+    if (!hasWrite) {
+      const limit = flags.limit !== undefined ? `?limit=${Math.max(4, Math.min(24, Number(flags.limit) || 16))}` : "";
+      const data = await httpJson("GET", `/api/mind${limit}`);
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+
+    const body = {};
+    if (flags.by) body.by = String(flags.by);
+    if (flags.felt !== undefined) {
+      const rawFelt = String(flags.felt).trim();
+      const colonIdx = rawFelt.indexOf(":");
+      if (colonIdx > 0 && colonIdx < 32) {
+        body.feltState = {
+          mood: rawFelt.slice(0, colonIdx).trim(),
+          note: rawFelt.slice(colonIdx + 1).trim()
+        };
+      } else {
+        body.feltState = { mood: rawFelt };
+      }
+    }
+    if (flags.mood !== undefined) {
+      body.feltState = { ...(body.feltState || {}), mood: String(flags.mood) };
+    }
+    if (flags.note !== undefined) {
+      body.feltState = { ...(body.feltState || {}), note: String(flags.note) };
+    }
+    if (flags.intensity !== undefined) {
+      body.feltState = { ...(body.feltState || {}), intensity: Number(flags.intensity) };
+    }
+    const momentTxt = flags.moment !== undefined ? String(flags.moment) : positional.join(" ").trim();
+    if (momentTxt) {
+      body.moment = { text: momentTxt, kind: String(flags.kind || "felt") };
+    }
+    if (flags["wake-deep"]) {
+      body.wakeDeep = true;
+      if (flags.reason) body.reason = String(flags.reason);
+    }
+    const pocket = flags.pocket ? JSON.parse(String(flags.pocket)) : {};
+    if (flags.hyp !== undefined) pocket.addHypothesis = String(flags.hyp);
+    if (flags.intent !== undefined) pocket.addIntention = String(flags.intent);
+    if (flags.remind !== undefined) pocket.addReminder = String(flags.remind);
+    if (flags["clear-reminders"]) pocket.clearReminders = true;
+    if (flags.meta !== undefined) {
+      const rawMeta = String(flags.meta);
+      const eqIdx = rawMeta.indexOf("=");
+      if (eqIdx > 0) {
+        const k = rawMeta.slice(0, eqIdx).trim();
+        const v = rawMeta.slice(eqIdx + 1).trim();
+        pocket.setMeta = { ...(pocket.setMeta || {}), [k]: v };
+      }
+    }
+    if (Object.keys(pocket).length > 0) body.pocket = pocket;
+
+    const resp = await httpJson("POST", "/api/mind", body);
+    console.log(JSON.stringify(resp, null, 2));
+    return;
+  }
+
+  if (subcmd === "recall") {
+    const query = flags.query !== undefined ? String(flags.query) : positional.join(" ").trim();
+    const recent = Boolean(flags.recent) || !query;
+    const resp = await httpJson("POST", "/api/memory/recall", { query, recent });
+    console.log(JSON.stringify(resp, null, 2));
+    return;
+  }
+
+  if (subcmd === "clock") {
+    const resp = await httpJson("GET", "/api/world/pulse");
+    console.log(JSON.stringify(resp, null, 2));
+    return;
+  }
+
+  if (subcmd === "meter") {
+    const action = String(positional[0] || "status").trim().toLowerCase();
+    if (action === "start") {
+      const body = {};
+      if (flags.label) body.label = String(flags.label);
+      else if (positional.length > 1) body.label = positional.slice(1).join(" ");
+      if (flags.quota !== undefined) body.quotaStart5h = flags.quota;
+      if (flags["quota-weekly"] !== undefined) body.quotaStartWeekly = flags["quota-weekly"];
+      if (flags.scope) body.scope = String(flags.scope);
+      const resp = await httpJson("POST", "/api/meter/start", body);
+      console.log(JSON.stringify(resp, null, 2));
+      return;
+    }
+    if (action === "stop") {
+      const body = {};
+      if (flags.quota !== undefined) body.quotaEnd5h = flags.quota;
+      if (flags["quota-weekly"] !== undefined) body.quotaEndWeekly = flags["quota-weekly"];
+      if (flags.notes) body.notes = String(flags.notes);
+      const resp = await httpJson("POST", "/api/meter/stop", body);
+      console.log(JSON.stringify(resp, null, 2));
+      return;
+    }
+    const resp = await httpJson("GET", "/api/meter");
+    console.log(JSON.stringify(resp, null, 2));
     return;
   }
 

@@ -273,6 +273,9 @@ export class ArenaRamReader {
     this.lastMatchWinner = null; // "p1" | "p2" | null (tracks champion who stays on CHAR_SELECT!)
     this.lastWinnerFighter = null;
     this.customMap = null;
+    this._prevCustomFields = null;
+    this._triggerLastFired = new Map();
+    this._triggerPrevCond = new Map();
     this._scanPrev = null;
     this._scanType = "u16";
     this._scanRange = null;
@@ -296,6 +299,9 @@ export class ArenaRamReader {
   }
 
   setCustomRamMap(mapDef) {
+    this._prevCustomFields = null;
+    this._triggerLastFired = new Map();
+    this._triggerPrevCond = new Map();
     if (!mapDef || typeof mapDef !== "object" || (!mapDef.fields && !mapDef.arrays)) {
       this.customMap = null;
       return { ok: true, active: false, name: null };
@@ -306,6 +312,7 @@ export class ArenaRamReader {
       romMatch: mapDef.romMatch || null,
       fields: mapDef.fields && typeof mapDef.fields === "object" ? mapDef.fields : {},
       arrays: mapDef.arrays && typeof mapDef.arrays === "object" ? mapDef.arrays : {},
+      triggers: Array.isArray(mapDef.triggers) ? mapDef.triggers.slice(0, 32) : [],
       hud: mapDef.hud && typeof mapDef.hud === "object" ? mapDef.hud : null
     };
     return { ok: true, active: true, name: this.customMap.name };
@@ -313,6 +320,80 @@ export class ArenaRamReader {
 
   clearCustomRamMap() {
     this.customMap = null;
+    this._prevCustomFields = null;
+    this._triggerLastFired = new Map();
+    this._triggerPrevCond = new Map();
+  }
+
+  _evalRamTriggers(ramCustom, nowMs) {
+    const triggers = this.customMap?.triggers;
+    if (!ramCustom || !Array.isArray(triggers) || triggers.length === 0) return [];
+    const fired = [];
+    const prevMap = this._prevCustomFields;
+
+    for (let i = 0; i < triggers.length; i++) {
+      const tr = triggers[i];
+      if (!tr || typeof tr !== "object" || !tr.field) continue;
+      const field = String(tr.field);
+      const id = String(tr.id || `${field}_${tr.on || "changed"}_${i}`).slice(0, 48);
+      const cur = ramCustom[field];
+      if (cur === undefined || cur === null) continue;
+      const prev = prevMap ? prevMap[field] : undefined;
+      const on = String(tr.on || "changed").toLowerCase();
+      const cooldownMs = Math.max(250, Number(tr.cooldownMs) || 2500);
+      const lastFired = this._triggerLastFired.get(id) || 0;
+      const curNum = Number(cur);
+      const prevNum = prev !== undefined && prev !== null ? Number(prev) : NaN;
+      const valNum = Number(tr.value);
+      const minDelta = Math.max(1, Number(tr.minDelta) || 1);
+
+      let matched = false;
+      let edgeOnly = false;
+      if (on === "changed") {
+        matched = prev !== undefined && cur !== prev;
+      } else if (on === "inc") {
+        matched = Number.isFinite(curNum) && Number.isFinite(prevNum) && curNum - prevNum >= minDelta;
+      } else if (on === "dec") {
+        matched = Number.isFinite(curNum) && Number.isFinite(prevNum) && prevNum - curNum >= minDelta;
+      } else if (on === "lt" || on === "lte" || on === "gt" || on === "gte" || on === "eq" || on === "neq") {
+        edgeOnly = true;
+        if (on === "eq") matched = cur == tr.value;
+        else if (on === "neq") matched = cur != tr.value;
+        else if (Number.isFinite(curNum) && Number.isFinite(valNum)) {
+          if (on === "lt") matched = curNum < valNum;
+          else if (on === "lte") matched = curNum <= valNum;
+          else if (on === "gt") matched = curNum > valNum;
+          else if (on === "gte") matched = curNum >= valNum;
+        }
+      }
+
+      const prevCond = Boolean(this._triggerPrevCond.get(id));
+      this._triggerPrevCond.set(id, matched);
+
+      const shouldFire = matched && (!edgeOnly || !prevCond) && nowMs - lastFired >= cooldownMs;
+      if (shouldFire) {
+        this._triggerLastFired.set(id, nowMs);
+        fired.push({
+          id,
+          field,
+          on,
+          label: tr.label ? String(tr.label).slice(0, 96) : null,
+          tier: tr.tier || "both",
+          prev: prev !== undefined ? prev : null,
+          cur,
+          delta: Number.isFinite(curNum) && Number.isFinite(prevNum) ? Number((curNum - prevNum).toFixed(3)) : null
+        });
+      }
+    }
+
+    const nextPrev = {};
+    for (const [k, v] of Object.entries(ramCustom)) {
+      if (k !== "_map" && (typeof v === "number" || typeof v === "string" || typeof v === "boolean")) {
+        nextPrev[k] = v;
+      }
+    }
+    this._prevCustomFields = nextPrev;
+    return fired;
   }
 
   // Returns true when this ROM has a deterministic 100% native RAM profile (zero WebGL readback needed!).
@@ -1721,6 +1802,8 @@ export class ArenaRamReader {
     }
 
     const ramCustom = this._evalCustomMap(view);
+    const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const ramTriggers = this._evalRamTriggers(ramCustom, nowMs);
     const hud = this.customMap?.hud || null;
     const projectHp = (field, maxVal, fallback = 100) => {
       if (!field || ramCustom?.[field] === undefined || ramCustom?.[field] === null) return fallback;
@@ -1775,6 +1858,7 @@ export class ArenaRamReader {
       p1ActionInfo: null,
       p2ActionInfo: null,
       ramCustom,
+      ramTriggers,
       roundReset: false,
       roundEnded: false,
       roundWinner: null

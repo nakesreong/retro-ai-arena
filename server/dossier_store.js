@@ -65,6 +65,7 @@ class DossierStore {
 
     this.cachedPersona = { mtimeMs: 0, data: null };
     this.lastAgencyLines = [];
+    this.lastMomentLines = [];
     this.stateVersion = 1;
     this.reflexTuning = this.loadReflexTuning();
     this.fighterSkills = this.loadFighterSkills();
@@ -403,7 +404,7 @@ class DossierStore {
     this.persistRivalryMemoryMd();
   }
 
-  persistRivalryMemoryMd(lastSummaryText = null, agencyLines = null) {
+  persistRivalryMemoryMd(lastSummaryText = null, agencyLines = null, momentLines = null) {
     try {
       if (lastSummaryText) {
         this.dossier.lastChronicle = {
@@ -413,6 +414,9 @@ class DossierStore {
       }
       if (Array.isArray(agencyLines)) {
         this.lastAgencyLines = agencyLines.slice(-8);
+      }
+      if (Array.isArray(momentLines)) {
+        this.lastMomentLines = momentLines.slice(-10);
       }
       const d = this.dossier;
       const p1 = d.playerName || "Player 1";
@@ -467,6 +471,11 @@ class DossierStore {
       if (highlights.length > 0) {
         lines.push(``, `## Recent Highlights`);
         for (const h of highlights) lines.push(`- ${h.text}`);
+      }
+
+      if (this.lastMomentLines && this.lastMomentLines.length > 0) {
+        lines.push(``, `## Lived Moment Stream (First-Person Experience)`);
+        for (const mLine of this.lastMomentLines.slice(-8)) lines.push(mLine);
       }
 
       if (this.lastAgencyLines && this.lastAgencyLines.length > 0) {
@@ -784,13 +793,14 @@ class DossierStore {
     this.persistDossier();
   }
 
-  saveMatchSummary({ latestState, summary = "", consolidate = false, agencyLines = [], tower = false }) {
+  saveMatchSummary({ latestState, summary = "", consolidate = false, agencyLines = [], momentLines = [], tower = false }) {
     const isTower = Boolean(tower || latestState.sessionMode === "tower_solo" || latestState.matchMode === "TOWER_P2_VS_CPU");
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const outPath = path.join(this.historyDir, `match_${stamp}.md`);
     const ms = this.dossier.matchScore || { p1: 0, p2: 0 };
     const ts = this.ensureTowerStats();
     const cleanAgency = Array.isArray(agencyLines) ? agencyLines.filter(Boolean) : [];
+    const cleanMoments = Array.isArray(momentLines) ? momentLines.filter(Boolean) : [];
     const mdParts = isTower
       ? [
           `# Solo Arcade Tower Chronicle — ${new Date().toISOString()}`,
@@ -819,6 +829,9 @@ class DossierStore {
           summary || "(no summary provided)",
           ""
         ];
+    if (cleanMoments.length > 0) {
+      mdParts.push("## Lived Moment Stream (First-Person Experience)", ...cleanMoments, "");
+    }
     if (cleanAgency.length > 0) {
       mdParts.push("## Agency Ledger (My Decisions & Outcomes)", ...cleanAgency, "");
     }
@@ -827,7 +840,7 @@ class DossierStore {
     if (consolidate) {
       this.dossier.consolidation = this.createEmptyConsolidation();
     }
-    this.persistRivalryMemoryMd(summary || "", cleanAgency);
+    this.persistRivalryMemoryMd(summary || "", cleanAgency, cleanMoments);
     this.persistDossier();
     this.appendMatchLog({
       event: "match_summary_saved",

@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0c0c0f" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>Retro AI Arena — Play Classic Fighters With Your AI Partner</title>
+  <title>Retro AI Console — Play Classic Sega &amp; PS1 Games With Your AI Partner</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -30,7 +30,10 @@
           </svg>
         </span>
         <div class="brand-text">
-          <h1 id="brand-title">RETRO AI ARENA</h1>
+          <div class="brand-title-row">
+            <h1 id="brand-title">RETRO AI CONSOLE</h1>
+            <span id="app-version-badge" class="version-badge" title="App version">v37.0</span>
+          </div>
           <span id="status-pill" class="status-pill">Bring Your Own ROM (.bin / .md / .chd / .cue)</span>
         </div>
       </div>
@@ -52,7 +55,7 @@
             <span id="policy-badge" class="policy-badge hidden" title="Live AI-authored combat policy active">🧠 POLICY</span>
             <span id="cortex-badge" class="cortex-badge offline">NO AGENT</span>
           </div>
-          <p id="partner-quip" class="partner-quip">Drop a Sega MD or PS1 fighting ROM — your AI partner is ready on Player 2!</p>
+          <p id="partner-quip" class="partner-quip">Drop a Sega MD or PS1 ROM — your AI partner is ready on Controller 2!</p>
         </div>
 
         <div class="hud-fighter hud-p2">
@@ -68,7 +71,8 @@
         <button id="btn-feed-toggle" class="btn btn-ghost active" title="Show/Hide Live Commentary Feed">💬</button>
         <button id="btn-movelist" class="btn btn-crimson active">📜 Moves</button>
         <button id="btn-lang" class="btn btn-ghost" title="Switch EN / RU">EN</button>
-        <button id="btn-settings" class="btn btn-ghost" title="Settings & AI Partner Persona">⚙️</button>
+        <button id="btn-meter" class="btn btn-ghost" title="Session Token &amp; Quota Benchmark Meter">📊 Meter</button>
+        <button id="btn-settings" class="btn btn-ghost" title="Console Settings &amp; Controls">⚙️</button>
         <button id="btn-fullscreen" class="btn btn-ghost" title="Fullscreen">⛶</button>
       </div>
     </header>
@@ -146,7 +150,7 @@
                   <rect x="46" y="20" width="6" height="6" fill="#ffe600"/>
                 </svg>
               </div>
-              <h2 id="launcher-title">RETRO AI ARENA</h2>
+              <h2 id="launcher-title">RETRO AI CONSOLE</h2>
               <p id="launcher-sub" class="launcher-sub">Sega Mega Drive / Genesis & PlayStation 1 • 100% Offline BYOR</p>
 
               <div class="console-pills" id="console-pills">
@@ -273,7 +277,7 @@
     <div class="modal-backdrop hidden" id="settings-modal">
       <div class="modal-card">
         <div class="modal-header">
-          <h2 id="settings-title">⚙️ Arena Settings</h2>
+          <h2 id="settings-title">⚙️ Console Settings</h2>
           <button id="btn-close-settings" class="btn btn-ghost">✕</button>
         </div>
 
@@ -405,6 +409,53 @@
             </div>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Session Token & Quota Benchmark Meter Modal -->
+  <div class="modal-backdrop hidden" id="meter-modal">
+    <div class="modal-card meter-modal-card">
+      <div class="modal-header">
+        <h2 id="meter-title">📊 Session Quota &amp; Token Meter</h2>
+        <button id="btn-close-meter" class="btn btn-ghost" type="button">✕</button>
+      </div>
+      <div class="meter-body">
+        <p id="meter-hint" class="setting-note" style="margin-top:0; margin-bottom:10px;"></p>
+
+        <div class="meter-controls-grid">
+          <div class="setting-block">
+            <label for="inp-meter-label" id="lbl-meter-label">Session Label / Model</label>
+            <input id="inp-meter-label" class="input-full" type="text" maxlength="64" placeholder="Diablo · Helium High" />
+          </div>
+          <div class="setting-block">
+            <label for="sel-meter-scope" id="lbl-meter-scope">Streams Scope</label>
+            <select id="sel-meter-scope" class="input-full">
+              <option value="gaming" selected>🎮 Gaming Streams Only</option>
+              <option value="all">🌐 All Active IDE Tabs</option>
+            </select>
+          </div>
+          <div class="setting-block">
+            <label for="inp-meter-qstart" id="lbl-meter-qstart">5h Quota BEFORE (%)</label>
+            <input id="inp-meter-qstart" class="input-full" type="number" step="0.1" min="0" max="100" placeholder="e.g. 12" />
+          </div>
+          <div class="setting-block">
+            <label for="inp-meter-qend" id="lbl-meter-qend">5h Quota AFTER (%)</label>
+            <input id="inp-meter-qend" class="input-full" type="number" step="0.1" min="0" max="100" placeholder="e.g. 19" />
+          </div>
+        </div>
+
+        <div class="meter-btn-row">
+          <button id="btn-meter-start" class="btn btn-accent" type="button">▶ Start Session</button>
+          <button id="btn-meter-stop" class="btn btn-crimson" type="button" disabled>⏹ Stop &amp; Save</button>
+          <button id="btn-meter-refresh" class="btn btn-ghost" type="button">↻ Refresh</button>
+        </div>
+
+        <div id="meter-live-grid" class="meter-live-grid"></div>
+        <div id="meter-models-box" class="meter-models-box"></div>
+
+        <hr class="modal-sep" />
+        <div id="meter-history-box" class="meter-history-box"></div>
       </div>
     </div>
   </div>

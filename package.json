@@ -1,7 +1,7 @@
 {
   "name": "retro-ai-arena",
-  "version": "32.0.0",
-  "description": "Bring-Your-Own-ROM web & mobile retro console emulator (Sega Mega Drive / Genesis + PlayStation 1) for 2P Fighting, Co-op & Freehand play with a 3-tier cascaded AI partner, universal WASM RAM telemetry/scanner, and Local Agent Bridge.",
+  "version": "37.0.0",
+  "description": "Retro AI Console — Bring-Your-Own-ROM web & mobile retro game console (Sega Mega Drive / Genesis + PlayStation 1) for 2P Co-op, RPG, Fighting & Freehand play with your AI partner on Controller 2, Unified Mind Workspace, universal WASM RAM scanner, and Local Agent Bridge.",
   "main": "server.js",
   "license": "MIT",
   "scripts": {
