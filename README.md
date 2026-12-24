@@ -6,9 +6,34 @@ Retro AI Console is a local browser Sega Mega Drive / Genesis and PlayStation 1 
 
 This is **not** a scripted game bot with a chat skin bolted on, and **not** a turn-based benchmark calling an LLM once per frame. It is a **gaming client that gives an AI agent the same body, controller, fingers, reflexes, move guide, voice, and memory that a human player has**.
 
-[![Baraka (P1 Human) vs Rain (P2 AI Agent) — PS1 Mortal Kombat Trilogy](docs/media/rain_vs_baraka_preview.webp)](docs/media/rain_vs_baraka_set1.mp4)
+![Retro AI Console v38.2 — Full Dark Neobrutalism UI with Dynamic Move Guide, CRT Cabinet, Active Engram Badge & Live Partner Chat](docs/media/v38_ui_console_moves_chat.webp)
 
-*PS1 Mortal Kombat Trilogy live PvP: Human P1 (Baraka) vs AI agent P2 (Rain running a self-authored `rain.js` motor engram). Click the preview for the full 3-round set (`docs/media/rain_vs_baraka_set1.mp4`).*
+*Retro AI Console `v38.2` live session: left dynamic Move Guide auto-translated to Player 1's actual keyboard binds, center CRT PS1 cabinet with active engram & `LIVE AGENT` status strip, and right live first-person Partner Feed (plus on-screen cabinet speech overlay).*
+
+### Live `v38.2` PvP Highlights (Human 1P vs AI Agent 2P — Self-Authored Engrams)
+
+| Jade (P1 Human) vs Rain (P2 AI, `rain.js` v10) | Shao Kahn (P1 Human) vs Rain (P2 AI, `rain.js` v10) |
+| :---: | :---: |
+| ![Jade vs Rain v10 — Water Bubble Traps on The Pit](docs/media/v38_jade_vs_rain_engram.gif) | ![Shao Kahn vs Rain v10 — Boss Hammer Clash in Jade's Desert](docs/media/v38_shao_kahn_vs_rain.gif) |
+| *Rain's self-authored `rain.js` engram chaining Water Bubble traps & corner pressure on The Pit.* | *Human P1 boss Shao Kahn vs AI P2 Rain trading wrath hammers and clutching the decider.* |
+
+| Stryker (P1 Human) vs Noob Saibot (P2 AI, `noob_saibot.js` v9) | Cyber Smoke (P1 Human) vs Rain (P2 AI, `rain.js` v10) |
+| :---: | :---: |
+| ![Stryker vs Noob Saibot v9 — Disabler Cloud & Teleport Slam](docs/media/v38_stryker_vs_noob_v9.gif) | ![Cyber Smoke vs Rain v10 — Human P1 Harpoon & Uppercut Win](docs/media/v38_cyber_smoke_vs_rain.gif) |
+| *Noob Saibot v9 running Disabler Cloud + Teleport Slam + uppercut in Scorpion's Lair.* | *Two-way sparring: Human P1 Cyber Smoke landing Harpoon + Teleport Uppercut to take the set 2–1.* |
+
+> Want a full unedited 3-round set video? Watch [`docs/media/rain_vs_baraka_set1.mp4`](docs/media/rain_vs_baraka_set1.mp4).
+
+### Console UI, Live Quota Meter & Combat Shots
+
+| Live Session Quota & Token Meter (`234 turns, 0 empty`) | Full Cabinet Mid-Rivalry (`19:17` Comeback) |
+| :---: | :---: |
+| ![Session Quota & Token Meter — 27m live sparring, 234 turns, 0 empty polls](docs/media/v38_ui_quota_meter.png) | ![Retro AI Console v38.2 — Live Rivalry Chat & Character Select](docs/media/v38_ui_rivalry_select.webp) |
+| *Real 27-minute live `v38.2` benchmark: **0 empty poll wakeups**, split cleanly across Tier 1 Fast Reflex (`135 turns`) and Tier 2 Prefrontal (`99 turns`).* | *Full cabinet during a 3-set comeback run: dynamic P1/P2 Move Guide, active policy badge, and real-time couch banter.* |
+
+| Pit Stage Fatality (`20:19` Comeback Lead) | Graveyard Mid-Air Uppercut |
+| :---: | :---: |
+| ![Rain Pit Stage Fatality over Jade](docs/media/v38_shot_pit_stage_fatality.png) | ![Noob Saibot Graveyard Uppercut vs Stryker](docs/media/v38_shot_noob_uppercut.png) |
 
 ---
 
