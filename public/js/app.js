@@ -101,6 +101,8 @@ let lastStateSentAt = 0;
 let lastTelemetrySentAt = 0;
 let lastTelemetryPacket = null;
 let lastFrameSentAt = 0;
+let sightedSnapInFlight = false;
+let sightedSnapTimers = [];
 let p1FighterId = "kung_lao";
 let p2FighterId = null;
 let liveFightersSynced = false;
@@ -362,6 +364,22 @@ const partner = new PartnerBrain({
       });
     }
   },
+  onPickAutoPause: (info = {}) => {
+    if (!nostalgist || isPaused) return;
+    setPausedState(true);
+    scheduleSightedSnapshot("pick_paused_for_engram", { force: true });
+    if (bridge.isOpen()) {
+      bridge.send({
+        kind: "arena_event",
+        eventType: "pick_paused_for_engram",
+        payload: {
+          fighter: info.fighter || partner.p2FighterId || null,
+          p1Fighter: partner.p1FighterId || null,
+          screen: info.screen || lastRamScreen
+        }
+      });
+    }
+  },
   onEnsureUnpaused: () => {
     if (nostalgist && isPaused) {
       setPausedState(false);
@@ -428,12 +446,16 @@ const bridge = createBridgeClient({
     } else if (msg.type === "capture_frame") {
       const reqId = msg.requestId || null;
       const maxWidth = Math.min(800, Math.max(240, Number(msg.maxWidth) || 512));
-      const doCapture = () => {
-        const dataUrl = nostalgist ? vision.captureFrameDataUrl(maxWidth) : null;
+      const attemptCapture = (triesLeft) => {
+        const dataUrl = nostalgist ? vision.captureFrameDataUrl(maxWidth, { checkBlank: triesLeft > 0 }) : null;
+        if (!dataUrl && triesLeft > 0 && typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => attemptCapture(triesLeft - 1));
+          return;
+        }
         bridge.send({ kind: "frame", tabId, dataUrl: dataUrl || "", requestId: reqId, onDemand: true });
       };
-      if (typeof requestAnimationFrame === "function") requestAnimationFrame(doCapture);
-      else doCapture();
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => attemptCapture(2));
+      else attemptCapture(0);
     } else if (msg.type === "set_ram_map") {
       const res = ramReader.setCustomRamMap(msg.map || null);
       bridge.send({
@@ -862,6 +884,45 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
   }
 }
 
+function scheduleSightedSnapshot(reason = "periodic", { maxWidth = 448, force = false, delayMs = 0 } = {}) {
+  if (!nostalgist || !bridge.isOpen() || document.hidden || !prefs.streamFrames) return;
+  const run = () => {
+    if (!nostalgist || !bridge.isOpen() || document.hidden || sightedSnapInFlight) return;
+    const now = performance.now();
+    if (!force && now - lastFrameSentAt < 2200) return;
+    sightedSnapInFlight = true;
+    const attempt = (triesLeft) => {
+      if (!nostalgist || !bridge.isOpen() || document.hidden) {
+        sightedSnapInFlight = false;
+        return;
+      }
+      const dataUrl = vision.captureFrameDataUrl(maxWidth, { checkBlank: true });
+      if (dataUrl) {
+        lastFrameSentAt = performance.now();
+        sightedSnapInFlight = false;
+        bridge.send({ kind: "frame", tabId, dataUrl, reason });
+        return;
+      }
+      if (triesLeft > 0 && typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => attempt(triesLeft - 1));
+      } else {
+        sightedSnapInFlight = false;
+      }
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => attempt(2));
+    else attempt(0);
+  };
+  if (delayMs > 0) {
+    const tid = setTimeout(() => {
+      sightedSnapTimers = sightedSnapTimers.filter((x) => x !== tid);
+      run();
+    }, delayMs);
+    sightedSnapTimers.push(tid);
+  } else {
+    run();
+  }
+}
+
 function onVisionTick() {
   if (!nostalgist || isPaused) return;
   const now = performance.now();
@@ -1010,6 +1071,11 @@ function onVisionTick() {
         });
       }
       if (prevScreen !== null && bridge.isOpen() && !document.hidden) {
+        if (ram.screen === "CHAR_SELECT") {
+          scheduleSightedSnapshot("char_select_entered", { delayMs: 1100, force: true });
+        } else if (ram.screen === "FIGHTING") {
+          scheduleSightedSnapshot("round_start", { delayMs: 1600 });
+        }
         bridge.send({
           kind: "arena_event",
           eventType: "screen_changed",
@@ -1156,6 +1222,7 @@ function onVisionTick() {
 
   if (bridge.isOpen() && !document.hidden) {
     if (v.roundEnded && v.roundWinner && activeSession) {
+      scheduleSightedSnapshot("round_end", { force: true });
       const p1Observation = !cpuOpponent
         ? partner.finalizePlayerRoundObservation({
             winner: v.roundWinner,
@@ -1248,19 +1315,22 @@ function onVisionTick() {
       });
     }
 
-    // v22.2 / v27.0: Never stall WebGL with periodic toDataURL GPU readbacks while native RAM reader is active
-    // OR in Co-op/Freehand mode (where agents use zero-overhead on-demand `capture_frame` / `snap`!).
-    const frameInterval = v.inMatch ? 2800 : 2400;
+    // v38.6 Periodic Sighted Snapshots (Native Multimodal Vision without GPU TDR!):
+    // - On native RAM ROMs (PS1 MKT): 1 lightweight rAF-synced 448px snapshot every 6.5s during live FIGHTING
+    //   (0.15 Hz — zero TDR risk!) + event triggers on char_select/round_start/round_end so `live_state/frame.png`
+    //   is always fresh whenever the LLM wants to look at the arena with its own eyes!
+    // - On pixel-vision fighting ROMs: 2.8s cadence.
+    const isNativeRamFight = ram.supported && ramReader.usesZeroGpuRamMode();
+    const frameInterval = isNativeRamFight ? 6500 : (v.inMatch ? 2800 : 2400);
     if (
       prefs.streamFrames &&
       isFightingMode(partner.sessionMode) &&
-      !ram.supported &&
-      !ramReader.usesZeroGpuRamMode() &&
+      (!isNativeRamFight || (v.inMatch && ram.screen === "FIGHTING")) &&
       now - lastFrameSentAt >= frameInterval
     ) {
-      lastFrameSentAt = now;
-      const dataUrl = vision.captureFrameDataUrl(384);
-      if (dataUrl) bridge.send({ kind: "frame", tabId, dataUrl });
+      scheduleSightedSnapshot(isNativeRamFight ? "fight_pulse" : "pixel_pulse", {
+        maxWidth: isNativeRamFight ? 448 : 384
+      });
     }
   }
 }

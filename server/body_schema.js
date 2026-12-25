@@ -296,13 +296,22 @@ function buildBodySnapshot({
   }
 
   let activeDriver = "none";
+  const mirrorState = latestState.mirror && typeof latestState.mirror === "object" ? latestState.mirror : null;
+  const mirrorImitating =
+    isFighting &&
+    mirrorState?.mode === "imitate" &&
+    Number(mirrorState?.rounds || mirrorSnapshot?.totalRoundsObserved || 0) > 0;
   if (handsState === "paused") activeDriver = "emulator_paused";
   else if (handsState === "hands_off" || handsState === "hands_off_guard") activeDriver = "controller_on_couch";
   else if (handsState === "disconnected") activeDriver = "no_browser_ws";
   else if (handsState === "disabled") activeDriver = "p2_port_off";
   else if (handsState === "spectating_cpu") activeDriver = "cpu_took_p2_press_START";
-  else if (pol?.active && !pol?.disabledByErrors) {
+  else if (mirrorImitating) {
+    activeDriver = `mirror:imitate(${mirrorState.fighter || latestState.p2Fighter || "global"})`;
+  } else if (pol?.active && !pol?.disabledByErrors) {
     activeDriver = `engram:${pol.name || "policy"}${pol.stance ? ` (${pol.stance})` : ""}`;
+  } else if (isFighting && mirrorState?.mode === "blend" && Number(mirrorState?.rounds || 0) > 0) {
+    activeDriver = `mirror:blend(${mirrorState.fighter || latestState.p2Fighter || "global"})`;
   } else if (isFighting) {
     activeDriver = `reflex:${latestState.tactic || "adaptive"}`;
   } else {
@@ -320,7 +329,7 @@ function buildBodySnapshot({
         "act --hands keep --pad-press START (join 2P if CPU took over — 220ms hold)",
         "act --hands keep --finisher [fatality|friendship|babality|animality|stage|auto]",
         "act --hands keep --no-finishers|--no-specials|--no-throws|--no-sweeps|--no-block|--no-attack",
-        "act --hands keep --pick <fighter> (RAM BFS pick on CHAR_SELECT)"
+        "act --hands keep --pick <fighter> [--pause-on-round] --and-poll fast (RAM BFS pick on CHAR_SELECT; --pause-on-round pauses on load for engram authoring)"
       ]
     : [
         "act --hands drop (release all P2 buttons & pause co-op driver)",
@@ -468,6 +477,7 @@ function renderDeepBodyMarkdown(body) {
     if (!body.playerMirror.p2Summary && body.playerMirror.globalSummary) {
       lines.push(`- **P1 Global Fighting Style:** ${body.playerMirror.globalSummary}`);
     }
+    lines.push(`- **Full Behavioral Dossier:** \`live_state/PLAYER_MIRROR_DOSSIER.md\` (copy style into engrams or run \`mirror mode imitate\` / \`mirror synth <fighter> --save --apply\`)`);
   }
   if (body.ramMapActive) {
     lines.push(`- **Active RAM Map:** \`${body.ramMapActive}\` (fields: ${(body.ramMapFields || []).join(", ") || "none"})`);

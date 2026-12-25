@@ -66,6 +66,7 @@ export class PartnerBrain {
     onAgreementsChange,
     onSessionModeChange,
     onTowerAutoPause,
+    onPickAutoPause,
     onEnsureUnpaused,
     getP1KeyLabels,
     getRamSnapshot
@@ -84,6 +85,7 @@ export class PartnerBrain {
     this.onAgreementsChange = onAgreementsChange;
     this.onSessionModeChange = onSessionModeChange;
     this.onTowerAutoPause = onTowerAutoPause;
+    this.onPickAutoPause = onPickAutoPause;
     this.onEnsureUnpaused = onEnsureUnpaused;
     this.getP1KeyLabels = getP1KeyLabels;
     this.getRamSnapshot = getRamSnapshot;
@@ -154,6 +156,7 @@ export class PartnerBrain {
       runSequence: (steps) => this.runSequence(steps),
       randomPickFighterP2: (opts) => this.randomPickFighterP2(opts),
       onTowerAutoPause: (reason) => this.onTowerAutoPause?.(reason),
+      onPickAutoPause: (payload) => this.onPickAutoPause?.(payload),
       onEnsureUnpaused: () => this.onEnsureUnpaused?.(),
       onEvent: (type, payload) => this.onArenaEvent?.(type, payload)
     });
@@ -1511,7 +1514,7 @@ export class PartnerBrain {
 
     const moodSpeedup = this.mood === "tilt" || this.mood === "hype" ? 0.88 : 1.0;
     const rawDelay = (prof.minDelayMs + Math.random() * (prof.maxDelayMs - prof.minDelayMs)) * moodSpeedup * flowSpeedMul;
-    const delay = Math.max(115, rawDelay);
+    const delay = Math.max(HUMAN_MIN_DECISION_MS, rawDelay);
     this.nextThinkAt = now + delay;
 
     if (!this.agreements.noAttack && !this.agreements.letP1Finish) {
@@ -1921,7 +1924,7 @@ export class PartnerBrain {
         break;
       case "pick_fighter":
         if (cmd.fighter) {
-          await this.menuCopilot.pickFighterByRam(cmd.fighter);
+          await this.menuCopilot.pickFighterByRam(cmd.fighter, { pauseOnRound: Boolean(cmd.pauseOnRound) });
           if (cmd.say) this._say(String(cmd.say), true);
         }
         break;

@@ -35,7 +35,7 @@ const STREAM_PROFILES = {
     role: "agent",
     compact: "0",
     timeout: 35,
-    types: "rom_loaded,char_select_entered,p1_fighter_locked,round_end,match_exited,replay_ready,callout,escalate_chat,body_feedback,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed,policy_numb,session_mode_changed,ram_map_loaded,ram_trigger,world_shift,mind_nudge,real_world_pulse"
+    types: "rom_loaded,char_select_entered,pick_paused_for_engram,p1_fighter_locked,round_end,match_exited,replay_ready,callout,escalate_chat,body_feedback,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed,policy_numb,session_mode_changed,ram_map_loaded,ram_trigger,world_shift,mind_nudge,real_world_pulse"
   },
   tower: {
     role: "agent",
@@ -98,6 +98,92 @@ async function httpJson(method, path, body = undefined) {
   return parsed;
 }
 
+async function runBlockingPoll(profileKey, { since = null, ver = 0, mindVer = 0, chatId = 0, chunkTimeout = null, onceOnly = false, maxWaitSec = null } = {}) {
+  const prof = STREAM_PROFILES[String(profileKey || "all").toLowerCase()];
+  if (!prof) {
+    console.error(`Unknown poll stream "${profileKey}". Use: fast | prefrontal | tower | all`);
+    process.exit(2);
+  }
+  let curSince = since !== null && Number.isFinite(Number(since)) ? Number(since) : null;
+  if (curSince === null) {
+    const st = await httpJson("GET", "/api/state");
+    curSince = Number(st.eventSeq || 0);
+  }
+  const cTimeout = chunkTimeout !== null && Number.isFinite(Number(chunkTimeout)) ? Number(chunkTimeout) : prof.timeout;
+  const maxW = maxWaitSec !== null && Number.isFinite(Number(maxWaitSec)) ? Number(maxWaitSec) : onceOnly ? cTimeout : 600;
+  const startedMs = Date.now();
+
+  const buildQs = (tSec) => {
+    const qs = new URLSearchParams({
+      since: String(Math.max(0, curSince)),
+      timeout: String(Math.min(45, Math.max(1, Math.round(tSec)))),
+      role: prof.role,
+      compact: prof.compact
+    });
+    if (ver > 0) qs.set("knownStateVer", String(ver));
+    if (mindVer > 0) qs.set("knownMindVer", String(mindVer));
+    if (chatId > 0) qs.set("knownChatId", String(chatId));
+    if (prof.types) qs.set("types", prof.types);
+    return qs;
+  };
+
+  let lastData = null;
+  while (true) {
+    const elapsedSec = (Date.now() - startedMs) / 1000;
+    const remainSec = maxW > 0 ? Math.max(1, maxW - elapsedSec) : cTimeout;
+    const tSec = Math.min(cTimeout, remainSec);
+    try {
+      const res = await fetch(`${BASE_URL}/api/events/wait?${buildQs(tSec).toString()}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      lastData = data;
+      if (data.woke || onceOnly) return data;
+      if (Number.isFinite(Number(data.seq)) && Number(data.seq) > curSince) {
+        curSince = Number(data.seq);
+      }
+    } catch (err) {
+      if (onceOnly) {
+        console.error(JSON.stringify({ ok: false, error: err.message }));
+        process.exit(1);
+      }
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+    if (maxW > 0 && (Date.now() - startedMs) / 1000 >= maxW) {
+      return lastData || { woke: false, seq: curSince, events: [] };
+    }
+  }
+}
+
+async function maybeChainPoll(actionResp, flags) {
+  const targetStream = flags["and-poll"];
+  if (!targetStream) {
+    console.log(JSON.stringify(actionResp));
+    return;
+  }
+  const streamName = targetStream === true ? "fast" : String(targetStream).toLowerCase();
+  let since = Number.isFinite(Number(actionResp?.seq)) ? Number(actionResp.seq) : null;
+  let ver = Number.isFinite(Number(actionResp?.stateVersion)) ? Number(actionResp.stateVersion) : (flags.ver !== undefined ? Number(flags.ver) : 0);
+  let mindVer = Number.isFinite(Number(actionResp?.mindVersion)) ? Number(actionResp.mindVersion) : (flags["mind-ver"] !== undefined ? Number(flags["mind-ver"]) : 0);
+  let chatId = Number.isFinite(Number(actionResp?.lastChatId)) ? Number(actionResp.lastChatId) : (flags["chat-id"] !== undefined ? Number(flags["chat-id"]) : 0);
+  if (since === null) {
+    const st = await httpJson("GET", "/api/state");
+    since = Number(st.eventSeq || 0);
+    if (!ver) ver = Number(st.stateVersion || 0);
+    if (!mindVer) mindVer = Number(st.mindVersion || 0);
+    if (!chatId) chatId = Number(st.lastChatId || 0);
+  }
+  const pollData = await runBlockingPoll(streamName, {
+    since,
+    ver,
+    mindVer,
+    chatId,
+    chunkTimeout: flags.timeout !== undefined ? Number(flags.timeout) : null,
+    onceOnly: Boolean(flags.once),
+    maxWaitSec: flags["max-wait"] !== undefined ? Number(flags["max-wait"]) : null
+  });
+  console.log(JSON.stringify({ act: actionResp, poll: pollData }));
+}
+
 function printUsage() {
   console.log(`Retro AI Console CLI (${BASE_URL})
 
@@ -109,7 +195,7 @@ Usage:
   node scripts/arena_cli.mjs clock                         (live local time, NOC shift status & external cross-chat cues)
   node scripts/arena_cli.mjs meter [start|stop] [--label "<name>"] [--quota <5h%>] [--quota-weekly <wk%>] [--scope <gaming|all>] [--notes "<text>"]
   node scripts/arena_cli.mjs body [--role fast|deep] [--md] (role-scoped live body schema, fingerMap & moves)
-  node scripts/arena_cli.mjs act --hands <keep|drop|guard|pause|resume|clear_rules> [--sec <N>] [--no-finishers] [--no-specials] [--no-throws] [--no-sweeps] [--no-block] [--no-attack] [--let-p1-finish] [--note "<text>"] [--pad-press "BTN1,BTN2"] [--pad-hold "BTN"] [--pad-release] [--finisher [kind]] [--stance <name>] [--pick <fighter>] [--felt "<mood>: <note>"] [--moment "<flash>"] [--hyp "<private>"] [--intent "<private>"] [--remind "<text>"] [--meta k=v] [--decide "<private>"] [--why "<why>"] [--wake-deep] [--source <fast_pilot|prefrontal>] [--topic <topic>] [--say "<msg>"] [--reply-to <seq>] [--triage <handled|escalate>] [--reason "<why>"]
+  node scripts/arena_cli.mjs act --hands <keep|drop|guard|pause|resume|clear_rules> [--sec <N>] [--no-finishers] [--no-specials] [--no-throws] [--no-sweeps] [--no-block] [--no-attack] [--let-p1-finish] [--note "<text>"] [--pad-press "BTN1,BTN2"] [--pad-hold "BTN"] [--pad-release] [--finisher [kind]] [--stance <name>] [--pick <fighter>] [--pause-on-round] [--and-poll <fast|prefrontal|tower>] [--felt "<mood>: <note>"] [--moment "<flash>"] [--hyp "<private>"] [--intent "<private>"] [--remind "<text>"] [--meta k=v] [--decide "<private>"] [--why "<why>"] [--wake-deep] [--source <fast_pilot|prefrontal>] [--topic <topic>] [--say "<msg>"] [--reply-to <seq>] [--triage <handled|escalate>] [--reason "<why>"]
   node scripts/arena_cli.mjs agree <status|hold|go|set|clear> [--sec <N>] [--guard] [--no-finishers] [--no-specials] [--no-throws] [--no-sweeps] [--no-block] [--no-attack] [--let-p1-finish] [--note "<text>"] [--source <fast_pilot|prefrontal>] [--say "<msg>"]
   node scripts/arena_cli.mjs pause <on|off|toggle> [--source <fast_pilot|prefrontal>] [--say "<msg>"]
   node scripts/arena_cli.mjs tower [--limit 20] [--column <novice|warrior|master|champion>] [--autopause <on|off>]
@@ -180,69 +266,17 @@ async function main() {
 
   if (subcmd === "poll") {
     const profileKey = (positional[0] || "all").toLowerCase();
-    const prof = STREAM_PROFILES[profileKey];
-    if (!prof) {
-      console.error(`Unknown poll stream "${profileKey}". Use: fast | prefrontal | tower | all`);
-      process.exit(2);
-    }
-    let since = flags.since !== undefined ? Number(flags.since) : null;
-    if (since === null || !Number.isFinite(since)) {
-      const st = await httpJson("GET", "/api/state");
-      since = Number(st.eventSeq || 0);
-    }
-    const ver = flags.ver !== undefined ? Number(flags.ver) : 0;
-    const mindVer = flags["mind-ver"] !== undefined ? Number(flags["mind-ver"]) : 0;
-    const chatId = flags["chat-id"] !== undefined ? Number(flags["chat-id"]) : 0;
-    const chunkTimeout = flags.timeout !== undefined ? Number(flags.timeout) : prof.timeout;
-    const onceOnly = Boolean(flags.once);
-    const maxWaitSec = flags["max-wait"] !== undefined ? Number(flags["max-wait"]) : onceOnly ? chunkTimeout : 600;
-    const startedMs = Date.now();
-
-    const buildQs = (tSec) => {
-      const qs = new URLSearchParams({
-        since: String(Math.max(0, since)),
-        timeout: String(Math.min(45, Math.max(1, Math.round(tSec)))),
-        role: prof.role,
-        compact: prof.compact
-      });
-      if (ver > 0) qs.set("knownStateVer", String(ver));
-      if (mindVer > 0) qs.set("knownMindVer", String(mindVer));
-      if (chatId > 0) qs.set("knownChatId", String(chatId));
-      if (prof.types) qs.set("types", prof.types);
-      return qs;
-    };
-
-    // Zero-empty-poll blocking loop: silently re-polls inside Node.js (0 LLM tokens!)
-    // until a REAL event arrives (`woke === true`), or `--once` / `--max-wait` expires.
-    let lastData = null;
-    while (true) {
-      const elapsedSec = (Date.now() - startedMs) / 1000;
-      const remainSec = maxWaitSec > 0 ? Math.max(1, maxWaitSec - elapsedSec) : chunkTimeout;
-      const tSec = Math.min(chunkTimeout, remainSec);
-      try {
-        const res = await fetch(`${BASE_URL}/api/events/wait?${buildQs(tSec).toString()}`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        lastData = data;
-        if (data.woke || onceOnly) {
-          console.log(JSON.stringify(data));
-          return;
-        }
-        if (Number.isFinite(Number(data.seq)) && Number(data.seq) > since) {
-          since = Number(data.seq);
-        }
-      } catch (err) {
-        if (onceOnly) {
-          console.error(JSON.stringify({ ok: false, error: err.message }));
-          process.exit(1);
-        }
-        await new Promise((r) => setTimeout(r, 1200));
-      }
-      if (maxWaitSec > 0 && (Date.now() - startedMs) / 1000 >= maxWaitSec) {
-        console.log(JSON.stringify(lastData || { woke: false, seq: since, events: [] }));
-        return;
-      }
-    }
+    const data = await runBlockingPoll(profileKey, {
+      since: flags.since !== undefined ? Number(flags.since) : null,
+      ver: flags.ver !== undefined ? Number(flags.ver) : 0,
+      mindVer: flags["mind-ver"] !== undefined ? Number(flags["mind-ver"]) : 0,
+      chatId: flags["chat-id"] !== undefined ? Number(flags["chat-id"]) : 0,
+      chunkTimeout: flags.timeout !== undefined ? Number(flags.timeout) : null,
+      onceOnly: Boolean(flags.once),
+      maxWaitSec: flags["max-wait"] !== undefined ? Number(flags["max-wait"]) : null
+    });
+    console.log(JSON.stringify(data));
+    return;
   }
 
   if (subcmd === "mind") {
@@ -396,14 +430,15 @@ async function main() {
   if (subcmd === "pick") {
     const fighter = positional[0];
     if (!fighter) {
-      console.error("Usage: node scripts/arena_cli.mjs pick <fighter> [--say \"...\"]");
+      console.error("Usage: node scripts/arena_cli.mjs pick <fighter> [--pause-on-round] [--and-poll <stream>] [--say \"...\"]");
       process.exit(2);
     }
     // MenuCopilot handles CHAR_SELECT immediately and queues pendingFighter if called from POST_MATCH_MENU / CONTINUE / mid-set!
     const body = { type: "pick_fighter", fighter };
+    if (flags["pause-on-round"]) body.pauseOnRound = true;
     if (flags.say) body.say = String(flags.say);
     const resp = await httpJson("POST", "/api/partner/command", body);
-    console.log(JSON.stringify(resp));
+    await maybeChainPoll(resp, flags);
     return;
   }
 
@@ -578,6 +613,7 @@ async function main() {
     }
     if (flags.stance) payload.stance = String(flags.stance).trim();
     if (flags.pick) payload.pick = String(flags.pick).trim();
+    if (flags["pause-on-round"]) payload.pauseOnRound = true;
 
     if (flags.felt) payload.felt = String(flags.felt);
     if (flags.moment) payload.moment = String(flags.moment);
@@ -605,7 +641,7 @@ async function main() {
     if (flags.reason) payload.triageReason = String(flags.reason);
 
     const resp = await httpJson("POST", "/api/act", payload);
-    console.log(JSON.stringify(resp));
+    await maybeChainPoll(resp, flags);
     return;
   }
 
@@ -907,7 +943,7 @@ async function main() {
       const body = { mode };
       if (flags.say) body.say = String(flags.say);
       const resp = await httpJson("POST", "/api/mirror/mode", body);
-      console.log(JSON.stringify(resp, null, 2));
+      await maybeChainPoll(resp, flags);
       return;
     }
     if (action === "synth") {

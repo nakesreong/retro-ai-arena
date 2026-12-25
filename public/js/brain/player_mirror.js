@@ -8,6 +8,21 @@ import { HUMAN_MIN_DECISION_MS } from "./policy_runtime.js";
 
 export const VALID_MIRROR_MODES = Object.freeze(["off", "blend", "imitate"]);
 
+const GENERIC_FALLBACK_KEYS = new Set([
+  "sweep",
+  "uppercut",
+  "projectile_down_fwd_lp",
+  "hat_or_back_fwd_lp",
+  "spear_back_back_lp",
+  "net_or_dash_lk",
+  "shadow_toss_fwd_fwd_hp",
+  "teleport_down_up"
+]);
+
+function isStunStarterSpecial(key) {
+  return typeof key === "string" && /(spear|net|freeze|bubble|spin|cloud|slam|scream|clone)/i.test(key);
+}
+
 export const MIRROR_CONTEXTS = Object.freeze([
   "close_neutral",
   "close_vs_attack",
@@ -192,8 +207,8 @@ export class PlayerBehaviorObserver {
     if (latestSp && latestSp.key) {
       const sig = `${latestSp.key}:${latestSp.at}:${latestSp.ramAction || ""}`;
       const isGeneric =
-        latestSp.key === "sweep" ||
-        latestSp.key === "uppercut" ||
+        Boolean(latestSp.generic) ||
+        GENERIC_FALLBACK_KEYS.has(String(latestSp.key)) ||
         String(latestSp.key).startsWith("ram_act_");
       if (sig !== this._seenSpecialSig) {
         this._seenSpecialSig = sig;
@@ -294,7 +309,8 @@ export class PlayerBehaviorObserver {
     this._lastP1Hp = p1Hp;
     this._lastP2Hp = p2Hp;
 
-    if ((dmgDealtByP1 > 0 || dmgTakenByP1 > 0) && this._lastActionRef && nowMs - this._lastActionRef.ts <= 1250) {
+    const attrWindowMs = this._lastActionRef && isStunStarterSpecial(this._lastActionRef.specialKey) ? 2200 : 1250;
+    if ((dmgDealtByP1 > 0 || dmgTakenByP1 > 0) && this._lastActionRef && nowMs - this._lastActionRef.ts <= attrWindowMs) {
       const ref = this._lastActionRef;
       const ctxRec = this._ensureCtxEntry(ref.ctx, ref.action);
       ctxRec.dmgDealt += dmgDealtByP1;
@@ -312,7 +328,8 @@ export class PlayerBehaviorObserver {
           spRec.hits++;
         }
       }
-      if (this._lastMotifRef && nowMs - this._lastMotifRef.ts <= 1350 && this.motifs[this._lastMotifRef.key]) {
+      const motifWinMs = Math.max(1350, attrWindowMs);
+      if (this._lastMotifRef && nowMs - this._lastMotifRef.ts <= motifWinMs && this.motifs[this._lastMotifRef.key]) {
         const mRec = this.motifs[this._lastMotifRef.key];
         mRec.dmgDealt += dmgDealtByP1;
         mRec.dmgTaken += dmgTakenByP1;
@@ -383,10 +400,10 @@ export class PlayerBehaviorObserver {
       this.openingActions.push(action);
     }
 
-    // Record 2-step behavioral motif (transition from previous action within 1.6s)
+    // Record 2-step behavioral motif (distinct transition from previous action within 1.65s — zero X->X self-loops!)
     if (this._lastRecordedAction && nowMs - this._lastRecordedAt <= 1650) {
       const prevAct = this._lastRecordedAction;
-      if (!(prevAct === action && isPassiveMove)) {
+      if (prevAct !== action) {
         const { key, rec } = this._ensureMotifEntry(prevAct, action);
         rec.uses++;
         this._lastMotifRef = { key, ts: nowMs, hitCounted: false };
@@ -753,11 +770,12 @@ export class PlayerMirrorController {
       }
     }
 
-    // 2. 2-step motif continuation (chain the player's proven sequences like jump_in_kick -> strike_high)
+    // 2. 2-step motif continuation (chain the player's proven sequences like jump_in_kick -> strike_high; skip self-loops)
     if (!chosenAction && this._lastAction && nowMs - this._lastActionAt <= 950 && Array.isArray(profile.topMotifs)) {
       const matches = profile.topMotifs.filter(
         (m) =>
           m.from === this._lastAction &&
+          m.to !== m.from &&
           Number(m.avgNet ?? 0) >= -2 &&
           this._canUseAction(m.to, vision, fighterMeta, ag, nowMs, maxConsecBlock)
       );

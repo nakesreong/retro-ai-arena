@@ -1661,12 +1661,17 @@ export class ArenaRamReader {
 
     let roundEnded = false;
     let roundWinner = null;
-    if (inMatch && now - this.lastRoundEndAt > 2600) {
-      if (p1Wins > this.prevP1Wins && p1Wins <= 2) {
+    // v38.6 Phantom 100:100 Round-End Guard:
+    // Never fire a synthetic round_end within 3s of ROM configure/reload OR when both bars remain at full HP (>=155)
+    // while wins jump from quick-load/ROM-reinit!
+    const ramWarmedUp = !this.configuredAt || now - this.configuredAt > 3000;
+    const hadRealDamage = p1BarRaw < 155 || p2BarRaw < 155 || this.prevP1Bar < 155 || this.prevP2Bar < 155;
+    if (inMatch && ramWarmedUp && now - this.lastRoundEndAt > 2600) {
+      if (hadRealDamage && p1Wins > this.prevP1Wins && p1Wins <= 2) {
         roundEnded = true;
         roundWinner = "p1";
         this.lastRoundEndAt = now;
-      } else if (p2Wins > this.prevP2Wins && p2Wins <= 2) {
+      } else if (hadRealDamage && p2Wins > this.prevP2Wins && p2Wins <= 2) {
         roundEnded = true;
         roundWinner = "p2";
         this.lastRoundEndAt = now;

@@ -547,7 +547,7 @@ export class ArenaVision {
     }
   }
 
-  captureFrameDataUrl(maxWidth = 384) {
+  captureFrameDataUrl(maxWidth = 448, { checkBlank = true } = {}) {
     if (!this.emuCanvas || this.emuCanvas.width === 0) return null;
     try {
       const ratio = this.emuCanvas.height / Math.max(1, this.emuCanvas.width);
@@ -558,6 +558,27 @@ export class ArenaVision {
         this.snapCanvas.height = targetH;
       }
       this.snapCtx.drawImage(this.emuCanvas, 0, 0, targetW, targetH);
+      if (checkBlank) {
+        // Quick 3x3 pixel probe (~0.02ms) prevents overwriting live_state/frame.png with an empty swapped WebGL buffer!
+        let nonBlack = false;
+        const pts = [0.2, 0.5, 0.8];
+        for (const fy of pts) {
+          for (const fx of pts) {
+            const px = this.snapCtx.getImageData(
+              Math.floor(targetW * fx),
+              Math.floor(targetH * fy),
+              1,
+              1
+            ).data;
+            if (px[0] > 4 || px[1] > 4 || px[2] > 4) {
+              nonBlack = true;
+              break;
+            }
+          }
+          if (nonBlack) break;
+        }
+        if (!nonBlack) return null;
+      }
       return this.snapCanvas.toDataURL("image/png");
     } catch {
       return null;

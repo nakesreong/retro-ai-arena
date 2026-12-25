@@ -622,17 +622,20 @@ function maybeAutoLoadFighterEngram(fighterId, { force = false } = {}) {
   if (!force && slug === lastAutoLoadedP2Fighter && activePolicyPayload?.fighter === slug) {
     return false;
   }
+
+  // v38.6 Fix Sticky Override Leak: whenever P2 switches to a DIFFERENT fighter, ALWAYS clear any stale
+  // policy (including sourceKind === "override" like Sektor v3 stuck on Reptile!) BEFORE checking saved engrams.
+  if (activePolicyPayload && activePolicyPayload.fighter && activePolicyPayload.fighter !== slug) {
+    clearActivePolicy();
+  }
+
   const filePath = getFighterEngramPath(slug);
   if (!filePath || !fs.existsSync(filePath)) {
-    // If P2 switched to a fighter with no saved engram yet, cleanly unload any stale policy scoped to a DIFFERENT fighter
-    if (activePolicyPayload && activePolicyPayload.fighter && activePolicyPayload.fighter !== slug) {
-      clearActivePolicy();
-      lastAutoLoadedP2Fighter = slug;
-    }
+    lastAutoLoadedP2Fighter = slug;
     return false;
   }
 
-  // Respect an explicit non-engram Prefrontal override already armed for this same fighter (or global fresh override)
+  // Respect an explicit non-engram Prefrontal override already armed for THIS SAME fighter (or global fresh override)
   if (!force && activePolicyPayload && activePolicyPayload.sourceKind === "override") {
     const sameFighter = activePolicyPayload.fighter === slug;
     const freshGlobal =
@@ -978,7 +981,9 @@ function buildLiveNowSnapshot(nowMs = Date.now(), { role = "agent", compact = fa
     body: getCurrentBodySnapshot(nowMs, { role: compact || role === "fast" || role === "fast_pilot" ? "fast" : "deep" }),
     p1ActiveInSession: Boolean(latestState.p1ActiveInSession),
     policy: policySnap,
+    mirror: latestState.mirror || null,
     telemetryLoadPct: dossierStore.getConsolidationStatus().telemetryLoadPct,
+    framePath: latestFrameBuffer ? `${LIVE_REL_DIR}/frame.png` : null,
     frameAgeSec,
     stateAgeSec
   };
@@ -1687,6 +1692,45 @@ const server = http.createServer(async (req, res) => {
       } else {
         payload.stateUnchanged = true;
       }
+
+      // v38.6 Inline Hot Combat Digest (eliminates 3-4 extra shell/disk round-trips on round_end / policy_numb / char_select!):
+      const needsDigest = groundedEvents.some((e) =>
+        ["round_end", "policy_numb", "char_select_entered", "pick_paused_for_engram", "match_exited"].includes(e.type)
+      );
+      if (needsDigest) {
+        const prop = latestState.policy?.proprioception || null;
+        const mSnap = mirrorStore.getSnapshot({
+          p1Fighter: latestState.p1Fighter || latestState.p1FighterHint,
+          p2Fighter: latestState.p2Fighter
+        });
+        const packPlaybook = (pb) =>
+          pb
+            ? {
+                fighter: pb.fighter,
+                source: pb.source,
+                rounds: pb.rounds,
+                archetype: pb.archetype,
+                style: pb.style,
+                signatureSpecials: (pb.signatureSpecials || []).slice(0, 3),
+                topMotifs: (pb.topMotifs || []).slice(0, 4),
+                summary: pb.summary
+              }
+            : null;
+        payload.combatDigest = {
+          branchStats: Array.isArray(prop?.branchStats) ? prop.branchStats.slice(0, 8) : [],
+          recentIntents: Array.isArray(prop?.recentIntents) ? prop.recentIntents.slice(-10) : [],
+          specialExecRate: prop?.specialExecRate ?? null,
+          droppedSpecials: prop?.droppedSpecials ?? 0,
+          mirrorMode: mSnap.mode,
+          mirrorP1: packPlaybook(mSnap.p1Playbook),
+          mirrorP2: packPlaybook(mSnap.p2Playbook),
+          mirrorDossierPath: `${LIVE_REL_DIR}/PLAYER_MIRROR_DOSSIER.md`,
+          framePath: latestFrameBuffer ? `${LIVE_REL_DIR}/frame.png` : null,
+          frameAgeSec: latestFrameUpdatedAt
+            ? Number(Math.max(0, (nowMs - Date.parse(latestFrameUpdatedAt)) / 1000).toFixed(2))
+            : null
+        };
+      }
     }
     return sendJson(res, 200, payload);
   }
@@ -2245,16 +2289,17 @@ const server = http.createServer(async (req, res) => {
       }
       if (body.pick) {
         const fighter = String(body.pick).trim();
-        delivered = broadcastCommand({ type: "pick_fighter", fighter });
+        const pauseOnRound = Boolean(body.pauseOnRound);
+        delivered = broadcastCommand({ type: "pick_fighter", fighter, pauseOnRound });
         noteMotorCommandResult(`act:pick:${fighter}`, delivered);
         agencyLedger.recordDecision({
           kind: "pick_fighter",
-          decision: `Chose fighter "${fighter}"${latestState.p1Fighter ? ` vs ${latestState.p1Fighter}` : ""}`,
+          decision: `Chose fighter "${fighter}"${pauseOnRound ? " (auto-pause on load)" : ""}${latestState.p1Fighter ? ` vs ${latestState.p1Fighter}` : ""}`,
           rationale: body.why || body.say || "",
           latestState,
           auto: true
         });
-        handsApplied.push(`pick:${fighter}`);
+        handsApplied.push(pauseOnRound ? `pick:${fighter}:pause_on_round` : `pick:${fighter}`);
       }
 
       // Optional inline shared Mind Workspace + invisible innerPocket + private Agency Ledger update (0 extra calls!)
@@ -2373,6 +2418,10 @@ const server = http.createServer(async (req, res) => {
       const bodyRole = source === "fast_pilot" || source === "fast" ? "fast" : "deep";
       return sendJson(res, 200, {
         ok: true,
+        seq: eventBus.seq,
+        stateVersion: dossierStore.stateVersion,
+        mindVersion: eventBus.mindWorkspace.version || 1,
+        lastChatId: eventBus.getLastChatId(),
         hands,
         handsApplied,
         delivered,
@@ -2728,10 +2777,19 @@ wss.on("connection", (ws) => {
           });
         }
 
-        // Auto-load persistent fighter motor engram when P2 locks/switches to a fighter with a saved file
+        // v38.6 Stop CHAR_SELECT Cursor-Hover Storm:
+        // NEVER trigger maybeAutoLoadFighterEngram while the P2 cursor is merely scrolling across tiles on CHAR_SELECT!
+        // Only auto-load once P2 is locked into VS_SCREEN, ROUND_INTRO, or active match (eliminates 3x engram_autoloaded storms!).
+        const isCharSelectHover = latestState.ramScreen === "CHAR_SELECT";
+        const isMatchOrLocked =
+          Boolean(latestState.inMatch) ||
+          latestState.ramScreen === "VS_SCREEN" ||
+          latestState.ramScreen === "ROUND_INTRO";
         if (
           curP2Fighter &&
           latestState.p2Human !== false &&
+          !isCharSelectHover &&
+          isMatchOrLocked &&
           (curP2Fighter !== prevP2Fighter || (!prevInMatch && latestState.inMatch))
         ) {
           maybeAutoLoadFighterEngram(curP2Fighter);

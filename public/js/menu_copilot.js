@@ -39,6 +39,7 @@ export class MenuCopilot {
     this.agentPickedInCurrentSelect = false;
     this.pickInFlight = false;
     this.pendingFighter = null;
+    this.pauseOnNextRoundIntro = false;
     this.lastRamContinuePulseAt = 0;
     this.lastRamContinueScreen = null;
     this.towerColumn = "warrior"; // novice (0) | warrior (1) | master (2) | champion (3)
@@ -109,6 +110,7 @@ export class MenuCopilot {
     this.agentPickedInCurrentSelect = false;
     this.pickInFlight = false;
     this.pendingFighter = null;
+    this.pauseOnNextRoundIntro = false;
     this.lastRamContinuePulseAt = 0;
     this.lastRamContinueScreen = null;
   }
@@ -146,12 +148,13 @@ export class MenuCopilot {
   }
 
   // Closed-loop RAM-guided fighter picker for PS1 Mortal Kombat Trilogy!
-  // Prefrontal thinks "I want Rain" -> sends {"type":"pick_fighter","fighter":"rain"}
+  // Prefrontal thinks "I want Rain" -> sends {"type":"pick_fighter","fighter":"rain","pauseOnRound":true}
   // If CHAR_SELECT is not open yet, queues pendingFighter and fires automatically the moment CHAR_SELECT opens.
   // On CHAR_SELECT: steps P2 cursor along shortest BFS path with anti-overshoot pulse, verifies settled RAM ID, and confirms!
-  async pickFighterByRam(targetQuery) {
+  async pickFighterByRam(targetQuery, { pauseOnRound = false } = {}) {
     const query = String(targetQuery || "").trim();
     if (!query) return { ok: false, reason: "empty_target" };
+    if (pauseOnRound) this.pauseOnNextRoundIntro = true;
 
     // Cancel any pending CONTINUE auto-pause and seamlessly resume if TowerMenuPilot paused between runs!
     if (this._autoPauseTimer) {
@@ -241,12 +244,12 @@ export class MenuCopilot {
 
       // v38.3 CHAR_SELECT fade-in guard: wait specifically for P2's OWN pedestal (`isPedestalB`),
       // NOT P1's `isPedestalA`! Waiting on P1 broke 0-step Rain (0x1a) picks by firing LP/HP into P2's spawn lockout.
-      for (let waitIter = 0; waitIter < 12; waitIter++) {
+      for (let waitIter = 0; waitIter < 14; waitIter++) {
         const rWait = this.hooks.getRamSnapshot?.();
         if (!rWait?.supported || rWait.screen !== "CHAR_SELECT") break;
         const dbg = rWait.selectDebug;
         if (!dbg || dbg.isPedestalB) break;
-        await new Promise((r) => setTimeout(r, 140));
+        await new Promise((r) => setTimeout(r, 100));
       }
 
       let stuckCount = 0;
@@ -294,7 +297,7 @@ export class MenuCopilot {
           }
 
           // Wait briefly for PS1 pedestal/cursor settle and verify we didn't overshoot to a neighbor tile
-          await new Promise((r) => setTimeout(r, 140));
+          await new Promise((r) => setTimeout(r, 100));
           const verify = this.hooks.getRamSnapshot?.();
           if (verify?.supported && verify.screen === "CHAR_SELECT" && verify.p2CharRaw !== step.targetRaw) {
             prevRaw = -1;
@@ -363,6 +366,20 @@ export class MenuCopilot {
 
     const now = performance.now();
     const isTowerSolo = sessionMode === "tower_solo";
+    if (ramScreen === "VS_SCREEN" || ramScreen === "ROUND_INTRO") {
+      if (this.pauseOnNextRoundIntro) {
+        this.pauseOnNextRoundIntro = false;
+        const snap = this.hooks.getRamSnapshot?.();
+        setTimeout(() => {
+          this.hooks.onPickAutoPause?.({
+            fighter: snap?.p2FighterId || null,
+            screen: ramScreen
+          });
+        }, ramScreen === "VS_SCREEN" ? 350 : 120);
+      }
+      return;
+    }
+
     if (ramScreen === "CHAR_SELECT") {
       this.agentPickedInCurrentSelect = false;
       // Cancel any leftover post-match continue timer the instant Character Select opens
@@ -382,9 +399,9 @@ export class MenuCopilot {
       }
       if (!p2Human) {
         this.onRamCharSelectNeedsP2();
-        if (this.pendingFighter) this.schedulePendingPick(1350);
+        if (this.pendingFighter) this.schedulePendingPick(650);
       } else if (this.pendingFighter) {
-        this.schedulePendingPick(1150);
+        this.schedulePendingPick(380);
       }
       return;
     }

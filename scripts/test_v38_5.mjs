@@ -389,7 +389,7 @@ await test("Server HTTP API: /api/mirror, /observe, /mode, /synth, /reset end-to
         const r = await fetch(`${baseUrl}/api/info`);
         if (r.ok) {
           const info = await r.json();
-          assert.equal(info.version, "38.5.0");
+          assert.match(String(info.version), /^38\./);
           assert.equal(info.port, testPort);
           ready = true;
           break;

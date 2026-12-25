@@ -151,6 +151,7 @@ export class CombatTelemetry {
       nameRu: spec.nameRu || null,
       key: spec.key || null,
       fighter: spec.fighter || this.p1FighterObj?.name || null,
+      generic: Boolean(spec.generic),
       verified,
       ramAction: ramAction ? `0x${ramAction.toString(16)}` : null,
       at: Math.round((now - (this.roundStartedAt || now)) / 1000),
@@ -247,28 +248,35 @@ export class CombatTelemetry {
     const exact = this._matchCompiledFighterSpecial(recent);
     if (exact) return exact;
 
-    // 2. Universal arcade fighting fallbacks (works even when fighter wasn't synced yet)
+    // 2. Universal arcade normals (canonical casing so JSON keys never collide on PowerShell ConvertFrom-Json!)
     const last = recent[n - 1];
     const prev = recent[n - 2];
     const prev2 = n >= 3 ? recent[n - 3] : null;
 
-    if (last === "HP" && (prev === "DOWN" || this.heldActions.has("DOWN"))) return { name: "uppercut", key: "uppercut" };
-    if (last === "LK" && (this.heldActions.has("LEFT") || this.heldActions.has("RIGHT"))) return { name: "sweep", key: "sweep" };
-    if (last === "UP" && prev === "DOWN") return { name: "teleport_down_up", key: "teleport_down_up" };
+    if (last === "HP" && (prev === "DOWN" || this.heldActions.has("DOWN"))) {
+      return { name: "Uppercut", nameRu: "Апперкот", key: "uppercut" };
+    }
+    if (last === "LK" && (this.heldActions.has("LEFT") || this.heldActions.has("RIGHT"))) {
+      return { name: "Sweep", nameRu: "Подсечка", key: "sweep" };
+    }
+    // Only emit generic arcade special fallbacks when no fighter-specific movelist is loaded (prevents polluting PlayerMirror!)
+    if (this.compiledSpecials.length > 0) return null;
+
+    if (last === "UP" && prev === "DOWN") return { name: "teleport_down_up", key: "teleport_down_up", generic: true };
     if (last === "LP" && prev2 === "DOWN" && (prev === "RIGHT" || prev === "LEFT")) {
-      return { name: "projectile_down_fwd_lp", key: "projectile_down_fwd_lp" };
+      return { name: "projectile_down_fwd_lp", key: "projectile_down_fwd_lp", generic: true };
     }
     if (last === "LP" && ((prev2 === "LEFT" && prev === "RIGHT") || (prev2 === "RIGHT" && prev === "LEFT"))) {
-      return { name: "hat_or_back_fwd_lp", key: "hat_or_back_fwd_lp" };
+      return { name: "hat_or_back_fwd_lp", key: "hat_or_back_fwd_lp", generic: true };
     }
     if (last === "LP" && prev2 === prev && (prev === "LEFT" || prev === "RIGHT")) {
-      return { name: "spear_back_back_lp", key: "spear_back_back_lp" };
+      return { name: "spear_back_back_lp", key: "spear_back_back_lp", generic: true };
     }
     if (last === "LK" && prev2 === prev && (prev === "LEFT" || prev === "RIGHT")) {
-      return { name: "net_or_dash_lk", key: "net_or_dash_lk" };
+      return { name: "net_or_dash_lk", key: "net_or_dash_lk", generic: true };
     }
     if (last === "HP" && prev2 === prev && (prev === "LEFT" || prev === "RIGHT")) {
-      return { name: "shadow_toss_fwd_fwd_hp", key: "shadow_toss_fwd_fwd_hp" };
+      return { name: "shadow_toss_fwd_fwd_hp", key: "shadow_toss_fwd_fwd_hp", generic: true };
     }
     return null;
   }
@@ -310,7 +318,7 @@ export class CombatTelemetry {
           // Deduplicate multi-action bursts: allow input-verified named specials quickly (550ms),
           // but throttle anonymous RAM sub-action codes (`ram_act_1xx`) to 1800ms so they never spam the bus!
           const cand = this.pendingSpecialCandidate;
-          const isNamedCand = Boolean(cand && cand.key !== "sweep" && cand.key !== "uppercut");
+          const isNamedCand = Boolean(cand && !cand.generic && cand.key !== "sweep" && cand.key !== "uppercut");
           const minGapMs = isNamedCand ? 550 : 1800;
           if (now - this.lastAnyRamSpecialAt >= minGapMs) {
             let recorded = false;
@@ -365,8 +373,8 @@ export class CombatTelemetry {
 
     // Rolling 10-second habit counters (used by honest past-window adaptation & AI agent)
     const winSpecials = this.recentSpecials.filter((s) => now - s.t <= ROLLING_WINDOW_MS);
-    const sweeps10s = winSpecials.filter((s) => s.name === "sweep" || s.key === "sweep").length;
-    const uppercuts10s = winSpecials.filter((s) => s.name === "uppercut" || s.key === "uppercut").length;
+    const sweeps10s = winSpecials.filter((s) => String(s.name || "").toLowerCase() === "sweep" || s.key === "sweep").length;
+    const uppercuts10s = winSpecials.filter((s) => String(s.name || "").toLowerCase() === "uppercut" || s.key === "uppercut").length;
     const jumps10s = this.inputRing.filter((x) => x.action === "UP" && now - x.t <= ROLLING_WINDOW_MS).length;
 
     return {
@@ -396,11 +404,12 @@ export class CombatTelemetry {
       p1JumpedRecently: this.inputRing.some((x) => x.action === "UP" && now - x.t < 1200),
       p1Pad: this.getP1PadSnapshot(now),
       p1RecentInputs: recentActions,
-      p1SpecialsSeen: this.recentSpecials.slice(-4).map(({ name, nameRu, key, fighter, verified, ramAction, at }) => ({
+      p1SpecialsSeen: this.recentSpecials.slice(-4).map(({ name, nameRu, key, fighter, generic, verified, ramAction, at }) => ({
         name,
         nameRu,
         key,
         fighter,
+        ...(generic ? { generic: true } : {}),
         verified,
         ramAction,
         at

@@ -10,6 +10,16 @@ const path = require("path");
 const VALID_MIRROR_MODES = ["off", "blend", "imitate"];
 const DECAY_THRESHOLD_ROUNDS = 18;
 const DECAY_FACTOR = 0.94;
+const GENERIC_FALLBACK_KEYS = new Set([
+  "sweep",
+  "uppercut",
+  "projectile_down_fwd_lp",
+  "hat_or_back_fwd_lp",
+  "spear_back_back_lp",
+  "net_or_dash_lk",
+  "shadow_toss_fwd_fwd_hp",
+  "teleport_down_up"
+]);
 
 function clamp(v, lo, hi) {
   const n = Number(v);
@@ -153,7 +163,7 @@ function mergeObservationIntoRaw(raw, obs, { includeFighterSpecificSpecials = tr
     if (!m || typeof m !== "object") continue;
     const from = normalizeAction(m.from);
     const to = normalizeAction(m.to);
-    if (!from || !to) continue;
+    if (!from || !to || from === to) continue;
     const key = `${from}->${to}`;
     const cur = raw.motifs[key] || { from, to, uses: 0, hits: 0, dmgDealt: 0, dmgTaken: 0 };
     cur.uses = roundNum(cur.uses + Math.max(0, Number(m.uses) || 0), 3);
@@ -166,7 +176,7 @@ function mergeObservationIntoRaw(raw, obs, { includeFighterSpecificSpecials = tr
   if (includeFighterSpecificSpecials) {
     for (const [sk, st] of Object.entries(obs.specials || {})) {
       const cleanSk = String(sk || "").trim().slice(0, 48);
-      if (!cleanSk || !st || typeof st !== "object") continue;
+      if (!cleanSk || GENERIC_FALLBACK_KEYS.has(cleanSk) || cleanSk.startsWith("ram_act_") || !st || typeof st !== "object") continue;
       const cur = raw.specials[cleanSk] || { uses: 0, hits: 0, dmgDealt: 0, dmgTaken: 0 };
       cur.uses = roundNum(cur.uses + Math.max(0, Number(st.uses) || 0), 3);
       cur.hits = roundNum(cur.hits + Math.max(0, Number(st.hits) || 0), 3);
@@ -264,9 +274,9 @@ function generalizeRawModel(raw, { source = "fighter", globalRounds = 0 } = {}) 
     situations[ctx] = entries.slice(0, 4);
   }
 
-  // Top generalized 2-step motifs
+  // Top generalized 2-step motifs (strictly distinct from !== to — zero self-loops!)
   const topMotifs = Object.values(raw.motifs || {})
-    .filter((m) => (m?.uses || 0) >= 1.2)
+    .filter((m) => m && (m.uses || 0) >= 1.2 && m.from && m.to && m.from !== m.to)
     .map((m) => {
       const uses = Math.max(0.01, Number(m.uses) || 0);
       const net = (m.dmgDealt || 0) - (m.dmgTaken || 0);
@@ -281,9 +291,9 @@ function generalizeRawModel(raw, { source = "fighter", globalRounds = 0 } = {}) 
     .sort((a, b) => b.uses * (1 + clamp(b.avgNet / 20, -0.35, 0.8)) - a.uses * (1 + clamp(a.avgNet / 20, -0.35, 0.8)))
     .slice(0, 6);
 
-  // Signature specials for this fighter
+  // Signature specials for this fighter (ignore generic input fallbacks)
   const signatureSpecials = Object.entries(raw.specials || {})
-    .filter(([, st]) => (st?.uses || 0) >= 0.5)
+    .filter(([k, st]) => (st?.uses || 0) >= 0.5 && !GENERIC_FALLBACK_KEYS.has(k) && !String(k).startsWith("ram_act_"))
     .map(([key, st]) => {
       const uses = Math.max(0.01, Number(st.uses) || 0);
       const net = (st.dmgDealt || 0) - (st.dmgTaken || 0);
@@ -498,11 +508,11 @@ function decide(v, tel, fighter, mem, helpers) {
   // 2. Punish exposed back or stun immediately with fighter dials / uppercut
   if ((v.p1BackTurned || act.isHitstun || v.p1SitDuck) && grounded && dx <= 76) {
     mem.blkTicks = 0;
-    if (dx <= 66 && helpers.takeCd("m_pun_dial", 440)) {
-      return { steps: MIRROR_DIAL_1, nextDelayMs: 110, tag: "mirror_punish_dial", mood: "hype", finisher: "fatality" };
+    if (dx <= 66 && helpers.takeCd("m_pun_dial", 420)) {
+      return { steps: MIRROR_DIAL_1, nextDelayMs: 60, tag: "mirror_punish_dial", mood: "hype", finisher: "fatality" };
     }
-    if (helpers.takeCd("m_pun_up", 460)) {
-      return { action: "uppercut", nextDelayMs: 110, tag: "mirror_punish_uppercut", mood: "hype", finisher: "fatality" };
+    if (helpers.takeCd("m_pun_up", 440)) {
+      return { action: "uppercut", nextDelayMs: 60, tag: "mirror_punish_uppercut", mood: "hype", finisher: "fatality" };
     }
   }
 
@@ -510,49 +520,49 @@ function decide(v, tel, fighter, mem, helpers) {
   const threat = p1FacingMe && (act.isProjectile || act.isSpecial || (act.isAttacking && !act.isHitstun && dx <= 115));
   if (threat && (mem.blkTicks || 0) < MAX_BLOCK_TICKS && (BLOCK_RATE >= 0.14 || helpers.takeCd("m_tok_blk", 2600))) {
     mem.blkTicks = (mem.blkTicks || 0) + 1;
-    return { hold: v.p1Airborne ? ["BLK"] : ["DOWN", "BLK"], nextDelayMs: 110, tag: "mirror_budget_guard", mood: "hunter" };
+    return { hold: v.p1Airborne ? ["BLK"] : ["DOWN", "BLK"], nextDelayMs: 60, tag: "mirror_budget_guard", mood: "hunter" };
   }
   mem.blkTicks = 0;
 
   // 4. Anti-air when opponent jumps into striking height
-  if (v.p1Airborne && p1FacingMe && Number(v.p1YRel || 0) <= 84 && dx <= 68 && helpers.takeCd("m_aa", 680)) {
-    return { action: "uppercut", nextDelayMs: 110, tag: "mirror_anti_air", mood: "hype" };
+  if (v.p1Airborne && p1FacingMe && Number(v.p1YRel || 0) <= 84 && dx <= 68 && helpers.takeCd("m_aa", 640)) {
+    return { action: "uppercut", nextDelayMs: 60, tag: "mirror_anti_air", mood: "hype" };
   }
 
   // 5. Close range — player's exact strike-vs-special rhythm
   if (v.distance === "close" || dx <= 76) {
-    if (act.isBlocking && dx <= 60 && helpers.takeCd("m_thr", 1100)) {
-      return { action: "throw", nextDelayMs: 110, tag: "mirror_throw_break", mood: "hype" };
+    if (act.isBlocking && dx <= 60 && helpers.takeCd("m_thr", 1050)) {
+      return { action: "throw", nextDelayMs: 60, tag: "mirror_throw_break", mood: "hype" };
     }
-    if (PRIMARY_SPECIAL && specReady && helpers.hasSpecial(PRIMARY_SPECIAL) && helpers.chance(Math.max(0.15, 1 - STRIKE_SHARE)) && helpers.takeCd("m_sp1", 1050)) {
+    if (PRIMARY_SPECIAL && specReady && helpers.hasSpecial(PRIMARY_SPECIAL) && helpers.chance(Math.max(0.15, 1 - STRIKE_SHARE)) && helpers.takeCd("m_sp1", 1000)) {
       mem.lastSpecAt = now;
-      return { action: "special:" + PRIMARY_SPECIAL, nextDelayMs: 110, tag: "mirror_close_special", mood: "hype", finisher: "fatality" };
+      return { action: "special:" + PRIMARY_SPECIAL, nextDelayMs: 60, tag: "mirror_close_special", mood: "hype", finisher: "fatality" };
     }
     const dialIdx = (mem.dialIdx = (mem.dialIdx || 0) + 1) % 2;
-    if (helpers.takeCd("m_dial", 400)) {
-      return { steps: dialIdx === 0 ? MIRROR_DIAL_1 : MIRROR_DIAL_2, nextDelayMs: 110, tag: "mirror_close_dial", mood: "hype", finisher: "fatality" };
+    if (helpers.takeCd("m_dial", 380)) {
+      return { steps: dialIdx === 0 ? MIRROR_DIAL_1 : MIRROR_DIAL_2, nextDelayMs: 60, tag: "mirror_close_dial", mood: "hype", finisher: "fatality" };
     }
-    return { action: "poke_lp", nextDelayMs: 110, tag: "mirror_close_jab", mood: "hype" };
+    return { action: "poke_lp", nextDelayMs: 60, tag: "mirror_close_jab", mood: "hype" };
   }
 
   // 6. Mid range — player's jump-in vs rush vs special profile
   if (v.distance === "mid" || dx <= 168) {
-    if (helpers.chance(Math.max(0.2, JUMP_IN_RATE)) && dx >= 84 && dx <= 162 && helpers.takeCd("m_jmp", 1150)) {
-      return { action: "jump_in_kick", nextDelayMs: 110, tag: "mirror_mid_jump_in", mood: "hype" };
+    if (helpers.chance(Math.max(0.2, JUMP_IN_RATE)) && dx >= 84 && dx <= 162 && helpers.takeCd("m_jmp", 1100)) {
+      return { action: "jump_in_kick", nextDelayMs: 60, tag: "mirror_mid_jump_in", mood: "hype" };
     }
-    if (SECONDARY_SPECIAL && specReady && helpers.hasSpecial(SECONDARY_SPECIAL) && PREFERRED_RANGE !== "close" && helpers.takeCd("m_sp2", 1250)) {
+    if (SECONDARY_SPECIAL && specReady && helpers.hasSpecial(SECONDARY_SPECIAL) && PREFERRED_RANGE !== "close" && helpers.takeCd("m_sp2", 1200)) {
       mem.lastSpecAt = now;
-      return { action: "special:" + SECONDARY_SPECIAL, nextDelayMs: 110, tag: "mirror_mid_special", mood: "hunter" };
+      return { action: "special:" + SECONDARY_SPECIAL, nextDelayMs: 60, tag: "mirror_mid_special", mood: "hunter" };
     }
-    return { hold: ["FWD", "RUN"], nextDelayMs: 110, tag: "mirror_mid_rush", mood: "hype" };
+    return { hold: ["FWD", "RUN"], nextDelayMs: 60, tag: "mirror_mid_rush", mood: "hype" };
   }
 
   // 7. Far range — close distance or fire player's signature special
-  if (SECONDARY_SPECIAL && specReady && helpers.hasSpecial(SECONDARY_SPECIAL) && helpers.chance(0.35) && helpers.takeCd("m_far_sp", 1450)) {
+  if (SECONDARY_SPECIAL && specReady && helpers.hasSpecial(SECONDARY_SPECIAL) && helpers.chance(0.35) && helpers.takeCd("m_far_sp", 1400)) {
     mem.lastSpecAt = now;
-    return { action: "special:" + SECONDARY_SPECIAL, nextDelayMs: 110, tag: "mirror_far_special", mood: "hunter" };
+    return { action: "special:" + SECONDARY_SPECIAL, nextDelayMs: 60, tag: "mirror_far_special", mood: "hunter" };
   }
-  return { hold: ["FWD", "RUN"], nextDelayMs: 110, tag: "mirror_far_rush", mood: "hype" };
+  return { hold: ["FWD", "RUN"], nextDelayMs: 60, tag: "mirror_far_rush", mood: "hype" };
 }
 `;
 
@@ -567,6 +577,7 @@ class MirrorStore {
   constructor({ liveDir }) {
     this.liveDir = liveDir;
     this.filePath = path.join(liveDir, "player_mirror.json");
+    this.dossierMdPath = path.join(liveDir, "PLAYER_MIRROR_DOSSIER.md");
     fs.mkdirSync(liveDir, { recursive: true });
     this.data = this._load();
     this.version = 1;
@@ -606,11 +617,57 @@ class MirrorStore {
     return this._createEmptyStore();
   }
 
+  renderDossierMarkdown() {
+    const mode = this.getMode();
+    const totalRounds = Number(this.data.global?.rounds || 0);
+    const globalPb = this.getGlobalPlaybook();
+    const lines = [
+      `# Player Mirror — Behavioral Style Dossier`,
+      ``,
+      `> Auto-generated from live PvP rounds. Use this dossier to copy Player 1's exact fighter style into custom engrams (\`live_state/policies/<fighter>.js\`), synthesize via \`arena_cli.mjs mirror synth <fighter> --save --apply\`, or mirror live with \`mirror mode imitate\`.`,
+      ``,
+      `- **Updated:** ${this.data.updatedAt || new Date().toISOString()}`,
+      `- **Active Mode:** \`${mode}\` | **Observed PvP Rounds:** ${totalRounds}`
+    ];
+    if (globalPb) {
+      lines.push(`- **Global Style:** ${globalPb.summary}`);
+    } else {
+      lines.push(`- **Global Style:** _No clean PvP rounds observed yet — play 1+ rounds to record._`);
+    }
+    const entries = Object.entries(this.data.fighters || {})
+      .filter(([, raw]) => (raw?.rounds || 0) > 0)
+      .sort((a, b) => (b[1].rounds || 0) - (a[1].rounds || 0));
+    for (const [fid, raw] of entries) {
+      const pb = generalizeRawModel(raw, { source: "fighter", globalRounds: totalRounds });
+      const st = pb.style;
+      lines.push(
+        ``,
+        `## ${fid} (${pb.rounds}r · ${pb.wins}W-${pb.losses}L · \`${pb.archetype}\`)`,
+        `- **Mix:** Strikes \`${Math.round(st.strikeShare * 100)}%\` · Specials \`${Math.round(st.specialShare * 100)}%\` · Jump-ins \`${Math.round(st.jumpInRate * 100)}%\` · Sweeps \`${Math.round(st.sweepShare * 100)}%\` · Uppercuts \`${Math.round(st.uppercutShare * 100)}%\``,
+        `- **Defense & Tempo:** Block \`${Math.round(st.blockRate * 100)}%\` · Aggression \`${Math.round(st.aggressionRate * 100)}%\` · Preferred range \`${st.preferredRange}\` · Tempo \`~${st.avgTempoMs}ms\` (burst \`${st.avgBurstLen}\`)`
+      );
+      if (pb.signatureSpecials.length > 0) {
+        lines.push(`- **Signature Specials:** ${pb.signatureSpecials.map((s) => `\`${s.key}\` (${s.uses}x, avg ${s.avgDmg} dmg, net ${s.avgNet >= 0 ? "+" : ""}${s.avgNet})`).join(" · ")}`);
+      }
+      if (pb.topMotifs.length > 0) {
+        lines.push(`- **Favorite Combos / Motifs:** ${pb.topMotifs.slice(0, 4).map((m) => `\`${m.from} -> ${m.to}\` (${m.uses}x, net ${m.avgNet >= 0 ? "+" : ""}${m.avgNet})`).join(" · ")}`);
+      }
+      const sitEntries = Object.entries(pb.situations || {})
+        .slice(0, 6)
+        .map(([ctx, list]) => `${ctx}: \`${list[0]?.action}\` (${Math.round((list[0]?.weight || 0) * 100)}%)`);
+      if (sitEntries.length > 0) {
+        lines.push(`- **Situational Habits:** ${sitEntries.join(" | ")}`);
+      }
+    }
+    return lines.join("\n") + "\n";
+  }
+
   _persist() {
     this.data.updatedAt = new Date().toISOString();
     this.version++;
     try {
       writeAtomicSynced(this.filePath, JSON.stringify(this.data, null, 2), true);
+      writeAtomicSynced(this.dossierMdPath, this.renderDossierMarkdown(), false);
     } catch {
       // Non-fatal
     }

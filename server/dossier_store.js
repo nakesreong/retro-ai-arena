@@ -384,6 +384,20 @@ class DossierStore {
           if (!parsed.fighterStats) parsed.fighterStats = { p1: {}, p2: {} };
           if (!parsed.fighterStats.p1) parsed.fighterStats.p1 = {};
           if (!parsed.fighterStats.p2) parsed.fighterStats.p2 = {};
+          if (parsed.opponentModel?.specialCounts && typeof parsed.opponentModel.specialCounts === "object") {
+            const normCounts = {};
+            const lowerToCanon = new Map();
+            for (const [k, v] of Object.entries(parsed.opponentModel.specialCounts)) {
+              const low = String(k).toLowerCase();
+              const canon =
+                low === "sweep" ? "Sweep" :
+                low === "uppercut" ? "Uppercut" :
+                lowerToCanon.get(low) || k;
+              lowerToCanon.set(low, canon);
+              normCounts[canon] = (normCounts[canon] || 0) + (Number(v) || 0);
+            }
+            parsed.opponentModel.specialCounts = normCounts;
+          }
           return parsed;
         }
       } catch {
@@ -785,7 +799,15 @@ class DossierStore {
     if (!spec?.name) return;
     if (!isTowerCpu) {
       const om = this.dossier.opponentModel;
-      om.specialCounts[spec.name] = (om.specialCounts[spec.name] || 0) + 1;
+      const counts = om.specialCounts || (om.specialCounts = {});
+      const rawName = String(spec.name).trim();
+      const low = rawName.toLowerCase();
+      let targetKey = low === "sweep" ? "Sweep" : low === "uppercut" ? "Uppercut" : rawName;
+      if (!(targetKey in counts)) {
+        const existing = Object.keys(counts).find((k) => k.toLowerCase() === low);
+        if (existing) targetKey = existing;
+      }
+      counts[targetKey] = (counts[targetKey] || 0) + 1;
     }
     if (this.dossier.consolidation) {
       this.dossier.consolidation.p1SpecialsSince = (this.dossier.consolidation.p1SpecialsSince || 0) + 1;
@@ -855,7 +877,10 @@ class DossierStore {
     };
   }
 
-  persistTelemetry(latestTelemetry) {
+  persistTelemetry(latestTelemetry, { force = false } = {}) {
+    const now = Date.now();
+    if (!force && this._lastTelPersistMs && now - this._lastTelPersistMs < 1500) return;
+    this._lastTelPersistMs = now;
     try {
       const tmp = this.telemetryPath + ".tmp";
       fs.writeFileSync(tmp, JSON.stringify(latestTelemetry, null, 2), "utf8");
@@ -865,7 +890,14 @@ class DossierStore {
     }
   }
 
-  persistLiveState(latestState) {
+  persistLiveState(latestState, { force = false } = {}) {
+    const now = Date.now();
+    const stateSig = `${latestState?.inMatch}|${latestState?.ramScreen}|${latestState?.paused}|${latestState?.p2Fighter}|${latestState?.p1Fighter}|${latestState?.connected}`;
+    if (!force && stateSig === this._lastStatePersistSig && this._lastStatePersistMs && now - this._lastStatePersistMs < 1800) {
+      return;
+    }
+    this._lastStatePersistSig = stateSig;
+    this._lastStatePersistMs = now;
     try {
       const out = path.join(this.liveDir, "match_state.json");
       const tmp = out + ".tmp";

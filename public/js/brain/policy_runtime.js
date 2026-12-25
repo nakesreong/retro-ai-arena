@@ -43,11 +43,11 @@ export const BUILTIN_MACROS = Object.freeze([
   "taunt"
 ]);
 
-export const HUMAN_MIN_DECISION_MS = 110;
+export const HUMAN_MIN_DECISION_MS = 55;
 export const HUMAN_MAX_DECISION_MS = 650;
-export const HUMAN_DEFAULT_DELAY_MIN_MS = 115;
-export const HUMAN_DEFAULT_DELAY_MAX_MS = 185;
-export const HUMAN_DEFAULT_PERCEPTUAL_LAG_MS = 95;
+export const HUMAN_DEFAULT_DELAY_MIN_MS = 60;
+export const HUMAN_DEFAULT_DELAY_MAX_MS = 95;
+export const HUMAN_DEFAULT_PERCEPTUAL_LAG_MS = 35;
 
 const VALID_FINISHERS = new Set(["fatality", "friendship", "babality", "animality", "mercy", "stage", "auto"]);
 const VALID_MOODS = new Set(["playful", "hunter", "hype", "tilt", "respect"]);
@@ -243,6 +243,7 @@ export class PolicyRuntime {
     this.whiffStreak = 0;
     this._lastEvalP1Hp = null;
     this._lastEvalP2Hp = null;
+    this._prevP1Stunned = false;
     this._lastPropSnapshot = {
       actions3s: 0,
       dmgDealt3s: 0,
@@ -284,7 +285,7 @@ export class PolicyRuntime {
     const ttlRounds = Number.isFinite(ttl) && ttl > 0 ? Math.min(20, Math.round(ttl)) : null;
     const perceptualLagMs = clampNum(
       spec.perceptualLagMs,
-      80,
+      0,
       260,
       HUMAN_DEFAULT_PERCEPTUAL_LAG_MS
     );
@@ -369,6 +370,7 @@ export class PolicyRuntime {
     this.whiffStreak = 0;
     this._lastEvalP1Hp = null;
     this._lastEvalP2Hp = null;
+    this._prevP1Stunned = false;
     if (isNewMatch) {
       this.branchCounts = {};
       this.branchStats = {};
@@ -410,6 +412,10 @@ export class PolicyRuntime {
     const cutoff = nowMs - 1200;
     while (this._perceptionHistory.length > 32 || (this._perceptionHistory.length > 2 && this._perceptionHistory[0].ts < cutoff)) {
       this._perceptionHistory.shift();
+    }
+
+    if (this.perceptualLagMs <= 0) {
+      return cur;
     }
 
     const targetTs = nowMs - this.perceptualLagMs;
@@ -586,14 +592,47 @@ export class PolicyRuntime {
         this._syncSpecialFieldsToSnapshot(nowMs);
       }
     }
+    const p1StunnedNow = Boolean(vision.p1ActionInfo?.isHitstun || vision.p1SitDuck);
+    const p1FreshStun = p1StunnedNow && !this._prevP1Stunned;
+    this._prevP1Stunned = p1StunnedNow;
+
+    // v38.6 Zero-Damage Stun/Freeze/Capture Promotion (e.g. subzero_freeze, subzero_clone, cyrax_net, noob_cloud):
+    // When a special freezes/stuns P1 for 0 damage after our 50ms poll missed the 1-frame spawn,
+    // promote it to "stun_confirmed" so execRate stays honest instead of false-dropping freezes!
+    if (
+      p1FreshStun &&
+      this._lastIntentEntry &&
+      nowMs - this._lastIntentEntry.ts <= BRANCH_ATTR_WINDOW_MS &&
+      typeof this._lastIntentEntry.action === "string" &&
+      this._lastIntentEntry.action.startsWith("special:") &&
+      (this._lastIntentEntry.ramExec === "pending" || this._lastIntentEntry.ramExec === "dropped")
+    ) {
+      const wasDropped = this._lastIntentEntry.ramExec === "dropped";
+      const rec = this._ensureBranchStat(this._lastIntentEntry.tag);
+      this._lastIntentEntry.ramExec = "stun_confirmed";
+      rec.specialConfirmed++;
+      this.specialConfirmed++;
+      if (!this._lastIntentEntry._hitCounted) {
+        this._lastIntentEntry._hitCounted = true;
+        rec.hits++;
+      }
+      if (wasDropped) {
+        rec.specialDropped = Math.max(0, rec.specialDropped - 1);
+        this.droppedSpecials = Math.max(0, this.droppedSpecials - 1);
+        if (this._recentDroppedSpecialAt.length > 0) this._recentDroppedSpecialAt.pop();
+      }
+      if (this._pendingSpecial && this._pendingSpecial.traceEntry === this._lastIntentEntry) {
+        this._pendingSpecial.confirmed = true;
+        this._pendingSpecial = null;
+      }
+      this._syncSpecialFieldsToSnapshot(nowMs);
+    }
+
     if (!this._pendingSpecial) return;
     const age = nowMs - this._pendingSpecial.sentAt;
     if (age >= SPECIAL_VERIFY_MIN_MS && age <= SPECIAL_VERIFY_MAX_MS) {
       const code = vision.p2Action || vision.p2ActionInfo?.code || 0;
-      const confirmedByRam = Boolean(
-        vision.p2ActionInfo?.isSpecial ||
-        (code >= 0x100 && !vision.p2ActionInfo?.isHitstun && !vision.p2ActionInfo?.isNeutral)
-      );
+      const confirmedByRam = Boolean(vision.p2ActionInfo?.isSpecial);
       if (confirmedByRam) {
         const rec = this._ensureBranchStat(this._pendingSpecial.tag);
         rec.specialConfirmed++;

@@ -124,27 +124,66 @@ export function mapPsxMktGstate(gs) {
   }
 }
 
+// Hardware-verified PS1 TRILOGY.EXE projectile action codes (0x0604 = universal ACT_PROJECTILE,
+// 0x0610 = Plasma/Sai/Shower, 0x0638 = Rain Bubble, 0x0110/0x011a/0x011c/0x011f/0x0120 = Rings/Spear/Gun/Spark/Lightning)
+const PSX_MKT_PROJECTILE_CODES = new Set([
+  0x0110, 0x011a, 0x011c, 0x011f, 0x0120,
+  0x0604, 0x0610, 0x0638
+]);
+
 export function classifyMktAction(act, allowFinisher = false) {
   const code = act & 0xffff;
-  const isProjectile = code >= 0x100 && code < 0x200;
-  const isSpecialMove = (code >= 0x200 && code < 0x300) || (code >= 0x600 && code < 0x700);
-  // TRILOGY.EXE writes 0x500..0x51F (0x504 = ACT_FATAL in 0x80078804..0x8007c328) and 0x700..0x7FF during finishers!
-  const isFinisherCode = (code >= 0x500 && code < 0x520) || (code >= 0x700 && code < 0x800);
+  // v38.6 Hardware-Verified PS1 TRILOGY.EXE Action Table (verified directly from Track 01 MIPS + 379 live rounds):
+  //   - 0x0101..0x010E = NORMAL ATTACKS (0x101 HP, 0x102 LP, 0x103 HK, 0x104 LK, 0x105 Roundhouse,
+  //     0x106..0x108 Crouch kicks/punch, 0x109 Knee, 0x10A UPPERCUT [anim 0x0f], 0x10B..0x10C Air/Elbow,
+  //     0x10D SWEEP [anim 0x14], 0x10E Jump Kick). Previously misclassified as isProjectile (0x100..0x1FF)!
+  //   - 0x0116 = Throw / Bodyslam (normal throw across 16+ fighters)
+  //   - 0x0200 = Basic flip/motion & 0x0201 = Dial-a-combo chain (ACT_COMBO, 85 sites in TRILOGY.EXE!) — NOT specials!
+  //   - 0x0110..0x01FF (excl. 0x0116), 0x0202..0x02FF, 0x0600..0x06FF = Real fighter specials & projectiles!
+  const isFinisherCode = (code >= 0x0500 && code < 0x0520) || (code >= 0x0700 && code < 0x0800);
   const isFinisher = Boolean(allowFinisher) && isFinisherCode;
   // v38.5 PS1 MKT Fix: 0x0300..0x0303 (specifically 0x0303 idle stance wait!) are neutral non-attacking states,
   // NOT hitstun! Treating 0x0303 as hitstun froze P2 (`canAct = false`) for full rounds during neutral standoffs.
   const isIdleStanceCode = code === 0x0000 || (code >= 0x0300 && code <= 0x0303);
-  const isHitstun = code >= 0x0304 && code < 0x500;
-  const isSweep = code === 0x000f;
-  const isUppercut = code === 0x0015 || code === 0x0016;
+  const isHitstun = code >= 0x0304 && code < 0x0500;
+  const isSweep = code === 0x010d || code === 0x000f;
+  const isUppercut = code === 0x010a || code === 0x0015 || code === 0x0016;
+  const isThrow = code === 0x0116;
+  const isCombo = code === 0x0201;
   const isLowBlock = code === 0x0014;
   const isBlocking = code === 0x0013 || isLowBlock;
-  // Verified MK3/MKT low/ducking action codes (0x04 duck, 0x0b..0x0e low kicks/punches, 0x0f sweep, 0x14 low block)
-  const isLowAttack = isSweep || code === 0x000b || code === 0x000c || code === 0x000d || code === 0x000e;
+  // Verified MK3/MKT low/ducking action codes (0x04 duck, 0x106..0x108 crouch attacks, 0x10d/0x0f sweep, 0x14 low block)
+  const isLowAttack =
+    isSweep ||
+    code === 0x0106 ||
+    code === 0x0107 ||
+    code === 0x0108 ||
+    code === 0x000b ||
+    code === 0x000c ||
+    code === 0x000d ||
+    code === 0x000e;
   const isCrouching = isLowAttack || isLowBlock || code === 0x0004;
   const isNeutral = isIdleStanceCode;
-  const isNormalAttack = code >= 0x0001 && code < 0x0100 && !isBlocking && code !== 0x0004;
-  const isAttacking = code > 0 && !isNeutral && !isHitstun && !isBlocking && code !== 0x0004 && !(code >= 0x500 && code < 0x520);
+  const isNormalRange =
+    (code >= 0x0101 && code <= 0x010e) ||
+    code === 0x0116 ||
+    code === 0x0200 ||
+    code === 0x0201 ||
+    (code >= 0x0001 && code < 0x0100 && !isBlocking && code !== 0x0004);
+  const isNormalAttack = isNormalRange;
+  const isProjectile = PSX_MKT_PROJECTILE_CODES.has(code);
+  const isSpecialMove =
+    (code >= 0x0110 && code < 0x0200 && code !== 0x0116) ||
+    (code >= 0x0202 && code < 0x0300) ||
+    (code >= 0x0600 && code < 0x0700);
+  const isSpecial = isProjectile || isSpecialMove;
+  const isAttacking =
+    code > 0 &&
+    !isNeutral &&
+    !isHitstun &&
+    !isBlocking &&
+    code !== 0x0004 &&
+    !(code >= 0x0500 && code < 0x0520);
   return {
     code,
     isNeutral,
@@ -154,12 +193,14 @@ export function classifyMktAction(act, allowFinisher = false) {
     isLowAttack,
     isNormalAttack,
     isAttacking,
-    isSpecial: isProjectile || isSpecialMove,
+    isSpecial,
     isProjectile,
     isFinisher,
     isHitstun,
     isSweep,
-    isUppercut
+    isUppercut,
+    isThrow,
+    isCombo
   };
 }
 

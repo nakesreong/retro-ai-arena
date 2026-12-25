@@ -1,6 +1,6 @@
 {
   "name": "retro-ai-arena",
-  "version": "38.5.0",
+  "version": "38.6.0",
   "description": "Retro AI Console — Bring-Your-Own-ROM web & mobile retro game console (Sega Mega Drive / Genesis + PlayStation 1) for 2P Co-op, RPG, Fighting & Freehand play with your AI partner on Controller 2, Unified Mind Workspace, universal WASM RAM scanner, and Local Agent Bridge.",
   "main": "server.js",
   "license": "MIT",
