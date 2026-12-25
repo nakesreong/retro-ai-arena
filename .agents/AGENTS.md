@@ -1,4 +1,4 @@
-# Retro AI Console — Workspace Agent Guide (v38.6 Hardware-Verified Vision, 55ms Reflexes, Sighted Snapshots & Player Mirror)
+# Retro AI Console — Workspace Agent Guide (v38.7 Hardware-Verified Vision, 55ms Reflexes, Sighted Snapshots & Player Mirror)
 
 This repository hosts **Retro AI Console**, a Bring-Your-Own-ROM (BYOR) web and mobile retro game console (**Sega Mega Drive / Genesis** via `genesis_plus_gx` and **PlayStation 1** via `pcsx_rearmed`) for 2P co-op (*PS1 Diablo*, *Metal Slug X*, *Streets of Rage*, *TMNT*), 2P fighting, and Freehand play alongside your AI partner on Controller 2 via a localhost REST/WebSocket Agent Bridge (`http://localhost:8765`).
 
