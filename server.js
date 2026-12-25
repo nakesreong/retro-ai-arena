@@ -3257,3 +3257,11 @@ server.on("listening", () => {
 });
 
 server.listen(ACTIVE_PORT, HOST);
+
+for (const sig of ["SIGINT", "SIGTERM"]) {
+  process.once(sig, () => {
+    try { voiceBridge?.shutdown?.(); } catch {}
+    try { server.close(); } catch {}
+    process.exit(0);
+  });
+}

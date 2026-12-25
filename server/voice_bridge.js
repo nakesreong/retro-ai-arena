@@ -163,8 +163,6 @@ class VoiceBridge {
 
     const cleanup = () => this.shutdown();
     process.once("exit", cleanup);
-    process.once("SIGINT", cleanup);
-    process.once("SIGTERM", cleanup);
   }
 
   probeLocalWhisper() {

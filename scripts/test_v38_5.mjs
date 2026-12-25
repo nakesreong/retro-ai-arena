@@ -452,8 +452,11 @@ await test("Server HTTP API: /api/mirror, /observe, /mode, /synth, /reset end-to
     assert.equal(dReset.ok, true);
     assert.equal(dReset.cleared, "baraka");
   } finally {
-    proc.kill();
+    proc.kill("SIGTERM");
     await new Promise((r) => setTimeout(r, 250));
+    if (proc.exitCode === null) {
+      try { proc.kill("SIGKILL"); } catch {}
+    }
     try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch {}
   }
 });
@@ -462,4 +465,4 @@ await test("Server HTTP API: /api/mirror, /observe, /mode, /synth, /reset end-to
 try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 
 console.log(`\n=== Result: ${passed} passed, ${failed} failed ===\n`);
-if (failed > 0) process.exit(1);
+process.exit(failed > 0 ? 1 : 0);

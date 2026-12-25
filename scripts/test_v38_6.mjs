@@ -305,8 +305,11 @@ await test("Server + CLI: live package.json version, /api/act cursors, --pause-o
     assert.equal(typeof parsed.act.stateVersion, "number");
     assert.equal(typeof parsed.poll.seq, "number");
   } finally {
-    proc.kill();
+    proc.kill("SIGTERM");
     await new Promise((r) => setTimeout(r, 250));
+    if (proc.exitCode === null) {
+      try { proc.kill("SIGKILL"); } catch {}
+    }
     try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch {}
   }
 });
@@ -314,4 +317,4 @@ await test("Server + CLI: live package.json version, /api/act cursors, --pause-o
 try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 
 console.log(`\n=== Result: ${passed} passed, ${failed} failed ===\n`);
-if (failed > 0) process.exit(1);
+process.exit(failed > 0 ? 1 : 0);
