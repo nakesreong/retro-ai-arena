@@ -176,7 +176,20 @@ export function classifyMktAction(act, allowFinisher = false) {
     (code >= 0x0110 && code < 0x0200 && code !== 0x0116) ||
     (code >= 0x0202 && code < 0x0300) ||
     (code >= 0x0600 && code < 0x0700);
-  const isSpecial = isProjectile || isSpecialMove;
+  // Verified PS1 MKT special codes logged from live fights (v38.8):
+  //   - Stryker: 0x011c Riot Gun, 0x0211 Baton/Throw, 0x0212 Low Grenade
+  //   - Kano:    0x060c / 0x0111 Chokehold
+  //   - Shared:  0x0603 Special cast
+  const PSX_MKT_SPECIAL_META = {
+    0x011c: { fighter: "stryker", key: "stryker_gun", label: "Riot Gun" },
+    0x0211: { fighter: "stryker", key: "stryker_baton", label: "Baton Toss" },
+    0x0212: { fighter: "stryker", key: "stryker_grenade_lo", label: "Low Grenade" },
+    0x060c: { fighter: "kano", key: "kano_choke", label: "Chokehold" },
+    0x0111: { fighter: "kano", key: "kano_choke", label: "Chokehold" },
+    0x0603: { fighter: null, key: null, label: "Special" }
+  };
+  const specialMeta = PSX_MKT_SPECIAL_META[code] || null;
+  const isSpecial = isProjectile || isSpecialMove || Boolean(specialMeta);
   const isAttacking =
     code > 0 &&
     !isNeutral &&
@@ -194,6 +207,7 @@ export function classifyMktAction(act, allowFinisher = false) {
     isNormalAttack,
     isAttacking,
     isSpecial,
+    ...(specialMeta ? { specialMeta } : {}),
     isProjectile,
     isFinisher,
     isHitstun,

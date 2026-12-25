@@ -42,12 +42,17 @@ export function buildMacroSteps(move, facesLeft = true) {
       ];
     case "pressure_chain":
       return [
-        { hold: [fwd, "RUN"], ms: 135, gap: 18 },
-        { hold: ["HP"], ms: 72, gap: 34 },
-        { hold: ["HP"], ms: 72, gap: 34 },
-        { hold: ["LP"], ms: 72, gap: 34 },
-        { hold: ["LK"], ms: 84, gap: 38 },
-        { hold: [back, "HK"], ms: 115 }
+        { hold: [fwd, "RUN"], ms: 110, gap: 16 },
+        { hold: ["HP"], ms: 58, gap: 26 },
+        { hold: ["HP"], ms: 58, gap: 26 },
+        { hold: ["LP"], ms: 58, gap: 26 },
+        { hold: ["LK"], ms: 66, gap: 28 },
+        { hold: [back, "HK"], ms: 96 }
+      ];
+    case "hit_confirm_combo":
+      return [
+        { hold: ["HP"], ms: 56, gap: 22 },
+        { hold: ["LP"], ms: 56, gap: 22 }
       ];
     case "sweep":
       return [{ hold: [back, "LK"], ms: 130 }];

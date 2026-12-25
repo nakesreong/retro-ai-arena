@@ -870,7 +870,7 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
       saveRomToCache(romName, filesArr[0], sysId).then(() => romLoader.refreshRomLists()).catch(() => {});
     }
 
-    visionLoopId = setInterval(onVisionTick, 50);
+    visionLoopId = setInterval(onVisionTick, 20);
     emuCanvas.focus();
   } catch (err) {
     console.error("Failed to launch ROM:", err);

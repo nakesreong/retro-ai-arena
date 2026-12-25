@@ -19,6 +19,7 @@ export const BUILTIN_MACROS = Object.freeze([
   "crouch_punish",
   "block_counter",
   "pressure_chain",
+  "hit_confirm_combo",
   "sweep",
   "sweep_rush",
   "roundhouse",
@@ -43,11 +44,11 @@ export const BUILTIN_MACROS = Object.freeze([
   "taunt"
 ]);
 
-export const HUMAN_MIN_DECISION_MS = 55;
+export const HUMAN_MIN_DECISION_MS = 50;
 export const HUMAN_MAX_DECISION_MS = 650;
-export const HUMAN_DEFAULT_DELAY_MIN_MS = 60;
-export const HUMAN_DEFAULT_DELAY_MAX_MS = 95;
-export const HUMAN_DEFAULT_PERCEPTUAL_LAG_MS = 35;
+export const HUMAN_DEFAULT_DELAY_MIN_MS = 50;
+export const HUMAN_DEFAULT_DELAY_MAX_MS = 75;
+export const HUMAN_DEFAULT_PERCEPTUAL_LAG_MS = 16;
 
 const VALID_FINISHERS = new Set(["fatality", "friendship", "babality", "animality", "mercy", "stage", "auto"]);
 const VALID_MOODS = new Set(["playful", "hunter", "hype", "tilt", "respect"]);
@@ -930,6 +931,7 @@ export class PolicyRuntime {
         specialExecRate: this._lastPropSnapshot?.specialExecRate ?? null
       },
       agreements: fighterMeta.agreements || null,
+      p1Habits3s: fighterMeta.p1Habits3s || null,
       mirror: fighterMeta.mirrorProfile || null,
       opponentMirror: fighterMeta.opponentMirror || null,
       mirrorMode: fighterMeta.mirrorMode || "blend",
@@ -1025,6 +1027,17 @@ export class PolicyRuntime {
         if (Array.isArray(raw.steps)) {
           const cleanSteps = sanitizeSteps(raw.steps);
           if (cleanSteps) out.steps = cleanSteps;
+        }
+        if (Array.isArray(raw.confirmSteps)) {
+          const cleanConfirm = sanitizeSteps(raw.confirmSteps);
+          if (cleanConfirm) out.confirmSteps = cleanConfirm;
+        }
+        if (Array.isArray(raw.onBlockSteps)) {
+          const cleanBlock = sanitizeSteps(raw.onBlockSteps);
+          if (cleanBlock) out.onBlockSteps = cleanBlock;
+        }
+        if (raw.confirmWindowMs !== undefined) {
+          out.confirmWindowMs = clampNum(raw.confirmWindowMs, 30, 260, 95);
         }
         if (Array.isArray(raw.rawSteps)) {
           const cleanRawSteps = sanitizeSteps(raw.rawSteps);

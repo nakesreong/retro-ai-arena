@@ -208,6 +208,10 @@ export class PartnerBrain {
     this.mood = "playful";
     this.consecutiveHitsTaken = 0;
     this.consecutiveHitsLanded = 0;
+    // v38.8 In-Round Habit Tracker (rolling 3s of observed P1 events — zero future input reading!)
+    this._inRoundObs = [];
+    this._prevP1ObsAir = false;
+    this._prevP1ObsAction = 0;
   }
 
   get activeGambit() {
@@ -730,17 +734,18 @@ export class PartnerBrain {
     });
   }
 
-  async runSequence(
-    steps,
-    {
+  async runSequence(steps, opts = {}) {
+    const {
       interruptible = false,
       interruptibleGuard = false,
       rangeGuard = null,
       whiffAbort = null,
       keepHeld = null,
-      continueHeld = null
-    } = {}
-  ) {
+      continueHeld = null,
+      confirmSteps = null,
+      onBlockSteps = null,
+      confirmWindowMs = 95
+    } = opts || {};
     const preserveRp = new Set();
     if (Array.isArray(keepHeld)) {
       for (const b of keepHeld) {
@@ -756,6 +761,13 @@ export class PartnerBrain {
       }
     }
     const wasHoldingPad = this.heldP2.size > 0 || this.policyHeld.size > 0;
+    const onlyHeldMovementOrAtk =
+      wasHoldingPad &&
+      Array.from(this.heldP2).every((rp) => {
+        const blkRp = this._actionToRp("BLK");
+        const downRp = this._actionToRp("DOWN");
+        return rp !== blkRp && rp !== downRp;
+      });
     if (entryPreserveRp.size > 0) {
       this.macroToken++;
       for (const timer of this._tapTimers.values()) clearTimeout(timer);
@@ -787,12 +799,15 @@ export class PartnerBrain {
       // Synchronous `releaseAll() + _press(step0)` after `policyHeld` (`DOWN+BLK` or `BACK`) skipped the neutral 0-state
       // across VBlank and swallowed step 0 (causing 0% exec on `kabal_saw` and post-block `↓ → LP` specials).
       // Waiting 36ms (>= 2 full 60Hz PS1 frames) of clean neutral before step 0 guarantees 100% edge registration!
-      if (wasHoldingPad && entryPreserveRp.size === 0 && steps.length > 0) {
-        const okNeutral = await this._wait(36, token);
+      if (wasHoldingPad && !onlyHeldMovementOrAtk && entryPreserveRp.size === 0 && steps.length > 0) {
+        const okNeutral = await this._wait(34, token);
         if (!okNeutral) return;
       }
-      for (let idx = 0; idx < steps.length; idx++) {
-        const step = steps[idx];
+      const startP1Hp = Number.isFinite(this.lastVision?.p1Hp) ? this.lastVision.p1Hp : null;
+      let activeSteps = steps;
+      let confirmResolved = false;
+      for (let idx = 0; idx < activeSteps.length; idx++) {
+        const step = activeSteps[idx];
         if (token !== this.macroToken) return;
         const hold = step.hold || [];
         const keepSet = new Set([...(step.keep || []), ...(Array.isArray(keepHeld) ? keepHeld : [])]);
@@ -807,7 +822,35 @@ export class PartnerBrain {
           if (!ok2) return;
         }
 
-        const hasMoreSteps = idx < steps.length - 1;
+        const hasMoreSteps = idx < activeSteps.length - 1;
+        // v38.8 True RAM Hit-Confirm: when starter steps finish, inspect live RAM before firing heavy follow-ups!
+        if (!hasMoreSteps && !confirmResolved && (Array.isArray(confirmSteps) || Array.isArray(onBlockSteps))) {
+          confirmResolved = true;
+          if (confirmWindowMs > 0) {
+            const okConfirmWait = await this._wait(Math.min(180, confirmWindowMs), token);
+            if (!okConfirmWait) return;
+          }
+          const lv = this.lastVision;
+          const p1HpNow = Number.isFinite(lv?.p1Hp) ? lv.p1Hp : startP1Hp;
+          const hitConfirmed = Boolean(
+            (startP1Hp !== null && p1HpNow !== null && p1HpNow < startP1Hp) ||
+            lv?.p1ActionInfo?.isHitstun ||
+            lv?.p1SitDuck
+          );
+          const blockedConfirmed = Boolean(!hitConfirmed && lv?.p1ActionInfo?.isBlocking);
+          if (hitConfirmed && Array.isArray(confirmSteps) && confirmSteps.length > 0) {
+            activeSteps = confirmSteps;
+            idx = -1;
+            continue;
+          }
+          if (blockedConfirmed && Array.isArray(onBlockSteps) && onBlockSteps.length > 0) {
+            activeSteps = onBlockSteps;
+            idx = -1;
+            continue;
+          }
+          this.policyRuntime?.noteLocalAbort?.(blockedConfirmed ? "hit_confirm_block" : "hit_confirm_whiff", lv?.dx ?? null);
+          return;
+        }
         if (!hasMoreSteps) continue;
 
         // Spinal Range Guard (v32.0): after a sprint/run approach step (`RUN`), check live RAM distance
@@ -864,6 +907,19 @@ export class PartnerBrain {
     } else if (move === "combo") {
       whiffAbort = { minAttacks: 2, maxDx: 94 };
     }
+    if (move === "hit_confirm_combo") {
+      const fwd = facesLeft ? "LEFT" : "RIGHT";
+      const back = facesLeft ? "RIGHT" : "LEFT";
+      return this.runSequence(buildMacroSteps(move, facesLeft), {
+        confirmSteps: [
+          { hold: ["HP"], ms: 56, gap: 22 },
+          { hold: ["LK"], ms: 60, gap: 24 },
+          { hold: [back, "HK"], ms: 92 }
+        ],
+        onBlockSteps: [{ hold: [fwd, "LP"], ms: 105 }],
+        confirmWindowMs: 85
+      });
+    }
     return this.runSequence(buildMacroSteps(move, facesLeft), {
       interruptible: INTERRUPTIBLE_MOVES.has(move),
       interruptibleGuard: INTERRUPTIBLE_GUARD_MOVES.has(move),
@@ -877,14 +933,20 @@ export class PartnerBrain {
     await this.runSequence([{ hold: ["START"], ms: 220 }]);
   }
 
-  async _runRelativeSteps(steps, facesLeft = true) {
+  async _runRelativeSteps(steps, facesLeft = true, extraOpts = null) {
     if (!Array.isArray(steps) || !steps.length) return false;
     const fwd = facesLeft ? "LEFT" : "RIGHT";
     const back = facesLeft ? "RIGHT" : "LEFT";
-    const resolvedSteps = steps.map((s) => ({
-      ...s,
-      hold: (s.hold || []).map((t) => (t === "FWD" ? fwd : t === "BACK" ? back : t))
-    }));
+    const resolveList = (list) =>
+      Array.isArray(list) && list.length
+        ? list.map((s) => ({
+            ...s,
+            hold: (s.hold || []).map((t) => (t === "FWD" ? fwd : t === "BACK" ? back : t))
+          }))
+        : null;
+    const resolvedSteps = resolveList(steps);
+    const resolvedConfirm = resolveList(extraOpts?.confirmSteps);
+    const resolvedOnBlock = resolveList(extraOpts?.onBlockSteps);
     const ATTACK_BTNS = new Set(["HP", "LP", "HK", "LK"]);
     const attackCount = resolvedSteps.filter((s) =>
       (s.hold || []).some((b) => ATTACK_BTNS.has(String(b).toUpperCase()))
@@ -892,7 +954,10 @@ export class PartnerBrain {
     const startsWithRun = (resolvedSteps[0]?.hold || []).some((b) => String(b).toUpperCase() === "RUN");
     await this.runSequence(resolvedSteps, {
       rangeGuard: startsWithRun ? { maxDx: 88 } : null,
-      whiffAbort: attackCount >= 3 ? { minAttacks: 2, maxDx: 94 } : null
+      whiffAbort: !resolvedConfirm && attackCount >= 3 ? { minAttacks: 2, maxDx: 94 } : null,
+      confirmSteps: resolvedConfirm,
+      onBlockSteps: resolvedOnBlock,
+      confirmWindowMs: extraOpts?.confirmWindowMs ?? 90
     });
     return true;
   }
@@ -938,6 +1003,20 @@ export class PartnerBrain {
     return this.playerMirror.getStatus();
   }
 
+  getInRoundHabits3s() {
+    const out = { jumps: 0, sweeps: 0, throws: 0, specials: 0, blocks: 0 };
+    const cut = Date.now() - 3000;
+    for (const item of this._inRoundObs || []) {
+      if (item.ts < cut) continue;
+      if (item.kind === "jump") out.jumps++;
+      else if (item.kind === "sweep") out.sweeps++;
+      else if (item.kind === "throw") out.throws++;
+      else if (item.kind === "special") out.specials++;
+      else if (item.kind === "block") out.blocks++;
+    }
+    return out;
+  }
+
   finalizePlayerRoundObservation(meta = {}) {
     return this.playerObserver.finalizeRound({
       ...meta,
@@ -970,7 +1049,11 @@ export class PartnerBrain {
     }
     if (decision.steps) {
       this.lastMove = decision.tag ? `${tagPrefix}:${decision.tag}` : `${tagPrefix}:steps`;
-      this._runRelativeSteps(decision.steps, vision.p2FacesLeft);
+      this._runRelativeSteps(decision.steps, vision.p2FacesLeft, {
+        confirmSteps: decision.confirmSteps || null,
+        onBlockSteps: decision.onBlockSteps || null,
+        confirmWindowMs: decision.confirmWindowMs
+      });
       return true;
     }
     if (decision.action) {
@@ -1236,6 +1319,9 @@ export class PartnerBrain {
       this.recentJumps = 0;
       this.consecutiveHitsTaken = 0;
       this.consecutiveHitsLanded = 0;
+      this._inRoundObs = [];
+      this._prevP1ObsAir = false;
+      this._prevP1ObsAction = 0;
       this._pushEvent(vision.roundReset ? "round_reset" : "match_start");
       if (!vision.roundReset) this._sayBanter("matchStart", true);
     } else if (vision.ramActive && vision.p1Hp >= 95 && vision.p2Hp >= 95 && (vision.p2Wins || 0) > this.p2WinsAtRoundStart) {
@@ -1245,6 +1331,22 @@ export class PartnerBrain {
     }
 
     if (vision.p1Airborne) this.recentJumps = Math.min(20, this.recentJumps + 1);
+    // v38.8 In-Round Habit Tracker (rolling 3s of already-happened P1 actions — zero future input reading!)
+    {
+      const tsNow = Date.now();
+      const actNow = Number(vision.p1Action || vision.p1ActionInfo?.code || 0);
+      if (vision.p1Airborne && !this._prevP1ObsAir) this._inRoundObs.push({ ts: tsNow, kind: "jump" });
+      if (actNow !== this._prevP1ObsAction) {
+        if (vision.p1ActionInfo?.isSweep) this._inRoundObs.push({ ts: tsNow, kind: "sweep" });
+        if (vision.p1ActionInfo?.isThrow) this._inRoundObs.push({ ts: tsNow, kind: "throw" });
+        if (vision.p1ActionInfo?.isSpecial) this._inRoundObs.push({ ts: tsNow, kind: "special" });
+        if (vision.p1ActionInfo?.isBlocking) this._inRoundObs.push({ ts: tsNow, kind: "block" });
+      }
+      this._prevP1ObsAir = Boolean(vision.p1Airborne);
+      this._prevP1ObsAction = actNow;
+      const obsCut = tsNow - 3000;
+      while (this._inRoundObs.length > 0 && this._inRoundObs[0].ts < obsCut) this._inRoundObs.shift();
+    }
     // Player Mirror Real-Time Observation (v38.5): watch how Player 1 actually fights with their character!
     if (this.sessionMode === "fighting_2p" && vision.p1Hp > 0 && vision.p2Hp > 0) {
       this.playerObserver.observe(
@@ -1384,6 +1486,7 @@ export class PartnerBrain {
         this.lastTelemetry,
         {
           ...mirrorFighterMeta,
+          p1Habits3s: this.getInRoundHabits3s(),
           mirrorProfile: this.playerMirror.profile,
           opponentMirror: this.playerMirror.opponentProfile,
           mirrorMode: this.playerMirror.mode,
@@ -1433,18 +1536,36 @@ export class PartnerBrain {
           }
           if (!this.agreements.noBlock) {
             if (vision.p1Airborne && p1Facing && dxNum <= 138) {
+              if (!this.agreements.noAttack && !this.agreements.letP1Finish && dxNum <= 86) {
+                this.lastMove = "policy:spinal_anti_air";
+                this.nextThinkAt = now + HUMAN_MIN_DECISION_MS;
+                this.performMacro("uppercut", vision.p2FacesLeft);
+                return;
+              }
+              if (!this.agreements.noAttack && !this.agreements.letP1Finish && dxNum > 86 && dxNum <= 145) {
+                this.lastMove = "policy:spinal_air_intercept";
+                this.nextThinkAt = now + HUMAN_MIN_DECISION_MS;
+                this.performMacro("jump_in_kick", vision.p2FacesLeft);
+                return;
+              }
               this._syncPolicyHold(["BLK"], { facesLeft: vision.p2FacesLeft });
               this.lastMove = "policy:spinal_jump_guard";
               this.nextThinkAt = now + HUMAN_MIN_DECISION_MS;
               return;
             }
-            if (p1Facing && (act.isSpecial || act.isProjectile || projLive || (act.isAttacking && !act.isHitstun && dxNum <= 122))) {
+            if (p1Facing && (act.isSpecial || act.isProjectile || projLive)) {
               const low = Boolean(act.isCrouching || act.isSweep || act.isLowAttack || vision.p1Crouching || act.isSpecial || act.isProjectile || projLive);
               this._syncPolicyHold(low ? ["DOWN", "BLK"] : ["BLK"], { facesLeft: vision.p2FacesLeft });
               this.lastMove = "policy:spinal_guard";
               this.nextThinkAt = now + HUMAN_MIN_DECISION_MS;
               return;
             }
+          }
+          if (!this.agreements.noAttack && !this.agreements.letP1Finish && (act.isHitstun || vision.p1SitDuck) && dxNum > 76 && dxNum <= 185) {
+            this._syncPolicyHold(["FWD", "RUN"], { facesLeft: vision.p2FacesLeft });
+            this.lastMove = "policy:spinal_okizeme_rush";
+            this.nextThinkAt = now + HUMAN_MIN_DECISION_MS;
+            return;
           }
           if (!this.agreements.noAttack && !this.agreements.letP1Finish && vision.distance === "close" && !vision.p1Airborne) {
             if (act.isBlocking) {

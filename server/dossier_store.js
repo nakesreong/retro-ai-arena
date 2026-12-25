@@ -70,6 +70,12 @@ class DossierStore {
     this.reflexTuning = this.loadReflexTuning();
     this.fighterSkills = this.loadFighterSkills();
     this.dossier = this.loadSessionDossier();
+    // v38.8 Fresh Session Set Isolation: never carry over a half-finished `1:1` set from a crashed/previous
+    // server process into a brand-new session (which wrongly closed match #80 after 1 round!).
+    if (this.dossier.currentSet && (this.dossier.currentSet.p1 !== 0 || this.dossier.currentSet.p2 !== 0)) {
+      this.dossier.currentSet = { p1: 0, p2: 0 };
+      this.persistDossier();
+    }
   }
 
   bumpVersion() {

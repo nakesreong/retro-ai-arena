@@ -45,13 +45,13 @@ export function parseMoveSteps(inputStr) {
     // enforce >= 2 full 60Hz neutral frames (38ms+) so Chrome/165Hz jitter never
     // merges keyup+keydown into one frame and drops double-tap specials!
     const sharesButtonWithNext = Boolean(nextParts && parts.some((p) => nextParts.includes(p)));
-    // Crisp 60Hz PS1/Sega timing (v38.4): 38ms (>=2.2 frames) directional tap + 34ms (>=2.0 frames) same-button gap
-    // fits easily inside TRILOGY.EXE's 16-tick (267ms) `↓ → LP` and 18-tick (300ms) `← → LK` queue budgets!
-    const ms = hasAttack ? (isLast ? 82 : 68) : 38;
+    // Crisp 60Hz PS1/Sega timing (v38.8): >=42ms on repeated directional taps (← ← ← RUN, → → HP+LP)
+    // and >=38ms neutral gaps so Chrome/165Hz jitter never merges frames or drops double/triple-taps!
+    const ms = hasAttack ? (isLast ? 92 : 70) : (sharesButtonWithNext ? 42 : 38);
     const gap = isLast
       ? undefined
       : sharesButtonWithNext
-        ? (hasAttack ? 38 : 34)
+        ? (hasAttack ? 40 : 38)
         : (hasAttack ? 32 : 20);
     steps.push({
       hold: parts,

@@ -19,6 +19,14 @@ const GENERIC_FALLBACK_KEYS = new Set([
   "teleport_down_up"
 ]);
 
+function isMeleeSpecial(key) {
+  return typeof key === "string" && /(shred|chop|choke|gotcha|grab|slam|shock|throw|baton|uppercut|spin|bike|dash|drop|bite|claw|knee|elbow)/i.test(key);
+}
+
+function isZoneOnlySpecial(key) {
+  return typeof key === "string" && /(clone|bubble|cloud|grenade|bomb|saw|rocket|trap)/i.test(key);
+}
+
 function isStunStarterSpecial(key) {
   return typeof key === "string" && /(spear|net|freeze|bubble|spin|cloud|slam|scream|clone)/i.test(key);
 }
@@ -569,14 +577,18 @@ export class PlayerMirrorController {
     if (action === "jump_in_kick" && (dx < 58 || dx > 220)) return false;
     if (action.startsWith("special:") || action === "special_proj" || action === "special_move") {
       if (ag.noSpecials) return false;
-      if (nowMs - this._lastSpecialAt < 850) return false;
+      if (nowMs - this._lastSpecialAt < 760) return false;
       const specials = Array.isArray(fighterMeta?.specials) ? fighterMeta.specials : [];
       if (!specials.length) return false;
-      if (action.startsWith("special:")) {
-        const key = action.slice("special:".length);
-        // Allow exact key match; if transferring from another character, remap to fighter's own special
-        return specials.includes(key) || specials.length > 0;
-      }
+      // v38.8 Range-Gate: NEVER fire melee specials (baraka_shred, kano_choke, jax_gotcha, etc.)
+      // from mid/far screen, and don't drop slow zoning traps point-blank!
+      const resolvedKey = action.startsWith("special:")
+        ? (specials.includes(action.slice("special:".length)) ? action.slice("special:".length) : specials[0])
+        : (this._resolveSpecialKey(action, fighterMeta, this.profile) || specials[0]);
+      if (action === "special_move" && isMeleeSpecial(resolvedKey) && dx > 96) return false;
+      if (isMeleeSpecial(resolvedKey) && dx > 96) return false;
+      if (action === "special_proj" && isMeleeSpecial(resolvedKey)) return false;
+      if (isZoneOnlySpecial(resolvedKey) && dx < 72 && vision?.p2Cornered) return false;
       return true;
     }
     return true;
