@@ -49,7 +49,7 @@ export const HUMAN_DEFAULT_DELAY_MIN_MS = 115;
 export const HUMAN_DEFAULT_DELAY_MAX_MS = 185;
 export const HUMAN_DEFAULT_PERCEPTUAL_LAG_MS = 95;
 
-const VALID_FINISHERS = new Set(["fatality", "friendship", "babality", "animality", "stage", "auto"]);
+const VALID_FINISHERS = new Set(["fatality", "friendship", "babality", "animality", "mercy", "stage", "auto"]);
 const VALID_MOODS = new Set(["playful", "hunter", "hype", "tilt", "respect"]);
 const VALID_MODES = new Set(["fighting_2p", "tower_solo", "coop_2p", "freehand"]);
 const VALID_FALLBACK_MODES = new Set(["reflex", "crouch_guard", "none"]);
@@ -66,7 +66,7 @@ const RESERVED_MEM_KEYS = new Set(["ticks", "round", "roundTicks", "__proto__", 
 const PROP_WINDOW_MS = 3500;
 const BRANCH_ATTR_WINDOW_MS = 1400;
 const SPECIAL_VERIFY_MIN_MS = 40;
-const SPECIAL_VERIFY_MAX_MS = 620;
+const SPECIAL_VERIFY_MAX_MS = 850;
 const SPECIAL_DROP_WINDOW_MS = 8000;
 
 function parseHeaderFallbackMode(rawCode) {
@@ -395,7 +395,16 @@ export class PolicyRuntime {
       p1Action: vision.p1Action || 0,
       p1ActionInfo: vision.p1ActionInfo ? { ...vision.p1ActionInfo } : null,
       p1Airborne: Boolean(vision.p1Airborne),
-      p1Motion: Number(vision.p1Motion || 0)
+      p1Motion: Number(vision.p1Motion || 0),
+      p1FacesLeft: Boolean(vision.p1FacesLeft),
+      p1FacingMe: vision.p1FacingMe !== undefined ? Boolean(vision.p1FacingMe) : true,
+      p1BackTurned: Boolean(vision.p1BackTurned),
+      p1Vx: Number(vision.p1Vx || 0),
+      p1Vy: Number(vision.p1Vy || 0),
+      p1SitDuck: Boolean(vision.p1SitDuck),
+      p1Crouching: Boolean(vision.p1Crouching || vision.p1ActionInfo?.isCrouching),
+      p1ActionMs: Number(vision.p1ActionMs || 0),
+      p1RecentProjectileMs: vision.p1RecentProjectileMs ?? null
     };
     this._perceptionHistory.push(cur);
     const cutoff = nowMs - 1200;
@@ -416,7 +425,16 @@ export class PolicyRuntime {
         p1Action: 0,
         p1ActionInfo: null,
         p1Airborne: false,
-        p1Motion: 0
+        p1Motion: 0,
+        p1FacesLeft: false,
+        p1FacingMe: true,
+        p1BackTurned: false,
+        p1Vx: 0,
+        p1Vy: 0,
+        p1SitDuck: false,
+        p1Crouching: false,
+        p1ActionMs: 0,
+        p1RecentProjectileMs: null
       };
     }
     return chosen;
@@ -483,6 +501,7 @@ export class PolicyRuntime {
       dx: e.dx,
       p1Air: e.p1Air,
       p1YRel: e.p1YRel,
+      ...(e.p1Back ? { p1Back: true } : {}),
       p2Corner: e.p2Corner,
       ramExec: e.ramExec,
       ...(e.ramCode ? { ramCode: e.ramCode } : {}),
@@ -495,8 +514,16 @@ export class PolicyRuntime {
     }));
   }
 
-  noteLocalAbort(reason = "whiff_abort", dx = null) {
+  noteLocalAbort(reason = "whiff_abort", dx = null, nowMs = Date.now()) {
     if (!this.active || !this._lastIntentEntry) return;
+    // Never overwrite a previous special-move trace entry with a later macro/fallback abort!
+    if (
+      this._lastIntentEntry._finalized ||
+      this._lastIntentEntry.ramExec !== "macro" ||
+      nowMs - this._lastIntentEntry.ts > 750
+    ) {
+      return;
+    }
     this._lastIntentEntry.localAbort = dx !== null ? `${reason}@dx${Math.round(dx)}` : String(reason);
     this._lastPropSnapshot.recentIntents = this._formatRecentIntents(16);
   }
@@ -562,13 +589,18 @@ export class PolicyRuntime {
     if (!this._pendingSpecial) return;
     const age = nowMs - this._pendingSpecial.sentAt;
     if (age >= SPECIAL_VERIFY_MIN_MS && age <= SPECIAL_VERIFY_MAX_MS) {
-      if (vision.p2ActionInfo?.isSpecial) {
+      const code = vision.p2Action || vision.p2ActionInfo?.code || 0;
+      const confirmedByRam = Boolean(
+        vision.p2ActionInfo?.isSpecial ||
+        (code >= 0x100 && !vision.p2ActionInfo?.isHitstun && !vision.p2ActionInfo?.isNeutral)
+      );
+      if (confirmedByRam) {
         const rec = this._ensureBranchStat(this._pendingSpecial.tag);
         rec.specialConfirmed++;
         this.specialConfirmed++;
         if (this._pendingSpecial.traceEntry) {
           this._pendingSpecial.traceEntry.ramExec = "confirmed";
-          this._pendingSpecial.traceEntry.ramCode = vision.p2Action || vision.p2ActionInfo.code || 0;
+          this._pendingSpecial.traceEntry.ramCode = code;
         }
         this._pendingSpecial.confirmed = true;
         this._pendingSpecial = null;
@@ -603,6 +635,30 @@ export class PolicyRuntime {
             this._lastIntentEntry._hitCounted = true;
             rec.hits++;
           }
+          // v38.5 Hit-Verified Projectile Promotion:
+          // Fast projectiles (e.g. rayden_lightning, rayden_reverse, baraka_spark) can spawn a child projectile process
+          // in 1-2 frames between 50ms RAM polls and then deal +13/+14 HP on impact. If a special dealt real damage,
+          // promote its verification status from "pending" or false "dropped" to "hit_confirmed" so execRate & muscleNumb stay honest!
+          if (
+            dmgDealt > 0 &&
+            typeof this._lastIntentEntry.action === "string" &&
+            this._lastIntentEntry.action.startsWith("special:") &&
+            (this._lastIntentEntry.ramExec === "pending" || this._lastIntentEntry.ramExec === "dropped")
+          ) {
+            const wasDropped = this._lastIntentEntry.ramExec === "dropped";
+            this._lastIntentEntry.ramExec = "hit_confirmed";
+            rec.specialConfirmed++;
+            this.specialConfirmed++;
+            if (wasDropped) {
+              rec.specialDropped = Math.max(0, rec.specialDropped - 1);
+              this.droppedSpecials = Math.max(0, this.droppedSpecials - 1);
+              if (this._recentDroppedSpecialAt.length > 0) this._recentDroppedSpecialAt.pop();
+            }
+            if (this._pendingSpecial && this._pendingSpecial.traceEntry === this._lastIntentEntry) {
+              this._pendingSpecial.confirmed = true;
+              this._pendingSpecial = null;
+            }
+          }
         } else if (dmgDealt > 0) {
           rec.hits++;
         }
@@ -633,6 +689,7 @@ export class PolicyRuntime {
           dx: vision?.dx ?? null,
           p1Air: Boolean(vision?.p1Airborne),
           p1YRel: vision?.p1YRel ?? 0,
+          p1Back: Boolean(vision?.p1BackTurned),
           p2Corner: Boolean(vision?.p2Cornered),
           ramExec: action && String(action).startsWith("special:") ? "pending" : "macro",
           dmgDealt: 0,
@@ -762,16 +819,21 @@ export class PolicyRuntime {
       takeCd,
       specials,
       macros: BUILTIN_MACROS,
-      humanMinDelayMs: HUMAN_MIN_DECISION_MS
+      humanMinDelayMs: HUMAN_MIN_DECISION_MS,
+      mirrorAction: (opts = null) =>
+        typeof fighterMeta.mirrorActionFn === "function" ? fighterMeta.mirrorActionFn(safeVision, opts) : null
     };
 
     const safeVision = {
+      p1Fighter: fighterMeta.p1Id || null,
+      p2Fighter: fighterMeta.p2Id || null,
       p1Hp: vision.p1Hp,
       p2Hp: vision.p2Hp,
       p1DeltaHp: vision.p1DeltaHp || 0,
       p2DeltaHp: vision.p2DeltaHp || 0,
       p1Wins: vision.p1Wins || 0,
       p2Wins: vision.p2Wins || 0,
+      mercyDone: Boolean(vision.mercyDone),
       distance: vision.distance,
       dx: vision.dx ?? null,
       dxDelta: vision.dxDelta ?? 0,
@@ -779,14 +841,28 @@ export class PolicyRuntime {
       p2X: vision.p2X,
       p1WorldX: vision.p1WorldX ?? null,
       p2WorldX: vision.p2WorldX ?? null,
+      p1Vx: perceived.p1Vx,
+      p1Vy: perceived.p1Vy,
+      p2Vx: vision.p2Vx || 0,
+      p2Vy: vision.p2Vy || 0,
       p1YRel: vision.p1YRel ?? 0,
       p2YRel: vision.p2YRel ?? 0,
       p1Cornered: Boolean(vision.p1Cornered),
       p2Cornered: Boolean(vision.p2Cornered),
       p1Airborne: perceived.p1Airborne,
       p2Airborne,
+      p1SitDuck: perceived.p1SitDuck,
+      p2SitDuck: Boolean(vision.p2SitDuck),
+      p1Crouching: perceived.p1Crouching,
+      p1ActionMs: perceived.p1ActionMs,
+      p1RecentProjectileMs: perceived.p1RecentProjectileMs,
       p2Hitstun,
       p2FacesLeft: Boolean(vision.p2FacesLeft),
+      p1FacesLeft: perceived.p1FacesLeft,
+      p2FacesLeftActual: vision.p2FacesLeftActual !== undefined ? Boolean(vision.p2FacesLeftActual) : Boolean(vision.p2FacesLeft),
+      p1FacingMe: perceived.p1FacingMe,
+      p1BackTurned: perceived.p1BackTurned,
+      p2FacingP1: vision.p2FacingP1 !== false,
       p1Motion: perceived.p1Motion,
       p2Motion: vision.p2Motion || 0,
       p1Action: perceived.p1Action,
@@ -815,6 +891,9 @@ export class PolicyRuntime {
         specialExecRate: this._lastPropSnapshot?.specialExecRate ?? null
       },
       agreements: fighterMeta.agreements || null,
+      mirror: fighterMeta.mirrorProfile || null,
+      opponentMirror: fighterMeta.opponentMirror || null,
+      mirrorMode: fighterMeta.mirrorMode || "blend",
       nowMs,
       roundMs
     };

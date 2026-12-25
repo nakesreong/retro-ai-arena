@@ -33,9 +33,14 @@ import { buildMacroSteps } from "./brain/combat_macros.js";
 import { FinisherEngine, pickFinisherForFighter } from "./brain/finisher_engine.js";
 import {
   PolicyRuntime,
+  HUMAN_MIN_DECISION_MS,
   HUMAN_DEFAULT_DELAY_MIN_MS,
   HUMAN_DEFAULT_DELAY_MAX_MS
 } from "./brain/policy_runtime.js";
+import {
+  PlayerBehaviorObserver,
+  PlayerMirrorController
+} from "./brain/player_mirror.js";
 
 export { TACTIC_LABELS, MOOD_LABELS, GAMBIT_CATALOG, SPECIAL_MOVES, formatMoveInputForP1 };
 
@@ -57,6 +62,7 @@ export class PartnerBrain {
     onArenaEvent,
     onFightersChange,
     onPolicyChange,
+    onMirrorChange,
     onAgreementsChange,
     onSessionModeChange,
     onTowerAutoPause,
@@ -74,6 +80,7 @@ export class PartnerBrain {
     this.onArenaEvent = onArenaEvent;
     this.onFightersChange = onFightersChange;
     this.onPolicyChange = onPolicyChange;
+    this.onMirrorChange = onMirrorChange;
     this.onAgreementsChange = onAgreementsChange;
     this.onSessionModeChange = onSessionModeChange;
     this.onTowerAutoPause = onTowerAutoPause;
@@ -161,12 +168,14 @@ export class PartnerBrain {
 
     this.finisherEngine = new FinisherEngine({
       getRamSnapshot: () => this.getRamSnapshot?.() || null,
-      runSequence: (steps) => this.runSequence(steps),
+      runSequence: (steps, opts) => this.runSequence(steps, opts),
       onArenaEvent: (type, payload) => this.onArenaEvent?.(type, payload),
       onPushEvent: (ev) => this._pushEvent(ev)
     });
 
     this.policyRuntime = new PolicyRuntime();
+    this.playerObserver = new PlayerBehaviorObserver();
+    this.playerMirror = new PlayerMirrorController();
 
     this.cortexProvider = "agent";
     this.apiKey = "";
@@ -718,8 +727,51 @@ export class PartnerBrain {
     });
   }
 
-  async runSequence(steps, { interruptible = false, interruptibleGuard = false, rangeGuard = null, whiffAbort = null } = {}) {
-    this.releaseAll();
+  async runSequence(
+    steps,
+    {
+      interruptible = false,
+      interruptibleGuard = false,
+      rangeGuard = null,
+      whiffAbort = null,
+      keepHeld = null,
+      continueHeld = null
+    } = {}
+  ) {
+    const preserveRp = new Set();
+    if (Array.isArray(keepHeld)) {
+      for (const b of keepHeld) {
+        const rp = this._actionToRp(b);
+        if (rp) preserveRp.add(rp);
+      }
+    }
+    const entryPreserveRp = new Set(preserveRp);
+    if (Array.isArray(continueHeld)) {
+      for (const b of continueHeld) {
+        const rp = this._actionToRp(b);
+        if (rp) entryPreserveRp.add(rp);
+      }
+    }
+    const wasHoldingPad = this.heldP2.size > 0 || this.policyHeld.size > 0;
+    if (entryPreserveRp.size > 0) {
+      this.macroToken++;
+      for (const timer of this._tapTimers.values()) clearTimeout(timer);
+      this._tapTimers.clear();
+      for (const rp of Array.from(this.policyHeld)) {
+        if (!entryPreserveRp.has(rp)) this.policyHeld.delete(rp);
+      }
+      for (const rp of Array.from(this.heldP2)) {
+        if (!entryPreserveRp.has(rp)) {
+          this.onReleaseP2(rp);
+          this.heldP2.delete(rp);
+        }
+      }
+      for (const rp of entryPreserveRp) {
+        this._pressRp(rp);
+      }
+    } else {
+      this.releaseAll();
+    }
     const token = ++this.macroToken;
     this.macroBusy = true;
     this.macroInterruptible = Boolean(interruptible);
@@ -727,11 +779,20 @@ export class PartnerBrain {
     const ATTACK_BTNS = new Set(["HP", "LP", "HK", "LK"]);
     let attackStepsDone = 0;
     try {
+      // v38.4 VBlank Rising-Edge Guard:
+      // PS1 MK Trilogy's `jcq`/`bcq` (`0x800321a8`/`0x80032154`) ONLY records 0 -> 1 rising edges at 60Hz VBlank!
+      // Synchronous `releaseAll() + _press(step0)` after `policyHeld` (`DOWN+BLK` or `BACK`) skipped the neutral 0-state
+      // across VBlank and swallowed step 0 (causing 0% exec on `kabal_saw` and post-block `↓ → LP` specials).
+      // Waiting 36ms (>= 2 full 60Hz PS1 frames) of clean neutral before step 0 guarantees 100% edge registration!
+      if (wasHoldingPad && entryPreserveRp.size === 0 && steps.length > 0) {
+        const okNeutral = await this._wait(36, token);
+        if (!okNeutral) return;
+      }
       for (let idx = 0; idx < steps.length; idx++) {
         const step = steps[idx];
         if (token !== this.macroToken) return;
         const hold = step.hold || [];
-        const keepSet = new Set(step.keep || []);
+        const keepSet = new Set([...(step.keep || []), ...(Array.isArray(keepHeld) ? keepHeld : [])]);
         for (const a of hold) this._press(a);
         const ok = await this._wait(step.ms || 70, token);
         for (const a of hold) {
@@ -775,8 +836,12 @@ export class PartnerBrain {
       }
     } finally {
       if (token === this.macroToken) {
-        for (const rp of Array.from(this.heldP2)) this.onReleaseP2(rp);
-        this.heldP2.clear();
+        for (const rp of Array.from(this.heldP2)) {
+          if (!preserveRp.has(rp)) {
+            this.onReleaseP2(rp);
+            this.heldP2.delete(rp);
+          }
+        }
         this.macroBusy = false;
         this.macroInterruptible = false;
         this.macroInterruptibleGuard = false;
@@ -855,6 +920,74 @@ export class PartnerBrain {
     return (fighter.specials || [])
       .filter((m) => Array.isArray(m.steps) && m.steps.length > 0 && m.key)
       .map((m) => m.key);
+  }
+
+  getP2RunnableCombos() {
+    if (!this.p2FighterId) return [];
+    const fighter = findFighterByQuery(this.p2FighterId, this.romName);
+    if (!fighter) return [];
+    return (fighter.combos || [])
+      .filter((m) => Array.isArray(m.steps) && m.steps.length >= 2)
+      .map((m) => ({ name: m.nameEn || m.key || "combo", steps: m.steps }));
+  }
+
+  getMirrorStatus() {
+    return this.playerMirror.getStatus();
+  }
+
+  finalizePlayerRoundObservation(meta = {}) {
+    return this.playerObserver.finalizeRound({
+      ...meta,
+      p1Fighter: meta.p1Fighter || this.p1FighterId,
+      p2Fighter: meta.p2Fighter || this.p2FighterId
+    });
+  }
+
+  _executeMotorDecision(decision, vision, now, tagPrefix = "policy") {
+    if (!decision) return false;
+    if (decision.mood) this.setMood(decision.mood);
+    if (decision.finisher) this.finisherEngine.queueFinisher(decision.finisher);
+    const delay =
+      decision.nextDelayMs ??
+      (HUMAN_DEFAULT_DELAY_MIN_MS + Math.random() * (HUMAN_DEFAULT_DELAY_MAX_MS - HUMAN_DEFAULT_DELAY_MIN_MS));
+    this.nextThinkAt = now + delay;
+
+    const hasLiveHold = decision.hold !== undefined;
+    const hasLiveTap = Boolean(decision.tap?.length);
+    if (hasLiveHold) {
+      this._syncPolicyHold(decision.hold, { facesLeft: vision.p2FacesLeft });
+    }
+    if (hasLiveTap) {
+      this._triggerOverlayTap(decision.tap, decision.tapMs, { facesLeft: vision.p2FacesLeft });
+    }
+    if (decision.rawSteps) {
+      this.lastMove = decision.tag ? `${tagPrefix}:${decision.tag}` : `${tagPrefix}:raw_steps`;
+      this.runSequence(decision.rawSteps);
+      return true;
+    }
+    if (decision.steps) {
+      this.lastMove = decision.tag ? `${tagPrefix}:${decision.tag}` : `${tagPrefix}:steps`;
+      this._runRelativeSteps(decision.steps, vision.p2FacesLeft);
+      return true;
+    }
+    if (decision.action) {
+      if (decision.action === "wait" || decision.action === "idle") {
+        if (!hasLiveHold && this.policyHeld.size > 0) this._syncPolicyHold([]);
+        this.lastMove = decision.tag ? `${tagPrefix}:${decision.tag}` : `${tagPrefix}:${decision.action}`;
+        return true;
+      }
+      if (decision.action.startsWith("special:")) {
+        this.performSpecial(decision.action.slice("special:".length), vision.p2FacesLeft);
+        return true;
+      }
+      this.performMacro(decision.action, vision.p2FacesLeft);
+      return true;
+    }
+    if (hasLiveHold || hasLiveTap) {
+      this.lastMove = decision.tag ? `${tagPrefix}:${decision.tag}` : (hasLiveHold ? `${tagPrefix}:hold` : `${tagPrefix}:tap`);
+      return true;
+    }
+    return false;
   }
 
   getPolicyStatus() {
@@ -1090,6 +1223,10 @@ export class PartnerBrain {
       this.p2WinsAtRoundStart = vision.ramActive ? Number(vision.p2Wins || 0) : 0;
       this.p2BlockedInRound = false;
       this.finisherEngine.resetMatch();
+      this.playerMirror.onRoundReset();
+      if (isNewMatch || vision.roundReset) {
+        this.playerObserver.startRound({ p1Fighter: this.p1FighterId, p2Fighter: this.p2FighterId });
+      }
       if (this.policyRuntime.onRoundReset(isNewMatch)) {
         this.onPolicyChange?.(this.policyRuntime.getStatus());
       }
@@ -1105,6 +1242,14 @@ export class PartnerBrain {
     }
 
     if (vision.p1Airborne) this.recentJumps = Math.min(20, this.recentJumps + 1);
+    // Player Mirror Real-Time Observation (v38.5): watch how Player 1 actually fights with their character!
+    if (this.sessionMode === "fighting_2p" && vision.p1Hp > 0 && vision.p2Hp > 0) {
+      this.playerObserver.observe(
+        { ...vision, p1Fighter: this.p1FighterId, p2Fighter: this.p2FighterId },
+        this.lastTelemetry,
+        this.getRamSnapshot?.() || null
+      );
+    }
     if (this.policyRuntime.isActive()) {
       this.policyRuntime.observeFrame(vision);
     }
@@ -1200,6 +1345,33 @@ export class PartnerBrain {
     if (now < this.nextThinkAt) return;
     if (now < this.teachingPauseUntil) return;
 
+    const p2Specials = this.getP2RunnableSpecials();
+    const p2Combos = this.getP2RunnableCombos();
+    const liveAgreements = this.getAgreementsSnapshot();
+    const mirrorFighterMeta = {
+      p1Id: this.p1FighterId,
+      p1Name: this.p1Fighter,
+      p2Id: this.p2FighterId,
+      p2Name: this.p2Fighter,
+      specials: p2Specials,
+      combos: p2Combos,
+      agreements: liveAgreements
+    };
+
+    // v38.5 Player Mirror Full-Imitation Mode ("Fight like me with this character!"):
+    // When explicitly set to `imitate`, live observational playback drives P2 directly under Human Neurobiology Floor.
+    if (
+      isFightingMode(this.sessionMode) &&
+      this.playerMirror.mode === "imitate" &&
+      this.playerMirror.hasUsableProfile(this.p2FighterId)
+    ) {
+      const rawMirror = this.playerMirror.decide(vision, this.lastTelemetry, mirrorFighterMeta);
+      const mirrorDecision = this._filterPolicyDecisionByAgreements(rawMirror, vision);
+      if (this._executeMotorDecision(mirrorDecision, vision, now, "mirror")) {
+        return;
+      }
+    }
+
     // Freehand Programmable Cerebellum (v26): if Prefrontal hot-loaded a custom JS motor engram/policy,
     // let Prefrontal's decide(v, tel, fighter, mem, helpers) drive actions, custom combos, stances & pacing
     // under the human neurobiology floor (>=120ms decision cadence + ~120ms perceptual lag)!
@@ -1208,61 +1380,17 @@ export class PartnerBrain {
         vision,
         this.lastTelemetry,
         {
-          p1Id: this.p1FighterId,
-          p1Name: this.p1Fighter,
-          p2Id: this.p2FighterId,
-          p2Name: this.p2Fighter,
-          specials: this.getP2RunnableSpecials(),
-          agreements: this.getAgreementsSnapshot()
+          ...mirrorFighterMeta,
+          mirrorProfile: this.playerMirror.profile,
+          opponentMirror: this.playerMirror.opponentProfile,
+          mirrorMode: this.playerMirror.mode,
+          mirrorActionFn: (vSafe, opts) =>
+            this.playerMirror.decide(vSafe, this.lastTelemetry, mirrorFighterMeta, Date.now(), opts)
         }
       );
       const decision = this._filterPolicyDecisionByAgreements(rawDecision, vision);
-      if (decision) {
-        if (decision.mood) this.setMood(decision.mood);
-        if (decision.finisher) this.finisherEngine.queueFinisher(decision.finisher);
-        const policyDelay =
-          decision.nextDelayMs ??
-          (HUMAN_DEFAULT_DELAY_MIN_MS + Math.random() * (HUMAN_DEFAULT_DELAY_MAX_MS - HUMAN_DEFAULT_DELAY_MIN_MS));
-        this.nextThinkAt = now + policyDelay;
-
-        const hasLiveHold = decision.hold !== undefined;
-        const hasLiveTap = Boolean(decision.tap?.length);
-        if (hasLiveHold) {
-          this._syncPolicyHold(decision.hold, { facesLeft: vision.p2FacesLeft });
-        }
-        if (hasLiveTap) {
-          this._triggerOverlayTap(decision.tap, decision.tapMs, { facesLeft: vision.p2FacesLeft });
-        }
-        if (decision.rawSteps) {
-          this.lastMove = decision.tag ? `policy:${decision.tag}` : "policy:raw_steps";
-          this.runSequence(decision.rawSteps);
-          return;
-        }
-        if (decision.steps) {
-          this.lastMove = decision.tag ? `policy:${decision.tag}` : "policy:steps";
-          this._runRelativeSteps(decision.steps, vision.p2FacesLeft);
-          return;
-        }
-        if (decision.action) {
-          if (decision.action === "wait" || decision.action === "idle") {
-            if (!hasLiveHold && this.policyHeld.size > 0) this._syncPolicyHold([]);
-            this.lastMove = decision.tag ? `policy:${decision.tag}` : `policy:${decision.action}`;
-            return;
-          }
-          if (decision.action.startsWith("special:")) {
-            this.performSpecial(decision.action.slice("special:".length), vision.p2FacesLeft);
-            return;
-          }
-          this.performMacro(decision.action, vision.p2FacesLeft);
-          return;
-        }
-        // v29.0 Continuous Fighting Gamepad Fix:
-        // Never fall through to `_chooseReflexMove()` (which wipes `policyHeld` via `releaseAll()`)
-        // when a fighting policy returns continuous `hold` (e.g. `["DOWN","BLK"]` or `["BACK"]`) or `tap`!
-        if (hasLiveHold || hasLiveTap) {
-          this.lastMove = decision.tag ? `policy:${decision.tag}` : (hasLiveHold ? "policy:hold" : "policy:tap");
-          return;
-        }
+      if (this._executeMotorDecision(decision, vision, now, "policy")) {
+        return;
       } else {
         const fb = this.policyRuntime.fallbackMode || "reflex";
         if (fb === "crouch_guard") {
@@ -1280,6 +1408,74 @@ export class PartnerBrain {
           this.nextThinkAt = now + HUMAN_DEFAULT_DELAY_MIN_MS;
           return;
         }
+        // v38.4 Anti-Suicide Spinal Guard (`@fallback reflex` while a fighting policy is active):
+        // NEVER fall through to GambitEngine (`punish_no_block` -145 net!) or blind 500ms `sweep_rush` macros
+        // when an active policy yields `null` for a single cooldown tick! Hold smart guard or take a crisp 110ms
+        // micro-check so the policy regains control immediately on the next tick.
+        if (isFightingMode(this.sessionMode)) {
+          this.gambitEngine.clear();
+          const p1Facing = vision.p1FacingMe !== false;
+          const act = vision.p1ActionInfo || {};
+          const dxNum = Number.isFinite(vision.dx) ? Math.abs(vision.dx) : 999;
+          const projLive =
+            vision.p1RecentProjectileMs !== null &&
+            vision.p1RecentProjectileMs !== undefined &&
+            vision.p1RecentProjectileMs < 580 &&
+            p1Facing;
+          if (!this.agreements.noAttack && !this.agreements.letP1Finish && vision.p1BackTurned && !vision.p1Airborne && dxNum <= 76) {
+            this.lastMove = "policy:spinal_backstab";
+            this.nextThinkAt = now + HUMAN_MIN_DECISION_MS;
+            this.performMacro("uppercut", vision.p2FacesLeft);
+            return;
+          }
+          if (!this.agreements.noBlock) {
+            if (vision.p1Airborne && p1Facing && dxNum <= 138) {
+              this._syncPolicyHold(["BLK"], { facesLeft: vision.p2FacesLeft });
+              this.lastMove = "policy:spinal_jump_guard";
+              this.nextThinkAt = now + HUMAN_MIN_DECISION_MS;
+              return;
+            }
+            if (p1Facing && (act.isSpecial || act.isProjectile || projLive || (act.isAttacking && !act.isHitstun && dxNum <= 122))) {
+              const low = Boolean(act.isCrouching || act.isSweep || act.isLowAttack || vision.p1Crouching || act.isSpecial || act.isProjectile || projLive);
+              this._syncPolicyHold(low ? ["DOWN", "BLK"] : ["BLK"], { facesLeft: vision.p2FacesLeft });
+              this.lastMove = "policy:spinal_guard";
+              this.nextThinkAt = now + HUMAN_MIN_DECISION_MS;
+              return;
+            }
+          }
+          if (!this.agreements.noAttack && !this.agreements.letP1Finish && vision.distance === "close" && !vision.p1Airborne) {
+            if (act.isBlocking) {
+              this.lastMove = "policy:spinal_throw";
+              this.nextThinkAt = now + HUMAN_DEFAULT_DELAY_MIN_MS;
+              this.performMacro("throw", vision.p2FacesLeft);
+              return;
+            }
+            if (act.isHitstun || vision.p1SitDuck) {
+              this.lastMove = "policy:spinal_punish";
+              this.nextThinkAt = now + HUMAN_DEFAULT_DELAY_MIN_MS;
+              this.performMacro("uppercut", vision.p2FacesLeft);
+              return;
+            }
+          }
+          if (this.policyHeld.size > 0) this._syncPolicyHold([]);
+          this.lastMove = "policy:spinal_ready";
+          this.nextThinkAt = now + HUMAN_MIN_DECISION_MS;
+          return;
+        }
+      }
+    }
+
+    // v38.5 Player Mirror Blend Fallback: when no manual fighter engram is loaded yet,
+    // automatically channel the player's learned style for this fighter (instead of generic GambitEngine!).
+    if (
+      isFightingMode(this.sessionMode) &&
+      this.playerMirror.mode === "blend" &&
+      this.playerMirror.hasUsableProfile(this.p2FighterId)
+    ) {
+      const rawMirror = this.playerMirror.decide(vision, this.lastTelemetry, mirrorFighterMeta);
+      const mirrorDecision = this._filterPolicyDecisionByAgreements(rawMirror, vision);
+      if (this._executeMotorDecision(mirrorDecision, vision, now, "mirror")) {
+        return;
       }
     }
 
@@ -1881,6 +2077,20 @@ export class PartnerBrain {
           });
         }
         if (res.ok && cmd.say) this._say(String(cmd.say), true);
+        break;
+      }
+      case "set_mirror_profile":
+      case "set_mirror_mode": {
+        this.playerMirror.setProfiles({
+          mode: cmd.mode || null,
+          p2Fighter: cmd.p2Fighter !== undefined ? cmd.p2Fighter : undefined,
+          profile: cmd.profile !== undefined ? cmd.profile : undefined,
+          opponentProfile: cmd.opponentProfile !== undefined ? cmd.opponentProfile : undefined
+        });
+        const mStatus = this.playerMirror.getStatus();
+        this.onMirrorChange?.(mStatus);
+        if (cmd.mode) this._pushEvent(`mirror(${mStatus.mode})`);
+        if (cmd.say) this._say(String(cmd.say), true);
         break;
       }
       case "clear_policy": {

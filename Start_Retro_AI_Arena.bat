@@ -20,8 +20,8 @@ if not exist "public\cores\genesis_plus_gx_libretro.wasm" (
   call npm run setup
 )
 
-echo Starting Retro AI Console on http://localhost:8765 ...
-start "" /b powershell -NoProfile -WindowStyle Hidden -Command "Start-Sleep -Seconds 2; Start-Process 'http://localhost:8765'"
+echo Starting Retro AI Console ...
+start "" /b powershell -NoProfile -WindowStyle Hidden -Command "Start-Sleep -Seconds 2; $p = '8765'; if (Test-Path 'live_state\server_port.txt') { $c = (Get-Content 'live_state\server_port.txt' -Raw).Trim(); if ($c -match '^\d+$') { $p = $c } }; Start-Process ('http://localhost:' + $p)"
 node server.js
 if errorlevel 1 (
   echo.

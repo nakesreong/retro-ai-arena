@@ -64,27 +64,36 @@ export class GambitEngine {
       }
 
       const p2Cornered = v.p2X > 0.72 || v.p2X < 0.28;
+      const p1FacingMe = v.p1FacingMe !== false;
+      const p1BackTurned = Boolean(v.p1BackTurned);
+      const p1FrontAttack = Boolean(v.p1ActionInfo?.isAttacking && p1FacingMe);
+      const p1FrontSpecial = Boolean((v.p1ActionInfo?.isSpecial || v.p1ActionInfo?.isProjectile) && p1FacingMe);
       let fire = false;
       switch (g.id) {
         case "anti_sweep_punish":
-          fire = v.distance !== "far" && (v.p1Motion > 0.18 || (tel?.p1Habits10s?.sweeps || 0) >= 1);
+          fire = v.distance !== "far" && !p1FrontSpecial && (v.p1Motion > 0.18 || (tel?.p1Habits10s?.sweeps || 0) >= 1);
           break;
         case "anti_sweep_jumpkick":
-          fire = v.distance === "mid" || (v.distance === "close" && (tel?.p1Habits10s?.sweeps || 0) >= 1);
+          fire = !p1FrontSpecial && (v.distance === "mid" || (v.distance === "close" && (tel?.p1Habits10s?.sweeps || 0) >= 1));
           break;
         case "punish_no_block":
-          // Only rush in when P1 is grounded and not mid-attack so we don't eat hammers/teleports!
-          fire = v.distance !== "far" && !(tel?.p1BlockingNow) && !v.p1Airborne && v.p1Motion < 0.35;
+          // v38.4: NEVER sprint face-first into active attacks/Blade Fury! Only punish exposed back, sit-duck, or truly idle neutral!
+          fire =
+            v.distance !== "far" &&
+            !(tel?.p1BlockingNow) &&
+            !v.p1Airborne &&
+            (p1BackTurned || Boolean(v.p1SitDuck) || (!p1FrontAttack && !p1FrontSpecial && (v.p1Action === 0 || v.p1Motion < 0.14)));
           break;
         case "bait_uppercut":
-          fire = (v.p1Airborne && v.distance !== "far") || (v.distance === "close" && v.p1Motion > 0.25);
+          // Never eat a standing/special attack head-on; fire on jump-ins or exposed back!
+          fire = (v.p1Airborne && v.distance !== "far" && !p1FrontSpecial) || (v.distance === "close" && p1BackTurned);
           break;
         case "fake_fireball_punish":
           // v22.2 telemetry retune (Cyrax punished 3x at mid): only bait from far range vs non-rushdown grounded P1
           fire = v.distance === "far" && !v.p1Airborne && (tel?.p1Stats?.blockRatio ?? 0.25) >= 0.12;
           break;
         case "corner_escape_mix":
-          fire = p2Cornered && v.distance !== "far";
+          fire = p2Cornered && v.distance !== "far" && !p1FrontSpecial;
           break;
       }
 
@@ -145,8 +154,8 @@ export class GambitEngine {
       this.arm(pickId, { durationSec: 10, source: "auto" }, currentMood);
     } else if (jumps10s >= 2) {
       this.arm("bait_uppercut", { durationSec: 10, source: "auto" }, currentMood);
-    } else if (totalAttacks >= 10 && blockRatio < 0.14 * (rt.rushNoBlockBias || 0.85)) {
-      this.arm("punish_no_block", { durationSec: 10, source: "auto" }, currentMood);
+    } else if (totalAttacks >= 16 && blockRatio < 0.08 * (rt.rushNoBlockBias || 0.85) && v.p1Motion < 0.16 && !v.p1Airborne) {
+      this.arm("punish_no_block", { durationSec: 8, source: "auto" }, currentMood);
     } else if (v.distance === "far" && blockRatio >= 0.12) {
       this.arm("fake_fireball_punish", { durationSec: 8, source: "auto" }, currentMood);
     }

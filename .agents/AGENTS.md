@@ -1,4 +1,4 @@
-# Retro AI Console — Workspace Agent Guide (v38.2 Fast Reflex Offloading, Role-Scoped Context & Gaming Resonance)
+# Retro AI Console — Workspace Agent Guide (v38.5 Player Mirror Learning, Suppression Machine & Role-Scoped Context)
 
 This repository hosts **Retro AI Console**, a Bring-Your-Own-ROM (BYOR) web and mobile retro game console (**Sega Mega Drive / Genesis** via `genesis_plus_gx` and **PlayStation 1** via `pcsx_rearmed`) for 2P co-op (*PS1 Diablo*, *Metal Slug X*, *Streets of Rage*, *TMNT*), 2P fighting, and Freehand play alongside your AI partner on Controller 2 via a localhost REST/WebSocket Agent Bridge (`http://localhost:8765`).
 
@@ -50,6 +50,7 @@ Use `node scripts/arena_cli.mjs` for cross-platform UTF-8 JSON commands on Windo
 - `node scripts/arena_cli.mjs policy --file live_state/policies/<fighter>.js --save` (or edit `live_state/policies/<fighter>.js` / `live_state/fight_policy.js` directly for instant WebSocket hot-reload)
 - `node scripts/arena_cli.mjs stance <name> [--patch '<json>'] [--mask "<voiceMask>"]` (zero-latency mid-round stance switch)
 - `node scripts/arena_cli.mjs skills [fighter]` / `skills --set '<json>'` (dual-source `learnedFromPlayer` + `learnedFromSelf` fighter knowledge)
+- `node scripts/arena_cli.mjs mirror [status [fighter]|mode <off|blend|imitate>|synth <fighter> [--save] [--apply]|reset [fighter]]` (Player Mirror observational learning: capture P1's habits per character, generalize situational playbooks/motifs/tempo, imitate live on Controller 2, or synthesize a clean JS engram)
 - `node scripts/arena_cli.mjs finisher [fatality|friendship|babality|animality|stage|auto]`
 - `node scripts/arena_cli.mjs mode <fighting_2p|coop_2p|freehand>` (bidirectional session mode switch — both P1 and P2 can toggle freely)
 - `node scripts/arena_cli.mjs pad <press|hold|release|seq> [BTN1,BTN2,... | "LEFT:120:150,CROSS:160"] [--ms 120] [--merge]` (full symmetric 14-button P2 RetroPad control + atomic menu sequences)
@@ -67,5 +68,9 @@ Use `node scripts/arena_cli.mjs` for cross-platform UTF-8 JSON commands on Windo
 
 <!-- LIVE_BODY_START -->
 ## Active Game Body & Finger Schema (Auto-Synced)
-*Auto-synced by `server/body_schema.js` whenever a ROM or mode is loaded (`live_state/ACTIVE_BODY_FAST.md` for Tier 1 Fast Reflexes, `live_state/ACTIVE_BODY_DEEP.md` with full fighter move/combo sheets for Tier 2 Prefrontal).*
+- **Game:** `Mortal Kombat Trilogy (USA) (Rev 1).cue` (`psx` | mode: `fighting_2p` | profile: `psx_mk`)
+- **Active Driver:** `engram:Baraka Iskra-Style Meatgrinder v3 (comeback)` | **Hands:** `menu`
+- **Finger Map:** `DPAD`=Move / Jump / Crouch (facing-aware FWD/BACK in policies) | `HP`=Square — High Punch (DOWN+HP = Uppercut) | `LP`=Cross — Low Punch (Close LP = Throw) | `HK`=Triangle — High Kick | `LK`=Circle — Low Kick (BACK+LK = Sweep) | `BLK`=L1 — Block (DOWN+BLK = Crouch Block) | `RUN`=L2 — Run / Sprint | `START`=Join 2P / Confirm (220ms hold)
+- **2P Fighter:** Baraka (full combos in `live_state/ACTIVE_BODY_DEEP.md` & `liveNow.body.p2MoveSheet`)
+- **Role-Scoped Sheets:** Tier 1 Fast uses `live_state/ACTIVE_BODY_FAST.md` (no combo bloat); Tier 2 Deep uses `live_state/ACTIVE_BODY_DEEP.md` (full combos & RAM maps).
 <!-- LIVE_BODY_END -->

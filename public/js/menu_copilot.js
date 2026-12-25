@@ -1,7 +1,21 @@
 // Menu Copilot for Retro AI Arena (v24 — Queued RAM-Guided pick_fighter, Auto-2P Join & Race-Free Follow-Pick)
 // Strict anti-pause guards guarantee 2P Start is NEVER pressed during or right after a live round.
 
-import { findPsxMktNextStep } from "./ram_profiles.js";
+import { findPsxMktNextStep, PSX_MKT_SELECT_GRID } from "./ram_profiles.js";
+
+function findSafeWiggleDir(charRaw) {
+  for (let r = 0; r < PSX_MKT_SELECT_GRID.length; r++) {
+    for (let c = 0; c < PSX_MKT_SELECT_GRID[r].length; c++) {
+      if (PSX_MKT_SELECT_GRID[r][c] === charRaw) {
+        if (c > 0 && PSX_MKT_SELECT_GRID[r][c - 1] !== null) return "LEFT";
+        if (c + 1 < PSX_MKT_SELECT_GRID[r].length && PSX_MKT_SELECT_GRID[r][c + 1] !== null) return "RIGHT";
+        if (r + 1 < PSX_MKT_SELECT_GRID.length && PSX_MKT_SELECT_GRID[r + 1][c] !== null) return "DOWN";
+        if (r > 0 && PSX_MKT_SELECT_GRID[r - 1][c] !== null) return "UP";
+      }
+    }
+  }
+  return "LEFT";
+}
 
 const TOWER_COLUMN_STEPS = {
   novice: 0,
@@ -199,7 +213,10 @@ export class MenuCopilot {
       return { ok: true, mode: "queued_for_char_select", fighter: query, screen: ram0.screen };
     }
 
-    if (ram0.winnerStays === "p2" && ram0.p2Human) {
+    // Note: in PS1 MKT FLUFF.BIN @ 0x801055e0, P2 cursor ALWAYS resets to Rain (0x1a) on a fresh CHAR_SELECT.
+    // If previous champion was Rain, verify via live cursor wiggle below instead of blindly aborting as locked!
+    const isDefaultRainSlot = ram0.p2CharRaw === 0x1a;
+    if (ram0.winnerStays === "p2" && ram0.p2Human && !isDefaultRainSlot) {
       this.state = "PICKED";
       this.agentPickedInCurrentSelect = true;
       return { ok: false, reason: "defending_champion_locked", fighter: ram0.p2FighterId };
@@ -219,22 +236,24 @@ export class MenuCopilot {
       if (!ram0.p2Human) {
         await this.hooks.pressStartP2();
         this.p2AutoJoinedAt = performance.now();
-        await new Promise((r) => setTimeout(r, 480));
+        await new Promise((r) => setTimeout(r, 520));
       }
 
-      // v31.0 CHAR_SELECT fade-in guard: wait up to 1.2s for the PS1 pedestal sprite to actually spawn
-      // (avoid counting `stuckCount` while `yA === 0 && yB === 0` during the 1.2s grid zoom-in!).
-      for (let waitIter = 0; waitIter < 8; waitIter++) {
+      // v38.3 CHAR_SELECT fade-in guard: wait specifically for P2's OWN pedestal (`isPedestalB`),
+      // NOT P1's `isPedestalA`! Waiting on P1 broke 0-step Rain (0x1a) picks by firing LP/HP into P2's spawn lockout.
+      for (let waitIter = 0; waitIter < 12; waitIter++) {
         const rWait = this.hooks.getRamSnapshot?.();
         if (!rWait?.supported || rWait.screen !== "CHAR_SELECT") break;
         const dbg = rWait.selectDebug;
-        if (!dbg || dbg.isPedestalA || dbg.isPedestalB) break;
-        await new Promise((r) => setTimeout(r, 150));
+        if (!dbg || dbg.isPedestalB) break;
+        await new Promise((r) => setTimeout(r, 140));
       }
 
       let stuckCount = 0;
       let prevRaw = -1;
-      for (let iter = 0; iter < 22; iter++) {
+      let didMoveCursor = false;
+      let wiggleAttempts = 0;
+      for (let iter = 0; iter < 24; iter++) {
         const ram = this.hooks.getRamSnapshot?.();
         if (!ram?.supported || ram.screen !== "CHAR_SELECT") {
           return { ok: true, mode: "ram_screen_advanced", fighter: ram?.p2FighterId || null };
@@ -246,17 +265,47 @@ export class MenuCopilot {
           return { ok: false, reason: step.reason, mode: "fallback_random" };
         }
         if (step.arrived) {
+          // v38.3 Rain (0x1a) zero-step lock fix:
+          // When cursor starts ALREADY on the target tile (Rain is PS1 MKT's default P2 slot!),
+          // prove CHAR_SELECT is out of input lockout by wiggling 1 step to a neighbor and letting BFS step back!
+          if (!didMoveCursor && wiggleAttempts < 4) {
+            wiggleAttempts++;
+            const wiggleDir = findSafeWiggleDir(step.targetRaw);
+            await this.hooks.runSequence([{ hold: [wiggleDir], ms: 96, gap: 150 }]);
+            const afterWiggle = this.hooks.getRamSnapshot?.();
+            if (!afterWiggle?.supported || afterWiggle.screen !== "CHAR_SELECT") {
+              return { ok: true, mode: "ram_screen_advanced", fighter: afterWiggle?.p2FighterId || null };
+            }
+            if (afterWiggle.p2CharRaw !== step.targetRaw) {
+              // Confirmed live cursor responsiveness — BFS will now step cleanly back onto targetRaw and lock!
+              didMoveCursor = true;
+              prevRaw = afterWiggle.p2CharRaw;
+              stuckCount = 0;
+              continue;
+            }
+            // Cursor didn't budge: if winnerStays === "p2" on Rain and 2 wiggles failed, Rain is truly locked as champion!
+            if (afterWiggle.winnerStays === "p2" && wiggleAttempts >= 2) {
+              this.state = "PICKED";
+              this.agentPickedInCurrentSelect = true;
+              return { ok: false, reason: "defending_champion_locked", fighter: afterWiggle.p2FighterId };
+            }
+            await new Promise((r) => setTimeout(r, 200));
+            continue;
+          }
+
           // Wait briefly for PS1 pedestal/cursor settle and verify we didn't overshoot to a neighbor tile
-          await new Promise((r) => setTimeout(r, 120));
+          await new Promise((r) => setTimeout(r, 140));
           const verify = this.hooks.getRamSnapshot?.();
           if (verify?.supported && verify.screen === "CHAR_SELECT" && verify.p2CharRaw !== step.targetRaw) {
             prevRaw = -1;
             continue;
           }
-          // Double-tap safe confirm buttons (LP then HP) — never presses START so it can't pause or trigger UP+START random
+          // Triple-pulse safe confirm (LP -> HP -> LP) so pcsx_rearmed auto-frameskip never drops lock-in!
+          // Never presses START so it can't pause or trigger UP+START random select.
           await this.hooks.runSequence([
-            { hold: ["LP"], ms: 160, gap: 90 },
-            { hold: ["HP"], ms: 150, gap: 70 }
+            { hold: ["LP"], ms: 165, gap: 95 },
+            { hold: ["HP"], ms: 165, gap: 140 },
+            { hold: ["LP"], ms: 165, gap: 70 }
           ]);
           const confirmed = this.hooks.getRamSnapshot?.() || verify || ram;
           this.state = "PICKED";
@@ -266,7 +315,8 @@ export class MenuCopilot {
           this.hooks.onEvent?.("ram_p2_picked", {
             target: query,
             confirmedRaw: step.targetRaw,
-            fighter: confirmed.p2FighterId
+            fighter: confirmed.p2FighterId,
+            wiggleAttempts
           });
           return { ok: true, mode: "ram_exact", fighter: confirmed.p2FighterId, raw: step.targetRaw };
         }
@@ -293,6 +343,7 @@ export class MenuCopilot {
             return { ok: false, reason: "cursor_locked", fighter: ram.p2FighterId };
           }
         } else {
+          if (prevRaw !== -1) didMoveCursor = true;
           stuckCount = 0;
           prevRaw = ram.p2CharRaw;
         }

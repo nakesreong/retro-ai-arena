@@ -3,7 +3,26 @@
 // Eliminates curl / PowerShell / bash UTF-8 quoting issues so any IDE agent
 // (Antigravity, Claude Code, Codex, Cursor) can run the 3-tier cascade cleanly.
 
-const BASE_URL = (process.env.ARENA_URL || "http://localhost:8765").replace(/\/+$/, "");
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+
+const __cliDir = path.dirname(fileURLToPath(import.meta.url));
+function resolveArenaBaseUrl() {
+  if (process.env.ARENA_URL) return process.env.ARENA_URL.replace(/\/+$/, "");
+  try {
+    const portFile = path.join(__cliDir, "..", "live_state", "server_port.txt");
+    if (fs.existsSync(portFile)) {
+      const p = Number(fs.readFileSync(portFile, "utf8").trim());
+      if (Number.isInteger(p) && p >= 1024 && p <= 65535) return `http://localhost:${p}`;
+    }
+  } catch {
+    // Fallback to default 8765
+  }
+  return "http://localhost:8765";
+}
+
+const BASE_URL = resolveArenaBaseUrl();
 
 const STREAM_PROFILES = {
   fast: {
@@ -874,6 +893,45 @@ async function main() {
     if (flags.slug) payload.slug = String(flags.slug);
     const resp = await httpJson("POST", "/api/ram/map", payload);
     console.log(JSON.stringify(resp, null, 2));
+    return;
+  }
+
+  if (subcmd === "mirror") {
+    const action = String(positional[0] || "status").trim().toLowerCase();
+    if (action === "mode") {
+      const mode = String(positional[1] || flags.mode || "").trim().toLowerCase();
+      if (!["off", "blend", "imitate"].includes(mode)) {
+        console.error("Usage: node scripts/arena_cli.mjs mirror mode <off|blend|imitate> [--say \"...\"]");
+        process.exit(2);
+      }
+      const body = { mode };
+      if (flags.say) body.say = String(flags.say);
+      const resp = await httpJson("POST", "/api/mirror/mode", body);
+      console.log(JSON.stringify(resp, null, 2));
+      return;
+    }
+    if (action === "synth") {
+      const fighter = positional[1] || flags.fighter || null;
+      const body = {
+        ...(fighter ? { fighter } : {}),
+        save: Boolean(flags.save),
+        apply: Boolean(flags.apply),
+        ...(flags.say ? { say: String(flags.say) } : {})
+      };
+      const resp = await httpJson("POST", "/api/mirror/synth", body);
+      console.log(JSON.stringify(resp, null, 2));
+      return;
+    }
+    if (action === "reset") {
+      const fighter = positional[1] || flags.fighter || null;
+      const resp = await httpJson("POST", "/api/mirror/reset", fighter ? { fighter } : {});
+      console.log(JSON.stringify(resp, null, 2));
+      return;
+    }
+    const fighter = action === "status" ? (positional[1] || flags.fighter || "") : action;
+    const qs = fighter ? `?fighter=${encodeURIComponent(fighter)}` : "";
+    const data = await httpJson("GET", `/api/mirror${qs}`);
+    console.log(JSON.stringify(data, null, 2));
     return;
   }
 

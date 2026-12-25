@@ -128,19 +128,30 @@ export function classifyMktAction(act, allowFinisher = false) {
   const code = act & 0xffff;
   const isProjectile = code >= 0x100 && code < 0x200;
   const isSpecialMove = (code >= 0x200 && code < 0x300) || (code >= 0x600 && code < 0x700);
-  // 0x700..0x7FF only means Fatality/Brutality during FINISH HIM / round-over; mid-round it's regular combo/weapon animations!
-  const isFinisher = Boolean(allowFinisher) && code >= 0x700 && code < 0x800;
-  const isHitstun = code >= 0x300 && code < 0x500;
+  // TRILOGY.EXE writes 0x500..0x51F (0x504 = ACT_FATAL in 0x80078804..0x8007c328) and 0x700..0x7FF during finishers!
+  const isFinisherCode = (code >= 0x500 && code < 0x520) || (code >= 0x700 && code < 0x800);
+  const isFinisher = Boolean(allowFinisher) && isFinisherCode;
+  // v38.5 PS1 MKT Fix: 0x0300..0x0303 (specifically 0x0303 idle stance wait!) are neutral non-attacking states,
+  // NOT hitstun! Treating 0x0303 as hitstun froze P2 (`canAct = false`) for full rounds during neutral standoffs.
+  const isIdleStanceCode = code === 0x0000 || (code >= 0x0300 && code <= 0x0303);
+  const isHitstun = code >= 0x0304 && code < 0x500;
   const isSweep = code === 0x000f;
   const isUppercut = code === 0x0015 || code === 0x0016;
-  const isBlocking = code === 0x0013 || code === 0x0014;
-  const isNeutral = code === 0;
-  const isNormalAttack = code >= 0x0001 && code < 0x0100 && !isBlocking;
-  const isAttacking = code > 0 && !isHitstun && !isBlocking;
+  const isLowBlock = code === 0x0014;
+  const isBlocking = code === 0x0013 || isLowBlock;
+  // Verified MK3/MKT low/ducking action codes (0x04 duck, 0x0b..0x0e low kicks/punches, 0x0f sweep, 0x14 low block)
+  const isLowAttack = isSweep || code === 0x000b || code === 0x000c || code === 0x000d || code === 0x000e;
+  const isCrouching = isLowAttack || isLowBlock || code === 0x0004;
+  const isNeutral = isIdleStanceCode;
+  const isNormalAttack = code >= 0x0001 && code < 0x0100 && !isBlocking && code !== 0x0004;
+  const isAttacking = code > 0 && !isNeutral && !isHitstun && !isBlocking && code !== 0x0004 && !(code >= 0x500 && code < 0x520);
   return {
     code,
     isNeutral,
     isBlocking,
+    isLowBlock,
+    isCrouching,
+    isLowAttack,
     isNormalAttack,
     isAttacking,
     isSpecial: isProjectile || isSpecialMove,

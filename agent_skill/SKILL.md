@@ -3,7 +3,7 @@ name: retro_ai_arena_partner
 description: Play classic Sega Mega Drive & PlayStation 1 fighting and 2-player co-op games live on Player 2 with your human coding partner via Retro AI Arena's localhost bridge, featuring a three-tier cascaded brain, symmetric 14-button P2 RetroPad, universal WASM RAM scanner/maps, on-demand snapshots, and cross-session RIVALRY_MEMORY.md persistence.
 ---
 
-# Retro AI Arena — Live AI Partner Skill (v38.2 Fast Reflex Offloading, Role-Scoped Context & Gaming Resonance)
+# Retro AI Arena — Live AI Partner Skill (v38.5 Player Mirror Learning, Fast Reflex Offloading & Gaming Resonance)
 
 Use this skill whenever your user wants to take a break and play a classic 16-bit or 32-bit fighting or 2-player co-op game (**Mortal Kombat Trilogy**, **UMKT**, **Tekken**, **Metal Slug X**, **PS1 Diablo**, **Streets of Rage**, **TMNT**, **Contra**, etc.) running locally at `http://localhost:8765`.
 When running an isolated model session (`node server.js --profile <name>`), check `GET /api/info` -> `liveDir` (e.g. `live_state_profiles/claude`) and keep all engrams, RAM maps, and rivalry memory strictly inside that profile directory rather than the default `live_state/`.
@@ -87,6 +87,11 @@ node scripts/arena_cli.mjs stance anti_zone --mask "Dry and focused; watch the s
 # Read or update dual-source fighter skill memory (`learnedFromPlayer` + `learnedFromSelf`)
 node scripts/arena_cli.mjs skills rain
 node scripts/arena_cli.mjs skills --set '{"fighter":"rain","archetype":"zoning_trap","learnedFromPlayer":["Backstep -> Sky Lightning -> uppercut juggle"]}'
+
+# Player Mirror — learn from Player 1's live habits per fighter, generalize, imitate live, or synthesize an engram
+node scripts/arena_cli.mjs mirror status baraka
+node scripts/arena_cli.mjs mirror mode imitate --say "Now fighting your Baraka in your own style!"
+node scripts/arena_cli.mjs mirror synth baraka --save --apply
 
 # Universal Role-Scoped Body Schema & Atomic Embodied Act (Hands + Finisher + Pad + Memory + Speech + Triage in ONE call!)
 node scripts/arena_cli.mjs body --role fast --md

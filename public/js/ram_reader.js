@@ -272,6 +272,9 @@ export class ArenaRamReader {
     this.lastRoundEndAt = -Infinity;
     this.lastMatchWinner = null; // "p1" | "p2" | null (tracks champion who stays on CHAR_SELECT!)
     this.lastWinnerFighter = null;
+    this._p1LastActionCode = 0;
+    this._p1ActionSinceMs = 0;
+    this._p1LastProjectileMs = -Infinity;
     this.customMap = null;
     this._prevCustomFields = null;
     this._triggerLastFired = new Map();
@@ -1414,6 +1417,8 @@ export class ArenaRamReader {
     const p1Wins = Math.max(0, Math.min(3, s16(0x03214c)));
     const p2Wins = Math.max(0, Math.min(3, s16(0x0322c4)));
     const winnerStatus = s16(0x032452);
+    // Verified in TRILOGY.EXE @ 0x80058bd8 / 0x80058dec / 0x8005905c: `0x80032560` is `f_mercy` (1 once Mercy performed in Round 3!)
+    const mercyDone = s16(0x032560) !== 0;
 
     const p1Obj = u32(0x032134);
     const p2Obj = u32(0x0322ac);
@@ -1424,6 +1429,12 @@ export class ArenaRamReader {
     let p1Y = 0;
     let p2X = 0;
     let p2Y = 0;
+    let p1Vx = 0;
+    let p1Vy = 0;
+    let p2Vx = 0;
+    let p2Vy = 0;
+    let p1Oflags = 0;
+    let p2Oflags = 0;
     let p1ObjChar = -1;
     let p2ObjChar = -1;
     let hasObjs = false;
@@ -1431,13 +1442,19 @@ export class ArenaRamReader {
     const p1ObjValid = isValidPsxPtr(p1Obj);
     const p2ObjValid = isValidPsxPtr(p2Obj);
     if (p1ObjValid) {
+      p1Vx = rawS16(p1Obj + 0x0a);
+      p1Vy = rawS16(p1Obj + 0x0e);
       p1X = rawS16(p1Obj + 0x12);
       p1Y = rawS16(p1Obj + 0x16);
+      p1Oflags = rawU16(p1Obj + 0x1e);
       p1ObjChar = rawS16(p1Obj + 0x3e);
     }
     if (p2ObjValid) {
+      p2Vx = rawS16(p2Obj + 0x0a);
+      p2Vy = rawS16(p2Obj + 0x0e);
       p2X = rawS16(p2Obj + 0x12);
       p2Y = rawS16(p2Obj + 0x16);
+      p2Oflags = rawU16(p2Obj + 0x1e);
       p2ObjChar = rawS16(p2Obj + 0x3e);
     }
     if (p1ObjValid && p2ObjValid) {
@@ -1446,10 +1463,22 @@ export class ArenaRamReader {
 
     let p1Action = 0;
     let p2Action = 0;
-    if (isValidPsxPtr(p1Proc)) p1Action = rawU16(p1Proc + 0x3e);
-    if (isValidPsxPtr(p2Proc)) p2Action = rawU16(p2Proc + 0x3e);
+    let p1GroundRaw = 0;
+    let p2GroundRaw = 0;
+    let p1ProcFlags = 0;
+    let p2ProcFlags = 0;
+    if (isValidPsxPtr(p1Proc)) {
+      p1Action = rawU16(p1Proc + 0x3e);
+      p1GroundRaw = rawS16(p1Proc + 0x40);
+      p1ProcFlags = rawU16(p1Proc + 0x42);
+    }
+    if (isValidPsxPtr(p2Proc)) {
+      p2Action = rawU16(p2Proc + 0x3e);
+      p2GroundRaw = rawS16(p2Proc + 0x40);
+      p2ProcFlags = rawU16(p2Proc + 0x42);
+    }
 
-    const isFinishHimWindow = gstate === 0x08 || p1BarRaw === 0 || p2BarRaw === 0;
+    const isFinishHimWindow = gstate === 0x08 || winnerStatus === 3 || p1BarRaw === 0 || p2BarRaw === 0;
     const p1ActInfo = classifyMktAction(p1Action, isFinishHimWindow);
     const p2ActInfo = classifyMktAction(p2Action, isFinishHimWindow);
 
@@ -1575,10 +1604,28 @@ export class ArenaRamReader {
     else if (dx > 168) distance = "far";
 
     const p2FacesLeft = hasObjs ? p2X >= p1X : true;
-    const p1YRel = hasObjs && inFight ? Math.max(0, Math.round(this.groundY - p1Y)) : 0;
-    const p2YRel = hasObjs && inFight ? Math.max(0, Math.round(this.groundY - p2Y)) : 0;
-    const p1Airborne = hasObjs && inFight ? p1YRel > 22 : false;
-    const p2Airborne = hasObjs && inFight ? p2YRel > 22 : false;
+    // Verified directly in PS1 TRILOGY.EXE @ 0x800506bc (am_i_facing_him) & 0x80050714 (is_he_facing_me):
+    // obj->oflags (+0x1e) bit 0x10 (M_FLIPH): 1 = sprite facing LEFT, 0 = sprite facing RIGHT!
+    const p1FacesLeft = hasObjs && inFight ? (p1Oflags & 0x10) !== 0 : false;
+    const p2FacesLeftActual = hasObjs && inFight ? (p2Oflags & 0x10) !== 0 : p2FacesLeft;
+    const p1FacingMe = hasObjs && inFight
+      ? (p1X === p2X ? true : (p1X < p2X ? !p1FacesLeft : p1FacesLeft))
+      : true;
+    const p1BackTurned = !p1FacingMe;
+    const p2FacingP1 = hasObjs && inFight
+      ? (p1X === p2X ? true : (p2X < p1X ? !p2FacesLeftActual : p2FacesLeftActual))
+      : true;
+
+    // Native per-fighter floor height `proc->p_ganiy` (+0x40, TRILOGY.EXE @ 0x80050524) prevents false airborne on bosses (Goro/Motaro)!
+    const p1Ground = p1GroundRaw >= 80 && p1GroundRaw <= 260 ? p1GroundRaw : this.groundY;
+    const p2Ground = p2GroundRaw >= 80 && p2GroundRaw <= 260 ? p2GroundRaw : this.groundY;
+    const p1YRel = hasObjs && inFight ? Math.max(0, Math.round(p1Ground - p1Y)) : 0;
+    const p2YRel = hasObjs && inFight ? Math.max(0, Math.round(p2Ground - p2Y)) : 0;
+    const p1Airborne = hasObjs && inFight ? (p1YRel > 18 || (p1Vy !== 0 && p1YRel > 4)) : false;
+    const p2Airborne = hasObjs && inFight ? (p2YRel > 18 || (p2Vy !== 0 && p2YRel > 4)) : false;
+    // proc->p_flags (+0x42) bit 0x04 = PM_SITDUCK (helpless / open to free punish, TRILOGY.EXE @ 0x80050788)
+    const p1SitDuck = hasObjs && inFight ? (p1ProcFlags & 0x04) !== 0 : false;
+    const p2SitDuck = hasObjs && inFight ? (p2ProcFlags & 0x04) !== 0 : false;
     const p2Cornered = hasObjs && inFight
       ? (p2FacesLeft ? (this.stageMaxX - p2X <= 48) : (p2X - this.stageMinX <= 48))
       : false;
@@ -1591,6 +1638,22 @@ export class ArenaRamReader {
     const p2NormX = hasObjs ? normX(p2X) : 0.7;
 
     const now = performance.now();
+    if (!inFight) {
+      this._p1LastActionCode = 0;
+      this._p1ActionSinceMs = now;
+      this._p1LastProjectileMs = -Infinity;
+    } else {
+      if (p1Action !== this._p1LastActionCode) {
+        this._p1LastActionCode = p1Action;
+        this._p1ActionSinceMs = now;
+      }
+      if (p1ActInfo.isProjectile) {
+        this._p1LastProjectileMs = now;
+      }
+    }
+    const p1ActionMs = inFight && p1Action > 0 ? Math.max(0, Math.round(now - this._p1ActionSinceMs)) : 0;
+    const projAge = now - this._p1LastProjectileMs;
+    const p1RecentProjectileMs = inFight && projAge >= 0 && projAge <= 1600 ? Math.round(projAge) : null;
     const roundReset =
       inFight &&
       ((!this.prevInFight && p1BarRaw >= 155 && p2BarRaw >= 155) ||
@@ -1644,6 +1707,7 @@ export class ArenaRamReader {
       p1Wins,
       p2Wins,
       winnerStatus,
+      mercyDone,
       p1FighterId,
       p2FighterId,
       p1CharRaw: activeP1CharNum,
@@ -1658,10 +1722,24 @@ export class ArenaRamReader {
       dxDelta,
       distance,
       p2FacesLeft,
+      p1FacesLeft,
+      p2FacesLeftActual,
+      p1FacingMe,
+      p1BackTurned,
+      p2FacingP1,
+      p1Vx,
+      p1Vy,
+      p2Vx,
+      p2Vy,
       p1YRel,
       p2YRel,
       p1Airborne,
       p2Airborne,
+      p1SitDuck,
+      p2SitDuck,
+      p1Crouching: Boolean(p1ActInfo.isCrouching),
+      p1ActionMs,
+      p1RecentProjectileMs,
       p1Cornered,
       p2Cornered,
       selectDebug,

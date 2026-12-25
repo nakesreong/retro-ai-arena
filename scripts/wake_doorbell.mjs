@@ -4,7 +4,24 @@
 // Exits with code 0 the instant Player 1 clicks "Wake / Позвать", sends a chat
 // message, locks a fighter, swaps a ROM, or enters a real (non-Attract-Mode) match.
 
-const BASE_URL = process.env.ARENA_URL || "http://localhost:8765";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+
+const __doorbellDir = path.dirname(fileURLToPath(import.meta.url));
+function resolveBaseUrl() {
+  if (process.env.ARENA_URL) return process.env.ARENA_URL.replace(/\/+$/, "");
+  try {
+    const pf = path.join(__doorbellDir, "..", "live_state", "server_port.txt");
+    if (fs.existsSync(pf)) {
+      const p = Number(fs.readFileSync(pf, "utf8").trim());
+      if (Number.isInteger(p) && p >= 1024 && p <= 65535) return `http://localhost:${p}`;
+    }
+  } catch {}
+  return "http://localhost:8765";
+}
+
+const BASE_URL = resolveBaseUrl();
 const WATCH_TYPES = "callout,player_chat,rom_loaded,p1_fighter_locked,match_start";
 
 function parseSinceArg() {

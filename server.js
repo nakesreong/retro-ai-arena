@@ -16,8 +16,10 @@ const { DossierStore } = require("./server/dossier_store");
 const { AgencyLedger } = require("./server/agency_ledger");
 const { ArenaEventBus, classifyPlayerChatRoute } = require("./server/event_bus");
 const { AgreementsStore } = require("./server/agreements");
+const { MirrorStore } = require("./server/mirror_store");
 const {
   buildBodySnapshot,
+  extractFighterMoveSheet,
   renderActiveBodyMarkdown,
   getBodyDocSignature,
   syncActiveBodyDocs
@@ -57,7 +59,9 @@ const ACTIVE_PROFILE = RAW_PROFILE
   : "";
 const IS_ISOLATED_PROFILE = Boolean(ACTIVE_PROFILE && ACTIVE_PROFILE !== "default");
 
+const EXPLICIT_PORT = Boolean(readCliArg("--port") || process.env.PORT);
 const PORT = Number(readCliArg("--port") || process.env.PORT || 8765);
+let ACTIVE_PORT = PORT;
 const HOST = process.env.HOST || "0.0.0.0";
 
 const ROOT_DIR = __dirname;
@@ -136,6 +140,7 @@ const eventBus = new ArenaEventBus({
   }
 });
 const agreementsStore = new AgreementsStore();
+const mirrorStore = new MirrorStore({ liveDir: LIVE_DIR });
 eventBus.updateCortexBoard({ agreements: agreementsStore.getSnapshot() });
 
 const realWorldPulse = new RealWorldPulse({
@@ -775,6 +780,24 @@ function maybeEmitConsolidationReady() {
   }
 }
 
+function buildMirrorSyncPayload() {
+  const p2Slug = sanitizeFighterSlug(latestState.p2Fighter);
+  const p1Slug = sanitizeFighterSlug(latestState.p1Fighter || latestState.p1FighterHint);
+  return {
+    type: "set_mirror_profile",
+    mode: mirrorStore.getMode(),
+    p2Fighter: p2Slug || null,
+    profile: mirrorStore.getPlaybookForFighter(p2Slug),
+    opponentProfile: p1Slug ? mirrorStore.getPlaybookForFighter(p1Slug) : null
+  };
+}
+
+function syncMirrorToBrowser({ say = "" } = {}) {
+  const payload = buildMirrorSyncPayload();
+  if (say) payload.say = String(say);
+  return broadcastCommand(payload);
+}
+
 function getCurrentBodySnapshot(nowMs = Date.now(), { role = "deep" } = {}) {
   return buildBodySnapshot({
     latestState,
@@ -782,6 +805,10 @@ function getCurrentBodySnapshot(nowMs = Date.now(), { role = "deep" } = {}) {
     agreements: agreementsStore.getSnapshot(nowMs),
     activeRamMap,
     activePolicy: activePolicyPayload,
+    mirrorSnapshot: mirrorStore.getSnapshot({
+      p1Fighter: latestState.p1Fighter || latestState.p1FighterHint,
+      p2Fighter: latestState.p2Fighter
+    }),
     wsClients: wsClients.size,
     lastCommandStatus,
     role
@@ -1054,7 +1081,7 @@ const server = http.createServer(async (req, res) => {
       profile: IS_ISOLATED_PROFILE ? ACTIVE_PROFILE : "default",
       isolatedProfile: IS_ISOLATED_PROFILE,
       liveDir: LIVE_REL_DIR,
-      port: PORT,
+      port: ACTIVE_PORT,
       lanIps: getLanIps(),
       wsClients: wsClients.size,
       cores: getInstalledCores(CORES_DIR),
@@ -1315,6 +1342,113 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (req.method === "GET" && pathname === "/api/mirror") {
+    const fighter = reqUrl.searchParams.get("fighter") || null;
+    return sendJson(res, 200, {
+      ok: true,
+      ...mirrorStore.getSnapshot({
+        fighter,
+        p1Fighter: latestState.p1Fighter || latestState.p1FighterHint,
+        p2Fighter: latestState.p2Fighter
+      })
+    });
+  }
+
+  if (req.method === "POST" && pathname === "/api/mirror/mode") {
+    try {
+      const body = await readJsonBody(req);
+      const by = String(body.by || body.source || "agent").slice(0, 32);
+      if (by !== "player") eventBus.noteAgentActivity();
+      const resMode = mirrorStore.setMode(body.mode);
+      dossierStore.bumpVersion();
+      const delivered = syncMirrorToBrowser({ say: body.say || "" });
+      maybeSyncActiveBodyDocs(Date.now(), { force: true });
+      dossierStore.appendMatchLog({ event: "mirror_mode_changed", mode: resMode.mode, by });
+      eventBus.emit("mirror_mode_changed", { mode: resMode.mode, by, p2Fighter: latestState.p2Fighter || null });
+      return sendJson(res, 200, {
+        ok: true,
+        ...resMode,
+        delivered,
+        mirror: mirrorStore.getSnapshot({
+          p1Fighter: latestState.p1Fighter || latestState.p1FighterHint,
+          p2Fighter: latestState.p2Fighter
+        })
+      });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (req.method === "POST" && pathname === "/api/mirror/observe") {
+    try {
+      const body = await readJsonBody(req);
+      const obs = body.observation || body;
+      const recorded = mirrorStore.recordRoundObservation(obs);
+      if (!recorded) return sendJson(res, 400, { ok: false, error: "Invalid round observation (missing fighter)" });
+      dossierStore.bumpVersion();
+      const delivered = syncMirrorToBrowser();
+      maybeSyncActiveBodyDocs(Date.now(), { force: true });
+      return sendJson(res, 200, { ok: true, delivered, ...recorded });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (req.method === "POST" && pathname === "/api/mirror/synth") {
+    try {
+      eventBus.noteAgentActivity();
+      const body = await readJsonBody(req);
+      const fighter = body.fighter || latestState.p2Fighter || latestState.p1Fighter;
+      const moveSheet = extractFighterMoveSheet(fighter, latestState.romName || "");
+      const synth = mirrorStore.synthesizeEngram(fighter, moveSheet);
+      let savedFile = null;
+      let applied = null;
+      if (body.save) {
+        const savedPath = saveFighterEngramFile(synth.fighter, synth.code);
+        savedFile = `${LIVE_REL_DIR}/policies/${path.basename(savedPath)}`;
+      }
+      if (body.apply) {
+        applied = applyActivePolicy({
+          code: synth.code,
+          fighter: synth.fighter,
+          name: synth.name,
+          sourceKind: body.save ? "engram" : "override",
+          say: body.say || ""
+        });
+      }
+      dossierStore.appendMatchLog({
+        event: "mirror_engram_synthesized",
+        fighter: synth.fighter,
+        savedFile,
+        applied: Boolean(applied?.ok)
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        fighter: synth.fighter,
+        name: synth.name,
+        savedFile,
+        applied: applied ? { ok: applied.ok, delivered: applied.delivered } : null,
+        code: synth.code
+      });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (req.method === "POST" && pathname === "/api/mirror/reset") {
+    try {
+      eventBus.noteAgentActivity();
+      const body = await readJsonBody(req);
+      const resReset = mirrorStore.reset(body.fighter || null);
+      dossierStore.bumpVersion();
+      const delivered = syncMirrorToBrowser();
+      maybeSyncActiveBodyDocs(Date.now(), { force: true });
+      return sendJson(res, 200, { ...resReset, delivered });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
   if (req.method === "GET" && pathname === "/api/reflex/tuning") {
     return sendJson(res, 200, { ok: true, tuning: dossierStore.reflexTuning });
   }
@@ -1525,6 +1659,22 @@ const server = http.createServer(async (req, res) => {
         payload.fighterStats = dossierStore.dossier.fighterStats;
         payload.consolidation = dossierStore.getConsolidationStatus();
         payload.reflexTuning = dossierStore.reflexTuning;
+        const mirrorSnap = mirrorStore.getSnapshot({
+          p1Fighter: latestState.p1Fighter || latestState.p1FighterHint,
+          p2Fighter: latestState.p2Fighter
+        });
+        payload.playerMirror = {
+          mode: mirrorSnap.mode,
+          totalRoundsObserved: mirrorSnap.totalRoundsObserved,
+          p2Summary: mirrorSnap.p2Playbook?.summary || null,
+          p1Summary: mirrorSnap.p1Playbook?.summary || null,
+          learnedFighters: mirrorSnap.learnedFighters.slice(0, 6).map((f) => ({
+            fighter: f.fighter,
+            rounds: f.rounds,
+            archetype: f.archetype,
+            blockRate: f.blockRate
+          }))
+        };
         const p1Skill = latestState.p1Fighter ? dossierStore.getFighterSkills(latestState.p1Fighter) : null;
         const p2Skill = latestState.p2Fighter ? dossierStore.getFighterSkills(latestState.p2Fighter) : null;
         if (p1Skill || p2Skill) {
@@ -2506,6 +2656,8 @@ const server = http.createServer(async (req, res) => {
 });
 
 const wss = new WebSocketServer({ server, path: "/ws" });
+// Prevent ws from re-throwing forwarded HTTP listen errors (EACCES/EADDRINUSE) before server.on("error") falls back cleanly
+wss.on("error", () => {});
 
 wss.on("connection", (ws) => {
   wsClients.add(ws);
@@ -2526,6 +2678,7 @@ wss.on("connection", (ws) => {
   if (initAg.hasAnyActive) {
     ws.send(JSON.stringify({ kind: "command", type: "set_agreements", agreements: initAg }));
   }
+  ws.send(JSON.stringify({ kind: "command", ...buildMirrorSyncPayload() }));
   ws.send(JSON.stringify({ kind: "agent_status", ...eventBus.getAgentStatus() }));
 
   ws.on("message", (raw) => {
@@ -2537,6 +2690,7 @@ wss.on("connection", (ws) => {
         const prevP1 = latestState.p1Hp;
         const prevP2 = latestState.p2Hp;
         const prevRamScreen = latestState.ramScreen;
+        const prevP1Fighter = sanitizeFighterSlug(latestState.p1Fighter);
         const prevP2Fighter = sanitizeFighterSlug(latestState.p2Fighter);
         latestState = {
           ...latestState,
@@ -2544,6 +2698,11 @@ wss.on("connection", (ws) => {
           connected: true,
           updatedAt: new Date().toISOString()
         };
+        const curP1Fighter = sanitizeFighterSlug(latestState.p1Fighter);
+        const curP2Fighter = sanitizeFighterSlug(latestState.p2Fighter);
+        if ((curP1Fighter && curP1Fighter !== prevP1Fighter) || (curP2Fighter && curP2Fighter !== prevP2Fighter)) {
+          syncMirrorToBrowser();
+        }
         if (latestState.romName) dossierStore.dossier.romName = latestState.romName;
         if (latestState.playerName) dossierStore.dossier.playerName = latestState.playerName;
         if (latestState.partnerName) dossierStore.dossier.partnerName = latestState.partnerName;
@@ -2570,7 +2729,6 @@ wss.on("connection", (ws) => {
         }
 
         // Auto-load persistent fighter motor engram when P2 locks/switches to a fighter with a saved file
-        const curP2Fighter = sanitizeFighterSlug(latestState.p2Fighter);
         if (
           curP2Fighter &&
           latestState.p2Human !== false &&
@@ -2699,7 +2857,7 @@ wss.on("connection", (ws) => {
         dossierStore.persistLiveState(latestState);
       } else if (msg.kind === "round_end" && msg.payload) {
         if (!isAcceptedTabMessage(msg, ws)) return;
-        const { winner, p1Hp, p2Hp, p1Stats, p1ActiveInSession, cpuOpponent, matchMode, p1Wins, p2Wins } = msg.payload;
+        const { winner, p1Hp, p2Hp, p1Stats, p1ActiveInSession, cpuOpponent, matchMode, p1Wins, p2Wins, p1Observation } = msg.payload;
         const totalP1Inputs =
           (p1Stats?.punches || 0) +
           (p1Stats?.kicks || 0) +
@@ -2722,6 +2880,21 @@ wss.on("connection", (ws) => {
           p1Wins,
           p2Wins
         });
+        let mirrorLearned = null;
+        if (!rec.isTowerCpu && !isSoloTowerRound && p1Observation && typeof p1Observation === "object") {
+          const mRec = mirrorStore.recordRoundObservation(p1Observation);
+          if (mRec?.playbook) {
+            mirrorLearned = {
+              fighter: mRec.fighter,
+              rounds: mRec.playbook.rounds,
+              archetype: mRec.playbook.archetype,
+              summary: mRec.playbook.summary
+            };
+            dossierStore.bumpVersion();
+            syncMirrorToBrowser();
+            maybeSyncActiveBodyDocs(Date.now(), { force: true });
+          }
+        }
         if (!rec.isTowerCpu || isSoloTowerRound) {
           agencyLedger.resolveRoundOutcome({
             winner,
@@ -2762,6 +2935,7 @@ wss.on("connection", (ws) => {
           currentSet: rec.currentSet,
           seriesScore: rec.seriesScore,
           towerStats: isSoloTowerRound ? rec.towerStats : undefined,
+          mirrorLearned,
           consolidation: rec.consolidation
         });
         if (rec.towerMatchWinner === "p2") {
@@ -2847,7 +3021,13 @@ wss.on("connection", (ws) => {
         const evType = String(msg.eventType).slice(0, 48);
         const evPayload = msg.payload && typeof msg.payload === "object" ? msg.payload : {};
         dossierStore.appendMatchLog({ event: evType, ...evPayload });
-        eventBus.emit(evType, evPayload);
+        // v38.4 Honest Finisher Reporting: never emit `p2_finisher_attempt` to live fast_sensory when RAM verification
+        // proved the finisher missed (`confirmed === false`), preventing hallucinated fatality brags in chat!
+        if (evType === "p2_finisher_attempt" && evPayload.confirmed === false) {
+          eventBus.emit("p2_finisher_missed", evPayload);
+        } else {
+          eventBus.emit(evType, evPayload);
+        }
         // Freehand agency: wake Prefrontal the moment CHAR_SELECT opens so it can choose to pick FIRST or wait for P1!
         if (evType === "screen_changed" && evPayload.screen === "CHAR_SELECT") {
           eventBus.emit("char_select_entered", {
@@ -2881,7 +3061,7 @@ wss.on("connection", (ws) => {
           latestState.paused = Boolean(evPayload.paused);
           dossierStore.persistLiveState(latestState);
         }
-        // Auto-load saved fighter engram as soon as VS_SCREEN or ROUND_INTRO confirms P2's locked fighter
+        // Auto-load saved fighter engram & sync Player Mirror profile as soon as VS_SCREEN or ROUND_INTRO confirms P2
         if (
           evType === "screen_changed" &&
           (evPayload.screen === "VS_SCREEN" || evPayload.screen === "ROUND_INTRO") &&
@@ -2889,6 +3069,7 @@ wss.on("connection", (ws) => {
           evPayload.p2Human !== false
         ) {
           maybeAutoLoadFighterEngram(evPayload.p2Fighter);
+          syncMirrorToBrowser();
         }
         // Sync sessionMode, auto-load matching RAM map & game-level Co-op/Freehand engram on ROM boot (v27.1)
         if (evType === "rom_loaded") {
@@ -2908,8 +3089,10 @@ wss.on("connection", (ws) => {
           maybeSyncActiveBodyDocs(Date.now(), { force: true });
         }
         if (evType === "p2_finisher_attempt") {
+          const finSuccess =
+            evPayload.confirmed !== undefined ? Boolean(evPayload.confirmed) : evPayload.ok !== false;
           agencyLedger.resolveFinisherOutcome({
-            success: evPayload.ok !== false,
+            success: finSuccess,
             kind: evPayload.kind || "fatality",
             fighter: evPayload.fighter || latestState.p2Fighter,
             moveName: evPayload.name || null
@@ -2964,17 +3147,55 @@ wss.on("connection", (ws) => {
   });
 });
 
-server.listen(PORT, HOST, () => {
+// Resilient Windows/Hyper-V Port Auto-Fallback (v38.5):
+// On Windows, Hyper-V / WinNAT periodically reserves 100-port TCP exclusion ranges (e.g. 8757-8856),
+// causing default :8765 to throw EACCES. Unless the user passed an explicit --port / PORT, automatically
+// fall back to the next clean port and write `<LIVE_DIR>/server_port.txt` so arena_cli.mjs auto-discovers it!
+const PORT_CANDIDATES = EXPLICIT_PORT ? [PORT] : [...new Set([PORT, 8865, 8875, 8965, 38765])];
+let portCandIdx = 0;
+
+function writeActivePortFile(portNum) {
+  try {
+    fs.mkdirSync(LIVE_DIR, { recursive: true });
+    fs.writeFileSync(path.join(LIVE_DIR, "server_port.txt"), `${portNum}\n`, "utf8");
+  } catch {
+    // Non-fatal
+  }
+}
+
+server.on("error", (err) => {
+  if ((err?.code === "EACCES" || err?.code === "EADDRINUSE") && portCandIdx + 1 < PORT_CANDIDATES.length) {
+    const failedPort = PORT_CANDIDATES[portCandIdx];
+    portCandIdx++;
+    const nextPort = PORT_CANDIDATES[portCandIdx];
+    console.warn(`⚠️  Port ${failedPort} unavailable (${err.code}) — falling back to port ${nextPort}...`);
+    ACTIVE_PORT = nextPort;
+    server.listen(ACTIVE_PORT, HOST);
+    return;
+  }
+  console.error(`❌ Failed to start Retro AI Console on port ${ACTIVE_PORT}: ${err?.message || err}`);
+  process.exit(1);
+});
+
+server.on("listening", () => {
+  const addr = server.address();
+  if (addr && typeof addr === "object" && Number.isFinite(addr.port)) {
+    ACTIVE_PORT = addr.port;
+  }
+  writeActivePortFile(ACTIVE_PORT);
   dossierStore.persistRivalryMemoryMd();
   const ips = getLanIps();
   const cores = getInstalledCores(CORES_DIR);
   console.log(`\n🕹️  RETRO AI CONSOLE ${APP_VERSION_SHORT} ONLINE!${IS_ISOLATED_PROFILE ? ` [ISOLATED PROFILE: ${ACTIVE_PROFILE}]` : ""}`);
-  console.log(`   PC:    http://localhost:${PORT}`);
+  console.log(`   PC:    http://localhost:${ACTIVE_PORT}`);
   for (const { iface, ip } of ips) {
-    console.log(`   Phone: http://${ip}:${PORT}  (${iface})`);
+    console.log(`   Phone: http://${ip}:${ACTIVE_PORT}  (${iface})`);
   }
   console.log(`   Cores: Sega MD=${cores.md ? "OK" : "MISSING"} | PlayStation 1=${cores.psx ? "OK" : "MISSING"}`);
   console.log(`   Persona: ${dossierStore.loadLocalPersona() ? "LOCAL PACK LOADED" : IS_ISOLATED_PROFILE ? `ISOLATED (${ACTIVE_PROFILE})` : "DEFAULT PUBLIC"}`);
+  console.log(`   Mirror:  mode=${mirrorStore.getMode()} (${mirrorStore.data.global?.rounds || 0} rounds observed across ${Object.keys(mirrorStore.data.fighters || {}).length} fighters)`);
   console.log(`   ROMs:  ${ROMS_DIR}`);
   console.log(`   Live:  ${LIVE_DIR}\n`);
 });
+
+server.listen(ACTIVE_PORT, HOST);

@@ -45,12 +45,14 @@ export function parseMoveSteps(inputStr) {
     // enforce >= 2 full 60Hz neutral frames (38ms+) so Chrome/165Hz jitter never
     // merges keyup+keydown into one frame and drops double-tap specials!
     const sharesButtonWithNext = Boolean(nextParts && parts.some((p) => nextParts.includes(p)));
-    const ms = hasAttack ? (isLast ? 88 : 74) : 46;
+    // Crisp 60Hz PS1/Sega timing (v38.4): 38ms (>=2.2 frames) directional tap + 34ms (>=2.0 frames) same-button gap
+    // fits easily inside TRILOGY.EXE's 16-tick (267ms) `↓ → LP` and 18-tick (300ms) `← → LK` queue budgets!
+    const ms = hasAttack ? (isLast ? 82 : 68) : 38;
     const gap = isLast
       ? undefined
       : sharesButtonWithNext
-        ? (hasAttack ? 40 : 38)
-        : (hasAttack ? 34 : 20);
+        ? (hasAttack ? 38 : 34)
+        : (hasAttack ? 32 : 20);
     steps.push({
       hold: parts,
       ms,
@@ -218,7 +220,7 @@ export const MK_FIGHTERS = defineRoster([
     ],
     finishers: [
       { kind: "fatality", range: "sweep", nameEn: "Fatality 1 — Shadow Spin (Sweep)", nameRu: "Fatality 1 — Вихрь тени (Подсечка)", input: "← ← → → HK" },
-      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Endless Slam (Close)", nameRu: "Fatality 2 — Броски (Вплотную)", input: "↓ ↓ ↑ RUN" },
+      { kind: "fatality", range: "close_mid", nameEn: "Fatality 2 — Endless Slam (Close-Mid)", nameRu: "Fatality 2 — Броски (Ближняя)", input: "↓ ↓ ↑ RUN" },
       { kind: "animality", range: "close", nameEn: "Animality — Anteater (Close)", nameRu: "Animality — Муравьед (Вплотную)", input: "← → ← → HK" },
       { kind: "friendship", range: "any", nameEn: "Friendship — Bowling", nameRu: "Friendship — Боулинг", input: "→ → ← HP" },
       { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "→ → → LP" },
@@ -320,9 +322,32 @@ export const MK_FIGHTERS = defineRoster([
       { nameEn: "Kick Finisher", nameRu: "Серия ногами", input: "HK, HK, LK, ← + HK" }
     ],
     finishers: [
-      { kind: "fatality", range: "close", nameEn: "Fatality 1 — Uppercut Pop (Close)", nameRu: "Fatality 1 — Разряд-апперкот (Вплотную)", input: "↓ ↑ ↑ ↑ HP" },
-      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Electrocution (Close)", nameRu: "Fatality 2 — Электрошок (Вплотную)", input: "← → → ← LP" },
-      { kind: "animality", range: "far", nameEn: "Animality — Electric Eel (Far)", nameRu: "Animality — Угорь (Дальняя)", input: "↓ → ↓ HK" },
+      {
+        kind: "fatality",
+        range: "close",
+        nameEn: "Fatality 1 — Explosive Uppercut (Close)",
+        nameRu: "Fatality 1 — Взрывной апперкот (Вплотную)",
+        input: "Hold HP 3s, release",
+        preHold: ["HP"],
+        steps: [{ hold: ["HP"], ms: 2560, gap: 70 }]
+      },
+      {
+        kind: "fatality",
+        range: "close",
+        nameEn: "Fatality 2 — Electrocution (Close)",
+        nameRu: "Fatality 2 — Электрошок (Вплотную)",
+        input: "Hold LK 3s, release, tap BLK + LK",
+        preHold: ["LK"],
+        steps: [
+          { hold: ["LK"], ms: 2520, gap: 55 },
+          { hold: ["BLK", "LK"], ms: 58, gap: 38 },
+          { hold: ["BLK", "LK"], ms: 58, gap: 38 },
+          { hold: ["BLK", "LK"], ms: 58, gap: 38 },
+          { hold: ["BLK", "LK"], ms: 58, gap: 38 },
+          { hold: ["BLK", "LK"], ms: 70 }
+        ]
+      },
+      { kind: "animality", range: "mid", nameEn: "Animality — Electric Eel (Mid)", nameRu: "Animality — Угорь (Средняя)", input: "↓ → ↓ HK" },
       { kind: "friendship", range: "any", nameEn: "Friendship — Kidd Thunder", nameRu: "Friendship — Мини-Рейден", input: "↓ ← → HK" },
       { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "↓ ↓ ↑ HK" },
       { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "↓ ↓ ↓ HP" }
@@ -501,7 +526,7 @@ export const MK_FIGHTERS = defineRoster([
       { nameEn: "Kick Chain", nameRu: "Ноги", input: "LK, LK, HK, ← + HK" }
     ],
     finishers: [
-      { kind: "fatality", range: "mid", nameEn: "Fatality 1 — Head Inflate (Mid)", nameRu: "Fatality 1 — Надувание (Средняя)", input: "↓ ↓ ← → BLK" },
+      { kind: "fatality", range: "sweep", nameEn: "Fatality 1 — Head Inflate (Sweep)", nameRu: "Fatality 1 — Надувание (Подсечка)", input: "↓ ↓ ← → BLK" },
       { kind: "fatality", range: "close", nameEn: "Fatality 2 — Scream Mask (Close)", nameRu: "Fatality 2 — Маска ужаса (Вплотную)", input: "RUN, BLK, BLK, BLK, HK" },
       { kind: "animality", range: "close", nameEn: "Animality — Rhino (Close)", nameRu: "Animality — Носорог (Вплотную)", input: "HP, HP, → → HK" },
       { kind: "friendship", range: "any", nameEn: "Friendship — Marshmallow", nameRu: "Friendship — Зефир", input: "RUN, LK, RUN, RUN, ↑" },
@@ -765,8 +790,8 @@ export const MK_FIGHTERS = defineRoster([
     ],
     finishers: [
       { kind: "fatality", range: "close", nameEn: "Fatality 1 — Upside Down (Close)", nameRu: "Fatality 1 — Разряд вверх (Вплотную)", input: "→ → ↓ HP" },
-      { kind: "fatality", range: "close", nameEn: "Fatality 2 — Lightning Strike (Close)", nameRu: "Fatality 2 — Удар молнии (Вплотную)", input: "↓ ↓ ← → HK" },
-      { kind: "animality", range: "close", nameEn: "Animality — Elephant (Close)", nameRu: "Animality — Слон (Вплотную)", input: "BLK, BLK, RUN, RUN, BLK" },
+      { kind: "fatality", range: "far_mid", nameEn: "Fatality 2 — Lightning Strike (Half-Screen)", nameRu: "Fatality 2 — Удар молнии (Пол-экрана)", input: "↓ ↓ ← → HK" },
+      { kind: "animality", range: "sweep_close", nameEn: "Animality — Elephant (Sweep)", nameRu: "Animality — Слон (Подсечка)", input: "BLK, BLK, RUN, RUN, BLK" },
       { kind: "friendship", range: "any", nameEn: "Friendship — Purple Rain", nameRu: "Friendship — Дождь", input: "→ → → LP" },
       { kind: "babality", range: "any", nameEn: "Babality", nameRu: "Babality", input: "→ ← ← HP" },
       { kind: "stage", range: "close", nameEn: "Stage Fatality", nameRu: "Stage Fatality", input: "→ ↓ → LP" }

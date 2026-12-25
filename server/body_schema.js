@@ -260,6 +260,7 @@ function buildBodySnapshot({
   agreements = null,
   activeRamMap = null,
   activePolicy = null,
+  mirrorSnapshot = null,
   wsClients = 0,
   lastCommandStatus = null,
   role = "deep"
@@ -332,6 +333,9 @@ function buildBodySnapshot({
   if (isFighting && pol?.active && Array.isArray(pol.stances) && pol.stances.length > 0) {
     fastActions.push(`act --hands keep --stance <${pol.stances.join("|")}> (<5ms stance flip)`);
   }
+  if (isFighting) {
+    fastActions.push(`mirror mode <off|blend|imitate> (live player-style imitation; now: ${mirrorSnapshot?.mode || "blend"})`);
+  }
 
   const base = {
     role: isFast ? "fast" : "deep",
@@ -389,6 +393,16 @@ function buildBodySnapshot({
     const p1Sheet = extractFighterMoveSheet(latestState.p1Fighter || latestState.p1FighterHint, romName);
     if (p2Sheet) base.p2MoveSheet = p2Sheet;
     if (p1Sheet) base.p1MoveSheet = p1Sheet;
+    if (mirrorSnapshot) {
+      base.playerMirror = {
+        mode: mirrorSnapshot.mode || "blend",
+        totalRoundsObserved: Number(mirrorSnapshot.totalRoundsObserved || 0),
+        p2Summary: mirrorSnapshot.p2Playbook?.summary || null,
+        p2Source: mirrorSnapshot.p2Playbook?.source || null,
+        p1Summary: mirrorSnapshot.p1Playbook?.summary || null,
+        globalSummary: mirrorSnapshot.global?.summary || null
+      };
+    }
   }
   if (activeRamMap) {
     base.ramMapActive = activeRamMap.name || "Custom RAM Map";
@@ -443,6 +457,18 @@ function renderDeepBodyMarkdown(body) {
   if (body.p1MoveSheet) {
     lines.push(...formatMoveSheetLines("Opponent Fighter (1P)", body.p1MoveSheet));
   }
+  if (body.playerMirror) {
+    lines.push(`### Player Mirror (Observational Learning — mode: \`${body.playerMirror.mode}\`, observed: ${body.playerMirror.totalRoundsObserved}r)`);
+    if (body.playerMirror.p2Summary) {
+      lines.push(`- **How P1 plays MY fighter (2P, ${body.playerMirror.p2Source || "learned"}):** ${body.playerMirror.p2Summary}`);
+    }
+    if (body.playerMirror.p1Summary) {
+      lines.push(`- **How P1 plays THEIR fighter (1P):** ${body.playerMirror.p1Summary}`);
+    }
+    if (!body.playerMirror.p2Summary && body.playerMirror.globalSummary) {
+      lines.push(`- **P1 Global Fighting Style:** ${body.playerMirror.globalSummary}`);
+    }
+  }
   if (body.ramMapActive) {
     lines.push(`- **Active RAM Map:** \`${body.ramMapActive}\` (fields: ${(body.ramMapFields || []).join(", ") || "none"})`);
   }
@@ -471,6 +497,8 @@ function getBodyDocSignature(body) {
     fingerMap: body.fingerMap,
     p2Id: body.p2MoveSheet?.id || null,
     p1Id: body.p1MoveSheet?.id || null,
+    mirrorMode: body.playerMirror?.mode || null,
+    mirrorRounds: body.playerMirror?.totalRoundsObserved || 0,
     ramMapActive: body.ramMapActive || null
   });
 }

@@ -245,6 +245,32 @@ function updatePolicyBadge(status) {
   }
 }
 
+function updateMirrorBadge(status) {
+  const el = $("mirror-badge");
+  if (!el) return;
+  const st = status || partner.getMirrorStatus();
+  const isRu = prefs.lang === "ru";
+  const mode = st?.mode || "blend";
+  const rounds = Number(st?.rounds || 0);
+  const fLabel = st?.fighter ? String(st.fighter).replace(/_/g, " ").toUpperCase() : "";
+  el.classList.toggle("imitate", mode === "imitate");
+  el.classList.toggle("off", mode === "off");
+  if (mode === "imitate") {
+    el.textContent = isRu
+      ? `🪞 ПОВТОРЯЮ${fLabel ? `: ${fLabel}` : ""}`
+      : `🪞 IMITATE${fLabel ? `: ${fLabel}` : ""}`;
+  } else if (mode === "off") {
+    el.textContent = isRu ? "🪞 УЧУСЬ (ФОН)" : "🪞 OBSERVE";
+  } else {
+    el.textContent = isRu
+      ? `🪞 ЗЕРКАЛО${rounds > 0 ? ` (${rounds}р)` : ""}`
+      : `🪞 MIRROR${rounds > 0 ? ` (${rounds}r)` : ""}`;
+  }
+  el.title = isRu
+    ? `Обучение на тебе (${mode}${st?.archetype ? ` · ${st.archetype}` : ""}${rounds > 0 ? ` · ${rounds} раунд.` : ""}) — кликни, чтобы переключить: Зеркало → Повторяю → Фон`
+    : `Player Mirror (${mode}${st?.archetype ? ` · ${st.archetype}` : ""}${rounds > 0 ? ` · ${rounds}r` : ""}) — click to cycle: Blend → Imitate → Observe`;
+}
+
 function updateAgreementBadge(ag) {
   const el = $("agreement-badge");
   if (!el) return;
@@ -312,6 +338,7 @@ const partner = new PartnerBrain({
   },
   onArenaEvent: (eventType, payload = {}) => bridge.send({ kind: "arena_event", eventType, payload }),
   onPolicyChange: (status) => updatePolicyBadge(status),
+  onMirrorChange: (status) => updateMirrorBadge(status),
   onAgreementsChange: (ag) => updateAgreementBadge(ag),
   onTowerAutoPause: (reason) => {
     if (!nostalgist || isPaused) return;
@@ -495,6 +522,7 @@ const settingsUi = createSettingsUi({
     updateVoiceToggleUi();
     chatPanel.updateMoodBadge(partner.mood);
     updatePolicyBadge(partner.getPolicyStatus());
+    updateMirrorBadge(partner.getMirrorStatus());
     updateAgreementBadge(partner.getAgreementsSnapshot());
   },
   onRefreshServerInfo: () => refreshServerInfo(),
@@ -848,8 +876,8 @@ function onVisionTick() {
     lastRamP1Hp = ram.p1Hp;
     lastRamP2Hp = ram.p2Hp;
 
-    const p1Attacking = Boolean(ram.p1Action && !ram.p1ActionInfo?.isHitstun);
-    const p2Attacking = Boolean(ram.p2Action && !ram.p2ActionInfo?.isHitstun);
+    const p1Attacking = Boolean(ram.p1ActionInfo ? ram.p1ActionInfo.isAttacking : ram.p1Action);
+    const p2Attacking = Boolean(ram.p2ActionInfo ? ram.p2ActionInfo.isAttacking : ram.p2Action);
     const p1HighThreat = Boolean(
       ram.p1ActionInfo?.isSpecial || ram.p1ActionInfo?.isSweep || ram.p1ActionInfo?.isUppercut || ram.p1ActionInfo?.isProjectile
     );
@@ -867,6 +895,10 @@ function onVisionTick() {
       p2WorldX: ram.p2X,
       dx: ram.dx,
       dxDelta: ram.dxDelta || 0,
+      p1Vx: ram.p1Vx || 0,
+      p1Vy: ram.p1Vy || 0,
+      p2Vx: ram.p2Vx || 0,
+      p2Vy: ram.p2Vy || 0,
       p1YRel: ram.p1YRel || 0,
       p2YRel: ram.p2YRel || 0,
       p1Cornered: Boolean(ram.p1Cornered),
@@ -876,7 +908,17 @@ function onVisionTick() {
       distance: ram.distance,
       p1Airborne: ram.p1Airborne,
       p2Airborne: Boolean(ram.p2Airborne),
+      p1SitDuck: Boolean(ram.p1SitDuck),
+      p2SitDuck: Boolean(ram.p2SitDuck),
+      p1Crouching: Boolean(ram.p1Crouching || ram.p1ActionInfo?.isCrouching),
+      p1ActionMs: ram.p1ActionMs || 0,
+      p1RecentProjectileMs: ram.p1RecentProjectileMs ?? null,
       p2FacesLeft: ram.p2FacesLeft,
+      p1FacesLeft: Boolean(ram.p1FacesLeft),
+      p2FacesLeftActual: ram.p2FacesLeftActual !== undefined ? Boolean(ram.p2FacesLeftActual) : Boolean(ram.p2FacesLeft),
+      p1FacingMe: ram.p1FacingMe !== undefined ? Boolean(ram.p1FacingMe) : true,
+      p1BackTurned: Boolean(ram.p1BackTurned),
+      p2FacingP1: ram.p2FacingP1 !== undefined ? Boolean(ram.p2FacingP1) : true,
       p1Motion: p1Attacking ? (p1HighThreat ? 0.88 : 0.56) : 0.05,
       p2Motion: p2Attacking ? 0.62 : 0.05,
       p1Action: ram.p1Action || 0,
@@ -896,7 +938,9 @@ function onVisionTick() {
       matchMode: ram.matchMode,
       p1Human: ram.p1Human,
       p2Human: ram.p2Human,
-      winnerStays: ram.winnerStays
+      winnerStays: ram.winnerStays,
+      winnerStatus: ram.winnerStatus ?? 0,
+      mercyDone: Boolean(ram.mercyDone)
     };
     vision.state.phase = v.phase;
     vision.state.inMatch = v.inMatch;
@@ -1112,6 +1156,15 @@ function onVisionTick() {
 
   if (bridge.isOpen() && !document.hidden) {
     if (v.roundEnded && v.roundWinner && activeSession) {
+      const p1Observation = !cpuOpponent
+        ? partner.finalizePlayerRoundObservation({
+            winner: v.roundWinner,
+            p1Hp: v.p1Hp,
+            p2Hp: v.p2Hp,
+            p1Fighter: partner.p1FighterId,
+            p2Fighter: partner.p2FighterId
+          })
+        : null;
       bridge.send({
         kind: "round_end",
         payload: {
@@ -1124,7 +1177,8 @@ function onVisionTick() {
           p2Hp: v.p2Hp,
           p1Wins: ram.supported ? ram.p1Wins : null,
           p2Wins: ram.supported ? ram.p2Wins : null,
-          p1Stats: telPacket.p1Stats
+          p1Stats: telPacket.p1Stats,
+          ...(p1Observation ? { p1Observation } : {})
         }
       });
     }
@@ -1187,6 +1241,7 @@ function onVisionTick() {
           autoPauseOnContinue: partner.menuCopilot.autoPauseOnContinue,
           replay: replayRecorder.getStatus(),
           policy: partner.getPolicyStatus(),
+          mirror: partner.getMirrorStatus(),
           lastTaunt: partnerQuipEl.textContent,
           recentEvents: partner.recentEvents
         }
@@ -1306,6 +1361,22 @@ function bindUiEvents() {
     partnerQuipEl.textContent = partner.enabled
       ? t().partnerEnabledMsg(prefs.partnerName)
       : t().partnerDisabledMsg(prefs.partnerName);
+  });
+
+  $("mirror-badge")?.addEventListener("click", async () => {
+    const order = ["blend", "imitate", "off"];
+    const cur = partner.getMirrorStatus().mode || "blend";
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    partner.playerMirror.setMode(next);
+    updateMirrorBadge(partner.getMirrorStatus());
+    try {
+      await fetch("/api/mirror/mode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: next, by: "player" })
+      });
+    } catch {}
+    if (nostalgist) emuCanvas.focus();
   });
 
   $("agreement-badge")?.addEventListener("click", async () => {

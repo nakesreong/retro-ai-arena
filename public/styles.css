@@ -534,6 +534,7 @@ select.select-compact, select.input-full {
 .mood-badge,
 .gambit-badge,
 .policy-badge,
+.mirror-badge,
 .agreement-badge,
 .cortex-badge {
   font-family: var(--font-mono);
@@ -602,6 +603,29 @@ select.select-compact, select.input-full {
   color: var(--ink-dark);
   border: 2px solid var(--ink);
   box-shadow: 2px 2px 0 0 var(--shadow-ink);
+}
+
+.mirror-badge {
+  background: #232836;
+  color: #7ee8fa;
+  border: 2px solid #7ee8fa;
+  box-shadow: 2px 2px 0 0 var(--shadow-ink);
+  cursor: pointer;
+}
+
+.mirror-badge.imitate {
+  background: #ff2a6d;
+  color: #0c0c0f;
+  border-color: var(--ink);
+  box-shadow: 2px 2px 0 0 var(--volt);
+}
+
+.mirror-badge.off {
+  opacity: 0.55;
+}
+
+.mirror-badge:hover {
+  filter: brightness(1.12);
 }
 
 .agreement-badge {
