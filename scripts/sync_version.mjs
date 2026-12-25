@@ -68,7 +68,9 @@ function getLatestGitSemverTag() {
 }
 
 const pkgPath = path.join(ROOT, "package.json");
-const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+const pkgRaw = fs.readFileSync(pkgPath, "utf8");
+const pkgEol = pkgRaw.includes("\r\n") ? "\r\n" : "\n";
+const pkg = JSON.parse(pkgRaw);
 const currentPkgVer = formatSemver(parseSemver(pkg.version) || [1, 0, 0]);
 
 let targetVer = currentPkgVer;
@@ -114,17 +116,18 @@ const tagName = `v${targetVer}`;
 
 if (!checkOnly && targetVer !== pkg.version) {
   pkg.version = targetVer;
-  fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
+  fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2).replace(/\n/g, pkgEol) + pkgEol, "utf8");
 }
 
 const targets = [
   {
     rel: "package-lock.json",
     transform: (txt) => {
+      const eol = txt.includes("\r\n") ? "\r\n" : "\n";
       const json = JSON.parse(txt);
       json.version = targetVer;
       if (json.packages && json.packages[""]) json.packages[""].version = targetVer;
-      return JSON.stringify(json, null, 2) + "\n";
+      return JSON.stringify(json, null, 2).replace(/\n/g, eol) + eol;
     }
   },
   {
