@@ -389,7 +389,9 @@ await test("Server HTTP API: /api/mirror, /observe, /mode, /synth, /reset end-to
         const r = await fetch(`${baseUrl}/api/info`);
         if (r.ok) {
           const info = await r.json();
-          assert.match(String(info.version), /^38\./);
+          const pkgVer = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version;
+          assert.equal(info.version, pkgVer);
+          assert.match(String(info.version), /^\d+\.\d+\.\d+$/);
           assert.equal(info.port, testPort);
           ready = true;
           break;

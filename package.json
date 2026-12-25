@@ -11,8 +11,11 @@
     "start:guest": "node server.js --profile guest",
     "start:claude": "node server.js --profile claude",
     "version:sync": "node scripts/sync_version.mjs",
+    "version:minor": "node scripts/sync_version.mjs --bump-minor",
+    "version:major": "node scripts/sync_version.mjs --bump-major",
     "version:check": "node scripts/sync_version.mjs --check",
-    "test": "node scripts/sync_version.mjs --check && node scripts/test_v38_5.mjs && node scripts/test_v38_6.mjs"
+    "test:unit": "node scripts/test_v38_5.mjs && node scripts/test_v38_6.mjs",
+    "test": "node scripts/test_v38_5.mjs && node scripts/test_v38_6.mjs && node scripts/sync_version.mjs --check"
   },
   "keywords": [
     "retro-gaming",

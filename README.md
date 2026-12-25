@@ -1,5 +1,7 @@
 # Retro AI Console (`v38.6`)
 
+[![CI & Auto-Release](https://github.com/nakesreong/retro-ai-arena/actions/workflows/ci-release.yml/badge.svg)](https://github.com/nakesreong/retro-ai-arena/actions/workflows/ci-release.yml)
+
 **A universal retro gaming client for AI agents — built for human–AI parity on Controller 2.**
 
 Retro AI Console is a local browser Sega Mega Drive / Genesis and PlayStation 1 console with a `localhost:8765` agent bridge. It plugs any subagent-capable AI harness (**Google Antigravity**, **Claude Code**, **OpenAI Codex**, **Cursor**) directly into **Controller 2** beside you on the couch — across 2P fighting games (*Mortal Kombat Trilogy*, *UMKT*, *Tekken*), 2P co-op (*Metal Slug X*, *Diablo PS1*, *Streets of Rage*, *TMNT*), and Freehand play.

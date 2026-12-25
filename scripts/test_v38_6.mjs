@@ -252,7 +252,8 @@ await test("body_schema: reports mirror:imitate(<fighter>) as activeDriver durin
 });
 
 // 6. Live Server HTTP + single-process `arena_cli.mjs act --and-poll` + `--pause-on-round`
-await test("Server + CLI: version 38.6.0, /api/act cursors, --pause-on-round, and act --and-poll single-process chaining", async () => {
+await test("Server + CLI: live package.json version, /api/act cursors, --pause-on-round, and act --and-poll single-process chaining", async () => {
+  const pkgVer = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version;
   const testPort = 18866;
   const profileName = `test_v386_${Date.now()}`;
   const proc = spawn(process.execPath, ["server.js", "--profile", profileName, "--port", String(testPort)], {
@@ -268,7 +269,7 @@ await test("Server + CLI: version 38.6.0, /api/act cursors, --pause-on-round, an
         const r = await fetch(`${baseUrl}/api/info`);
         if (r.ok) {
           const info = await r.json();
-          assert.equal(info.version, "38.6.0");
+          assert.equal(info.version, pkgVer);
           ready = true;
           break;
         }

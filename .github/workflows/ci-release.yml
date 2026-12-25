@@ -1,0 +1,103 @@
+name: CI & Auto-Release
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump mode (auto = honor manual major bump, else minor++)"
+        required: true
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - minor
+          - major
+          - patch
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test-and-release:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name != 'push' ||
+      (!startsWith(github.event.head_commit.message, 'chore(release):') &&
+       !contains(github.event.head_commit.message, '[skip ci]'))
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run full test suite (must pass before any version bump)
+        run: npm run test:unit
+
+      - name: Auto-bump minor version & sync manifests/docs
+        id: version
+        if: >-
+          success() &&
+          github.ref == 'refs/heads/main' &&
+          github.event_name != 'pull_request' &&
+          (github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip release]'))
+        run: |
+          MODE="${{ github.event.inputs.bump || 'auto' }}"
+          case "$MODE" in
+            major) node scripts/sync_version.mjs --bump-major ;;
+            minor) node scripts/sync_version.mjs --bump-minor ;;
+            patch) node scripts/sync_version.mjs --bump-patch ;;
+            *)     node scripts/sync_version.mjs --auto-ci ;;
+          esac
+
+      - name: Re-verify version alignment & full test suite on bumped release
+        if: steps.version.outcome == 'success' && steps.version.outputs.tag != ''
+        run: npm test
+
+      - name: Commit bumped version, push tag & publish GitHub Release
+        if: steps.version.outcome == 'success' && steps.version.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VER: ${{ steps.version.outputs.version }}
+          SHORT_VER: ${{ steps.version.outputs.short_version }}
+          REASON: ${{ steps.version.outputs.reason }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [ -n "$(git status --porcelain)" ]; then
+            git add package.json package-lock.json public/index.html README.md agent_skill/SKILL.md agent_skill/FAST_PILOT_SKILL.md .agents/AGENTS.md
+            git commit -m "chore(release): ${TAG} [skip ci]"
+            git push origin HEAD:main
+          fi
+
+          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+            git tag -a "$TAG" -m "Retro AI Console ${TAG} (${REASON})"
+            git push origin "$TAG"
+          fi
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "Retro AI Console ${TAG}" \
+              --generate-notes
+          fi
