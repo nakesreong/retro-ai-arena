@@ -1,4 +1,4 @@
-# Retro AI Console — Workspace Agent Guide (v38.5 Player Mirror Learning, Suppression Machine & Role-Scoped Context)
+# Retro AI Console — Workspace Agent Guide (v38.6 Hardware-Verified Vision, 55ms Reflexes, Sighted Snapshots & Player Mirror)
 
 This repository hosts **Retro AI Console**, a Bring-Your-Own-ROM (BYOR) web and mobile retro game console (**Sega Mega Drive / Genesis** via `genesis_plus_gx` and **PlayStation 1** via `pcsx_rearmed`) for 2P co-op (*PS1 Diablo*, *Metal Slug X*, *Streets of Rage*, *TMNT*), 2P fighting, and Freehand play alongside your AI partner on Controller 2 via a localhost REST/WebSocket Agent Bridge (`http://localhost:8765`).
 
@@ -68,9 +68,6 @@ Use `node scripts/arena_cli.mjs` for cross-platform UTF-8 JSON commands on Windo
 
 <!-- LIVE_BODY_START -->
 ## Active Game Body & Finger Schema (Auto-Synced)
-- **Game:** `Mortal Kombat Trilogy (USA) (Rev 1).cue` (`psx` | mode: `fighting_2p` | profile: `psx_mk`)
-- **Active Driver:** `engram:Baraka Iskra-Style Meatgrinder v3 (comeback)` | **Hands:** `menu`
-- **Finger Map:** `DPAD`=Move / Jump / Crouch (facing-aware FWD/BACK in policies) | `HP`=Square — High Punch (DOWN+HP = Uppercut) | `LP`=Cross — Low Punch (Close LP = Throw) | `HK`=Triangle — High Kick | `LK`=Circle — Low Kick (BACK+LK = Sweep) | `BLK`=L1 — Block (DOWN+BLK = Crouch Block) | `RUN`=L2 — Run / Sprint | `START`=Join 2P / Confirm (220ms hold)
-- **2P Fighter:** Baraka (full combos in `live_state/ACTIVE_BODY_DEEP.md` & `liveNow.body.p2MoveSheet`)
-- **Role-Scoped Sheets:** Tier 1 Fast uses `live_state/ACTIVE_BODY_FAST.md` (no combo bloat); Tier 2 Deep uses `live_state/ACTIVE_BODY_DEEP.md` (full combos & RAM maps).
+- **Status:** Auto-synced at runtime by `server/body_schema.js` whenever a ROM loads or active fighter/driver changes.
+- **Role-Scoped Sheets:** Tier 1 Fast uses `live_state/ACTIVE_BODY_FAST.md` (no combo bloat) + `agent_skill/FAST_PILOT_SKILL.md`; Tier 2 Deep uses `live_state/ACTIVE_BODY_DEEP.md` (full combos, RAM maps & `PLAYER_MIRROR_DOSSIER.md`).
 <!-- LIVE_BODY_END -->

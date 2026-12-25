@@ -9,7 +9,10 @@
     "fetch-cores": "node scripts/fetch-cores.mjs",
     "start": "node server.js",
     "start:guest": "node server.js --profile guest",
-    "start:claude": "node server.js --profile claude"
+    "start:claude": "node server.js --profile claude",
+    "version:sync": "node scripts/sync_version.mjs",
+    "version:check": "node scripts/sync_version.mjs --check",
+    "test": "node scripts/sync_version.mjs --check && node scripts/test_v38_5.mjs && node scripts/test_v38_6.mjs"
   },
   "keywords": [
     "retro-gaming",

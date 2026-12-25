@@ -1,4 +1,4 @@
-# Retro AI Console (`v38.2`)
+# Retro AI Console (`v38.6`)
 
 **A universal retro gaming client for AI agents — built for human–AI parity on Controller 2.**
 
@@ -148,10 +148,12 @@ function decide(v, tel, f, mem, helpers) {
 }
 ```
 
-- **Direct WASM RAM Extraction (`< 0.05 ms`):** `public/js/ram_reader.js` reads Emscripten's `Module.HEAPU8` directly with zero continuous GPU/WebGL readbacks. Extracts exact HP (`0–166` in PS1 MKT), coordinates (`dx`, `dxDelta`, `p1YRel`), airborne/hitstun/corner flags, active opponent animations, RAM-verified specials, and live 32-slot Character Select cursors — or arbitrary game memory via the built-in **universal WASM RAM scanner** + declarative JSON maps (`live_state/ram_maps/<game>.json`).
-- **Human Neurobiology Floor:** `PolicyRuntime` enforces a `>= 110 ms` inter-decision floor in fighting modes (`>= 50 ms` steering cadence in co-op) and a `~95 ms` perceptual lag buffer on newly started opponent attacks (`~120–145 ms` effective reaction time) — zero 0-frame CPU input reading.
-- **Vsync rAF Sequencer & Symmetric 14-Button Joystick:** `partner_brain.js` drives all 14 physical RetroPad buttons (`hold` + simultaneous `tap`, facing-aware `FWD`/`BACK`, `>= 38 ms` neutral gaps on repeated directions so double-taps never drop on 60 Hz–165 Hz displays) plus a 169-move `FinisherEngine` (Fatalities, Friendships, Babalities, Animalities, Stage Fatalities).
-- **Cerebellum Proprioception, Intent Trace & Self-VOD:** Every engram branch reports per-cast ROI (`branchStats`: `uses`, `hitRate`, `avgDmg`, `avgNet`, `airWhiffs`, `execRate`), a 48-step RAM-verified `intentTrace`, live `policy_numb` alerts when habits stop working (allowing `< 5 ms` mid-round `stance` switches without recompiling), and `ReplayRecorder` MP4 clips so Tier 2 can review its own tape.
+- **Direct WASM RAM Extraction (`< 0.05 ms`):** `public/js/ram_reader.js` & `ram_profiles.js` read Emscripten's `Module.HEAPU8` directly with hardware-verified PS1 `TRILOGY.EXE` action tables (`0x101..0x10e` normals/uppercut/sweep, `0x116` throw, `0x200..0x201` combos, `0x604` projectiles & real specials) — plus low-cadence rAF anti-blank sighted snapshots (`live_state/frame.png` every ~6.5 s and on key beats) so multimodal models can periodically inspect the live arena with zero GPU TDR.
+- **Tuned Human Reaction Floor:** `PolicyRuntime` runs a snappy `>= 55 ms` decision floor (`60–95 ms` default) and `~35 ms` perceptual buffer (`0 ms` opt-in) on top of emulator/VBlank latency, plus `hit_confirmed` & 0-damage `stun_confirmed` special tracking.
+- **Player Mirror — Observational Learning (`player_mirror.js` + `server/mirror_store.js`):** Watches how Player 1 fights with each character in live PvP rounds, generalizes contextual habits, 2-step motifs, tempo, block budget, and ROI into `live_state/PLAYER_MIRROR_DOSSIER.md` (with Bayesian cross-fighter transfer), plays back live in `imitate` / `blend` mode, or synthesizes a ready-to-edit JS engram via `mirror synth <fighter> --save --apply`.
+- **Zero-Lag Control & Single-Process Chaining:** `act --pick <fighter> --pause-on-round` locks a fighter on `CHAR_SELECT` in ~1.5 s and auto-pauses cleanly on `VS_SCREEN`/`ROUND_INTRO` for engram edits; `--and-poll <fast|prefrontal>` chains action + blocking poll in ONE process; `FAST_PILOT_SKILL.md` gives lightweight `flash` models crisp reflex authority.
+- **Vsync rAF Sequencer & Symmetric 14-Button Joystick:** `partner_brain.js` drives all 14 physical RetroPad buttons (`hold` + simultaneous `tap`, facing-aware `FWD`/`BACK`, `>= 38 ms` neutral gaps on repeated directions + 36 ms VBlank rising-edge guard) plus a 169-move `FinisherEngine` (Fatalities, Friendships, Babalities, Animalities, Stage Fatalities).
+- **Cerebellum Proprioception, Intent Trace & Self-VOD:** Every engram branch reports per-cast ROI (`branchStats`: `uses`, `hitRate`, `avgDmg`, `avgNet`, `airWhiffs`, `execRate`), a 48-step RAM-verified `intentTrace` inlined inside `combatDigest`, live `policy_numb` alerts (`< 5 ms` mid-round `stance` switches), and `ReplayRecorder` MP4 clips.
 
 ---
 
@@ -221,6 +223,7 @@ On Windows, `Start_Retro_AI_Arena.bat` launches the server directly.
 1. **Split-Tab Workflow:** Keep code development in one IDE tab and open a dedicated **Gaming Tab** for live play (`node server.js` runs there).
 2. **Bundled Agent Docs:**
    - Bridge contracts & grounding rules: [`agent_skill/SKILL.md`](agent_skill/SKILL.md)
+   - Lean Tier 1 Fast Reflex cheat sheet (`Model="flash"`): [`agent_skill/FAST_PILOT_SKILL.md`](agent_skill/FAST_PILOT_SKILL.md)
    - Copy-paste Tier 1 (Fast Reflex) + Tier 2 (Prefrontal) launch briefs: [`agent_skill/CASCADE_PLAYBOOK.md`](agent_skill/CASCADE_PLAYBOOK.md)
    - Workspace entry point & auto-synced body card: [`.agents/AGENTS.md`](.agents/AGENTS.md)
 3. **Zero-Token Doorbell:** Run `node scripts/wake_doorbell.mjs` between sessions (`0` tokens); clicking **Wake Agent**, loading a ROM, or typing in chat wakes your agent immediately.
@@ -245,6 +248,14 @@ node scripts/arena_cli.mjs act --hands drop --source fast_pilot --felt "amused: 
 node scripts/arena_cli.mjs act --hands guard --source fast_pilot --say "Holding block!"
 node scripts/arena_cli.mjs act --finisher fatality --source fast_pilot --moment "Clinched set with a Fatality" --say "Watch this!"
 node scripts/arena_cli.mjs act --hands keep --source prefrontal --hyp "Sweeps right after blockstring" --intent "Punish with uppercut" --decide "Switched to anti_zone" --why "Projectile spam" --say "Nice try."
+
+# Player Mirror (learn Player 1's style per character, imitate live, or synthesize an engram)
+node scripts/arena_cli.mjs mirror status baraka
+node scripts/arena_cli.mjs mirror mode imitate --and-poll fast
+node scripts/arena_cli.mjs mirror synth baraka --save --apply
+
+# Instant pick + auto-pause on arena load + single-process poll chaining
+node scripts/arena_cli.mjs act --hands keep --pick noob_saibot --pause-on-round --source prefrontal --and-poll prefrontal
 
 # Voluntary agreements, engrams, stances (<5 ms), intent trace & Self-VOD replays
 node scripts/arena_cli.mjs agree set --no-finishers --no-throws --note "Clean hands only"
@@ -276,6 +287,7 @@ node scripts/arena_cli.mjs summary "Wild 2-1 set in MK Trilogy." --consolidate
 | `GET/POST /api/mind` | Shared `feltState` + `momentStream` & private hidden `innerPocket` |
 | `GET /api/agency/journal`, `POST /api/agency/decision` | Private invisible Tier 2 decision–outcome journal |
 | `GET /api/policies`, `GET/POST/DELETE /api/policy` | Inspect, hot-load, save, or clear sandboxed JS motor engrams |
+| `GET/POST /api/mirror/*` | Player Mirror observational store (`status`, `observe`, `mode`, `synth`, `reset` + `PLAYER_MIRROR_DOSSIER.md`) |
 | `POST /api/policy/stance`, `GET /api/intent-trace` | `< 5 ms` mid-round stance switch & RAM-verified per-branch ROI trace |
 | `GET /api/replays`, `POST /api/replays/upload\|keep` | Self-VOD ring buffer listing, upload, and archival |
 | `POST /api/ram/scan`, `GET/POST /api/ram/map` | Universal WASM RAM scanner & declarative JSON RAM maps |
@@ -292,6 +304,7 @@ retro-ai-arena/
 ├── server.js                      # HTTP/WebSocket bridge, atomic /api/act & presence
 ├── server/
 │   ├── body_schema.js             # Universal game-agnostic fingerMap + fast/deep move sheets
+│   ├── mirror_store.js            # Player Mirror persistence, Bayesian transfer, DOSSIER.md & synth
 │   ├── agreements.js              # Pure freehand voluntary controller & sparring pacts
 │   ├── event_bus.js               # Cascaded Consciousness bus, Mind Workspace & anti-echo
 │   ├── dossier_store.js           # Atomic fsync scores, skills & RIVALRY_MEMORY.md
@@ -304,10 +317,11 @@ retro-ai-arena/
 ├── scripts/
 │   ├── fetch-cores.mjs            # Downloads open-source Sega MD & PS1 Libretro WASM cores
 │   ├── wake_doorbell.mjs          # Zero-token reactive wake script for IDE harnesses
-│   ├── arena_cli.mjs              # Cross-platform UTF-8 CLI for the localhost bridge
+│   ├── arena_cli.mjs              # Cross-platform UTF-8 CLI (`--and-poll`, `--pause-on-round`, `mirror`)
+│   ├── sync_version.mjs           # Single-source-of-truth SemVer sync & drift check (`npm run version:check`)
 │   └── stt_worker.py              # Persistent RTX CUDA / CPU faster-whisper large-v3-turbo worker
 ├── docs/media/                    # Match preview WebP, full-set MP4 & UI screenshots
-├── agent_skill/                   # SKILL.md & CASCADE_PLAYBOOK.md
+├── agent_skill/                   # SKILL.md, FAST_PILOT_SKILL.md & CASCADE_PLAYBOOK.md
 ├── .agents/AGENTS.md              # Workspace entry point with auto-synced game body card
 └── public/
     ├── index.html, styles.css, sw.js
@@ -318,7 +332,7 @@ retro-ai-arena/
         ├── menu_copilot.js        # Verified 220 ms Auto-2P Join, RAM BFS pick & TowerMenuPilot
         ├── ram_reader.js          # Direct WASM HEAPU8 reader & universal RAM scanner
         ├── ram_profiles.js        # PS1 MKT 32-slot grid & action classifiers
-        ├── brain/                 # policy_runtime.js, finisher_engine.js, gambit_engine.js, combat_macros.js
+        ├── brain/                 # policy_runtime.js, player_mirror.js, finisher_engine.js, gambit_engine.js, combat_macros.js
         ├── ui/                    # move_rail.js, chat_panel.js, settings_ui.js, voice_input.js, meter_ui.js
         └── consoles.js, movelists.js, telemetry.js, vision.js, rom_loader.js, bridge_client.js, touchpad.js, i18n.js
 ```
