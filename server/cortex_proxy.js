@@ -1,9 +1,10 @@
 // Optional ToS-clean Cortex Query Proxy:
-// 1. OpenAI-compatible / Local Ollama / LM Studio endpoint
-// 2. Official Google Gemini API (gemini-3.8-flash with systemInstruction + Local Persona Pack + session dossier)
-// 3. Falls back cleanly to built-in 100% offline Local Cortex
+// 1. Ring 1 Gemini Decisions API (models/gemini-decision-2, 0 output tokens, ~170ms on free key)
+// 2. OpenAI-compatible / Local Ollama / LM Studio endpoint
+// 3. Official Google Gemini API (gemini-3.8-flash with systemInstruction + Local Persona Pack + session dossier)
+// 4. Falls back cleanly to built-in 100% offline Local Cortex
 
-async function queryCortex(body, { dossierStore }) {
+async function queryCortex(body, { dossierStore, decisionThalamus } = {}) {
   const provider = (body.provider || "auto").toLowerCase();
   const lang = body.lang === "ru" ? "ru" : "en";
   const partnerName = (body.partnerName || "Partner AI").slice(0, 32);
@@ -11,6 +12,19 @@ async function queryCortex(body, { dossierStore }) {
   const persona = (body.persona || "warm, witty, supportive rival").slice(0, 180);
   const localPersona = dossierStore.loadLocalPersona();
   const seriesScore = dossierStore.dossier.seriesScore;
+
+  const recentLog = dossierStore
+    .readRecentMatchLog(10)
+    .map((e) => `${e.event}${e.special?.name ? `(${e.special.name})` : ""}[${e.p1Hp ?? "?"}/${e.p2Hp ?? "?"}]`)
+    .join(", ");
+
+  if ((provider === "gemini_decision" || provider === "ring1") && decisionThalamus) {
+    return decisionThalamus.evaluateTactics(body, {
+      recentLog,
+      seriesScore,
+      auto: body.auto !== false
+    });
+  }
 
   const baseSystemPrompt =
     lang === "ru"
@@ -20,11 +34,6 @@ async function queryCortex(body, { dossierStore }) {
   const systemPrompt = localPersona?.systemInstruction
     ? `${localPersona.systemInstruction}\n\n${localPersona.dynamicBrief || ""}\n\n${baseSystemPrompt}`.trim()
     : baseSystemPrompt;
-
-  const recentLog = dossierStore
-    .readRecentMatchLog(10)
-    .map((e) => `${e.event}${e.special?.name ? `(${e.special.name})` : ""}[${e.p1Hp ?? "?"}/${e.p2Hp ?? "?"}]`)
-    .join(", ");
 
   const userPrompt = [
     `Console=${body.system || "md"}, P1Fighter=${body.fighter || "Fighter"}, P1_HP=${body.p1Hp}%, P2_HP=${body.p2Hp}%, Distance=${body.distance}, Jumps=${body.jumpRate}, Difficulty=${body.difficulty}, Mood=${body.mood || "playful"}`,

@@ -82,6 +82,7 @@ const prefs = {
   p1Fighter: localStorage.getItem("arena_p1_fighter") || "Kung Lao",
   touchOpacity: Number(localStorage.getItem("arena_touch_opacity") || "0.78"),
   cortexProvider: "agent",
+  ring1Tactics: localStorage.getItem("arena_ring1_tactics") === "true",
   streamFrames: localStorage.getItem("arena_stream_frames") !== "false",
   autoJoinP2: localStorage.getItem("arena_auto_join_p2") !== "false",
   sttMode: localStorage.getItem("arena_stt_mode") || "auto",
@@ -446,13 +447,18 @@ const bridge = createBridgeClient({
     } else if (msg.type === "capture_frame") {
       const reqId = msg.requestId || null;
       const maxWidth = Math.min(800, Math.max(240, Number(msg.maxWidth) || 512));
+      const mimeType = msg.format === "jpeg" ? "image/jpeg" : msg.format === "webp" ? "image/webp" : "image/png";
+      const quality = Number(msg.quality) || 0.72;
+      const ephemeral = Boolean(msg.ephemeral);
       const attemptCapture = (triesLeft) => {
-        const dataUrl = nostalgist ? vision.captureFrameDataUrl(maxWidth, { checkBlank: triesLeft > 0 }) : null;
+        const dataUrl = nostalgist
+          ? vision.captureFrameDataUrl(maxWidth, { checkBlank: triesLeft > 0, mimeType, quality })
+          : null;
         if (!dataUrl && triesLeft > 0 && typeof requestAnimationFrame === "function") {
           requestAnimationFrame(() => attemptCapture(triesLeft - 1));
           return;
         }
-        bridge.send({ kind: "frame", tabId, dataUrl: dataUrl || "", requestId: reqId, onDemand: true });
+        bridge.send({ kind: "frame", tabId, dataUrl: dataUrl || "", requestId: reqId, onDemand: true, ephemeral });
       };
       if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => attemptCapture(2));
       else attemptCapture(0);
@@ -599,6 +605,7 @@ function syncPartnerConfig() {
     customPrompt: "",
     p1Fighter: prefs.p1Fighter,
     cortexProvider: "agent",
+    ring1TacticsEnabled: Boolean(prefs.ring1Tactics),
     autoJoinP2: prefs.autoJoinP2,
     autoFollowPick: false
   });
@@ -1367,6 +1374,9 @@ async function refreshServerInfo() {
       );
       voiceInput.setServerAvailable(sttAvail);
       settingsUi.renderVoiceStatus(info.voice);
+    }
+    if (info.decisionRing1) {
+      settingsUi.renderDecisionStatus?.(info.decisionRing1);
     }
     if (typeof info.ffmpegAvailable === "boolean") {
       replayRecorder.preferMp4 = !info.ffmpegAvailable;

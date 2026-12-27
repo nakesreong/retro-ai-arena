@@ -25,6 +25,7 @@ const {
   syncActiveBodyDocs
 } = require("./server/body_schema");
 const { queryCortex } = require("./server/cortex_proxy");
+const { DecisionThalamus, VISION_PRESETS } = require("./server/decision_thalamus");
 const { VoiceBridge } = require("./server/voice_bridge");
 const { ReplayStore } = require("./server/replay_store");
 const { RealWorldPulse } = require("./server/real_world_pulse");
@@ -101,6 +102,7 @@ const dossierStore = new DossierStore({
 });
 const agencyLedger = new AgencyLedger({ liveDir: LIVE_DIR });
 const sessionMeter = new SessionMeter({ liveDir: LIVE_DIR });
+const decisionThalamus = new DecisionThalamus();
 const voiceBridge = new VoiceBridge({ rootDir: ROOT_DIR });
 const replayStore = new ReplayStore({
   liveDir: LIVE_DIR,
@@ -1093,6 +1095,7 @@ const server = http.createServer(async (req, res) => {
       biosFiles: listBiosFiles(BIOS_DIR),
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
       openaiCompatConfigured: Boolean(process.env.CORTEX_OPENAI_URL),
+      decisionRing1: decisionThalamus.getStatus(),
       voice: voiceBridge.getStatus(),
       ffmpegAvailable: Boolean(replayStore.ffmpegPath),
       replaysCount: replayStore.list(20).replays.length,
@@ -2643,10 +2646,144 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && (pathname === "/api/partner/cortex" || pathname === "/api/tiger/cortex")) {
     try {
       const body = await readJsonBody(req);
-      const result = await queryCortex(body, { dossierStore });
+      const result = await queryCortex(body, { dossierStore, decisionThalamus });
       return sendJson(res, 200, result);
     } catch (err) {
       return sendJson(res, 400, { mode: "local", error: err.message });
+    }
+  }
+
+  // Ring 1 Decision Thalamus (Gemini Decisions API — models/gemini-decision-2, 0 output tokens)
+  if (req.method === "GET" && pathname === "/api/decision/status") {
+    return sendJson(res, 200, {
+      ok: true,
+      ring1: decisionThalamus.getStatus(),
+      presets: Object.fromEntries(
+        Object.entries(VISION_PRESETS).map(([k, v]) => [
+          k,
+          { description: v.description, defaultResolution: v.defaultResolution, questions: Object.keys(v.questions) }
+        ])
+      )
+    });
+  }
+
+  if (req.method === "POST" && pathname === "/api/decision/tactics") {
+    try {
+      const body = await readJsonBody(req);
+      const merged = {
+        system: body.system || latestState.system || "psx",
+        fighter: body.fighter || body.p1Fighter || latestState.p1Fighter || latestState.p1FighterHint || "Fighter",
+        p2Fighter: body.p2Fighter || latestState.p2Fighter || "Fighter",
+        p1Hp: body.p1Hp !== undefined ? body.p1Hp : latestTelemetry.p1Hp,
+        p2Hp: body.p2Hp !== undefined ? body.p2Hp : latestTelemetry.p2Hp,
+        distance: body.distance || latestTelemetry.distance || latestState.distance || "mid",
+        dx: body.dx !== undefined ? body.dx : latestTelemetry.dx,
+        cornered: body.cornered || latestTelemetry.cornered || "center",
+        p1Airborne: body.p1Airborne !== undefined ? body.p1Airborne : latestState.p1Airborne,
+        p1BlockingNow: body.p1BlockingNow !== undefined ? body.p1BlockingNow : latestTelemetry.p1BlockingNow,
+        p1RunningNow: body.p1RunningNow !== undefined ? body.p1RunningNow : latestTelemetry.p1RunningNow,
+        jumpRate: body.jumpRate !== undefined ? body.jumpRate : latestTelemetry.p1Habits10s?.jumps || 0,
+        p1Stats: body.p1Stats || latestTelemetry.p1Stats || null,
+        p1Habits10s: body.p1Habits10s || latestTelemetry.p1Habits10s || null,
+        p1Habits3s: body.p1Habits3s || null,
+        event: body.event || (latestState.inMatch ? "live_tick" : "idle_probe"),
+        deadlineMs: body.deadlineMs,
+        apiKey: body.apiKey,
+        auto: Boolean(body.auto)
+      };
+      const recentLog = dossierStore
+        .readRecentMatchLog(8)
+        .map((e) => `${e.event}${e.special?.name ? `(${e.special.name})` : ""}[${e.p1Hp ?? "?"}/${e.p2Hp ?? "?"}]`)
+        .join(", ");
+      const result = await decisionThalamus.evaluateTactics(merged, {
+        recentLog,
+        seriesScore: dossierStore.dossier.seriesScore,
+        auto: Boolean(body.auto),
+        dropIfBusy: body.dropIfBusy !== undefined ? Boolean(body.dropIfBusy) : Boolean(body.auto)
+      });
+      if (result.ok) {
+        eventBus.updateCortexBoard({
+          ring1LastDecision: {
+            kind: "tactics",
+            at: Date.now(),
+            latencyMs: result.latencyMs,
+            tactic: result.tactic,
+            tacticConfidence: result.tacticConfidence,
+            gambit: result.gambit,
+            defendNow: result.defendNow,
+            dangerLevel: result.dangerLevel
+          }
+        });
+      }
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, mode: "local", error: err.message });
+    }
+  }
+
+  if (req.method === "POST" && pathname === "/api/decision/vision") {
+    try {
+      const body = await readJsonBody(req);
+      let imageBase64 = body.imageBase64 || "";
+      let mimeType = body.mimeType || "image/jpeg";
+      let imageBuffer = null;
+
+      if (!imageBase64 && body.filePath) {
+        const resolved = path.resolve(String(body.filePath));
+        if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+          return sendJson(res, 404, { ok: false, error: `Image file not found: ${resolved}` });
+        }
+        imageBuffer = fs.readFileSync(resolved);
+        const ext = path.extname(resolved).toLowerCase();
+        mimeType = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+      } else if (!imageBase64 && body.capture) {
+        const maxWidth = Math.min(640, Math.max(240, Number(body.maxWidth) || 320));
+        const quality = Math.min(0.95, Math.max(0.4, Number(body.quality) || 0.72));
+        const rpcRes = await requestBrowserRpc(
+          { type: "capture_frame", maxWidth, format: "jpeg", quality, ephemeral: true },
+          { timeoutMs: 2500 }
+        );
+        if (!rpcRes.ok || !rpcRes.dataUrl) {
+          return sendJson(res, rpcRes.statusCode || 503, {
+            ok: false,
+            mode: "local",
+            reason: "capture_failed",
+            error: rpcRes.error || "Failed to capture live frame"
+          });
+        }
+        imageBase64 = rpcRes.dataUrl;
+      } else if (!imageBase64 && latestFrameBuffer) {
+        imageBuffer = latestFrameBuffer;
+        mimeType = "image/png";
+      }
+
+      const result = await decisionThalamus.evaluateVision({
+        imageBase64,
+        imageBuffer,
+        mimeType,
+        preset: body.preset || (latestState.sessionMode === "fighting_2p" ? "mkt_fight" : "universal_game"),
+        questions: body.questions || null,
+        resolution: body.resolution || undefined,
+        contextText: body.contextText || "",
+        deadlineMs: body.deadlineMs,
+        apiKey: body.apiKey,
+        auto: Boolean(body.auto)
+      });
+
+      if (result.ok) {
+        eventBus.updateCortexBoard({
+          ring1LastDecision: {
+            kind: "vision",
+            preset: result.preset,
+            at: Date.now(),
+            latencyMs: result.latencyMs,
+            summary: result.summary
+          }
+        });
+      }
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, mode: "local", error: err.message });
     }
   }
 
@@ -3167,15 +3304,20 @@ wss.on("connection", (ws) => {
         if (!msg.onDemand && !msg.requestId && !isAcceptedTabMessage(msg, ws)) return;
         const comma = msg.dataUrl.indexOf(",");
         if (comma !== -1 && msg.dataUrl.length > comma + 16) {
-          latestFrameBuffer = Buffer.from(msg.dataUrl.slice(comma + 1), "base64");
-          latestFrameUpdatedAt = new Date().toISOString();
-          dossierStore.persistLiveFrame(latestFrameBuffer);
+          const buf = Buffer.from(msg.dataUrl.slice(comma + 1), "base64");
+          const nowIso = new Date().toISOString();
+          if (!msg.ephemeral) {
+            latestFrameBuffer = buf;
+            latestFrameUpdatedAt = nowIso;
+            dossierStore.persistLiveFrame(latestFrameBuffer);
+          }
           if (msg.requestId) {
             resolveBrowserRpc(msg.requestId, {
               ok: true,
-              bytes: latestFrameBuffer.length,
-              updatedAt: latestFrameUpdatedAt,
-              path: `${LIVE_REL_DIR}/frame.png`
+              bytes: buf.length,
+              updatedAt: nowIso,
+              path: msg.ephemeral ? null : `${LIVE_REL_DIR}/frame.png`,
+              dataUrl: msg.ephemeral ? msg.dataUrl : undefined
             });
           }
         } else if (msg.requestId) {

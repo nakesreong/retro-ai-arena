@@ -547,7 +547,7 @@ export class ArenaVision {
     }
   }
 
-  captureFrameDataUrl(maxWidth = 448, { checkBlank = true } = {}) {
+  captureFrameDataUrl(maxWidth = 448, { checkBlank = true, mimeType = "image/png", quality = 0.72 } = {}) {
     if (!this.emuCanvas || this.emuCanvas.width === 0) return null;
     try {
       const ratio = this.emuCanvas.height / Math.max(1, this.emuCanvas.width);
@@ -579,7 +579,9 @@ export class ArenaVision {
         }
         if (!nonBlack) return null;
       }
-      return this.snapCanvas.toDataURL("image/png");
+      return mimeType === "image/jpeg" || mimeType === "image/webp"
+        ? this.snapCanvas.toDataURL(mimeType, quality)
+        : this.snapCanvas.toDataURL("image/png");
     } catch {
       return null;
     }

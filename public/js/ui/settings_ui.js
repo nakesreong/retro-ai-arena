@@ -119,12 +119,31 @@ export function createSettingsUi({
     box.style.color = status.sttServerReady || status.sttReady || status.ttsGeminiConfigured ? "#00ff85" : "";
   }
 
+  function renderDecisionStatus(ring1 = null) {
+    const box = $("ring1-status-box");
+    if (!box) return;
+    if (!ring1 || !ring1.configured) {
+      box.textContent =
+        prefs.lang === "ru"
+          ? "Ring 1 не настроен (нужен бесплатный ключ gemini_key_free.txt или GEMINI_DECISION_API_KEY)."
+          : "Ring 1 not configured (needs free key gemini_key_free.txt or GEMINI_DECISION_API_KEY).";
+      box.style.color = "";
+      return;
+    }
+    const p50 = ring1.p50Ms != null ? `p50 ${ring1.p50Ms}ms` : "untested";
+    const cd = ring1.cooldownRemainingMs > 0 ? ` · COOLDOWN ${Math.ceil(ring1.cooldownRemainingMs / 1000)}s` : "";
+    const last = ring1.lastTactics ? ` · last: ${ring1.lastTactics.tactic} (${ring1.lastTactics.latencyMs}ms)` : "";
+    box.textContent = `READY (${ring1.keySource} ${ring1.keyTail || ""}) · ${p50} · ${ring1.rpmUsed60s}/${ring1.maxRpm} RPM${cd}${last}`;
+    box.style.color = ring1.cooldownRemainingMs > 0 ? "#ffb84d" : "#00ff85";
+  }
+
   function syncSettingsInputs() {
     if ($("inp-player-name")) $("inp-player-name").value = prefs.playerName;
     if ($("inp-partner-name")) $("inp-partner-name").value = prefs.partnerName;
     if ($("sel-key-preset")) $("sel-key-preset").value = prefs.preset;
     if ($("inp-touch-opacity")) $("inp-touch-opacity").value = String(prefs.touchOpacity);
     if ($("chk-stream-frames")) $("chk-stream-frames").checked = prefs.streamFrames;
+    if ($("chk-ring1-tactics")) $("chk-ring1-tactics").checked = Boolean(prefs.ring1Tactics);
     if ($("chk-auto-join-p2")) $("chk-auto-join-p2").checked = prefs.autoJoinP2;
     if ($("sel-stt-mode")) $("sel-stt-mode").value = prefs.sttMode || "auto";
     if ($("sel-stt-lang")) $("sel-stt-lang").value = prefs.sttLang || "auto";
@@ -332,6 +351,42 @@ export function createSettingsUi({
       prefs.streamFrames = e.target.checked;
       localStorage.setItem("arena_stream_frames", String(prefs.streamFrames));
     });
+    $("chk-ring1-tactics")?.addEventListener("change", (e) => {
+      prefs.ring1Tactics = e.target.checked;
+      localStorage.setItem("arena_ring1_tactics", String(prefs.ring1Tactics));
+      onSyncPartnerConfig?.();
+    });
+    $("btn-test-ring1")?.addEventListener("click", async () => {
+      const btn = $("btn-test-ring1");
+      const box = $("ring1-status-box");
+      if (btn) btn.disabled = true;
+      if (box) {
+        box.textContent = prefs.lang === "ru" ? "Замеряю пинг Ring 1 (gemini-decision-2)..." : "Probing Ring 1 (gemini-decision-2)...";
+        box.style.color = "";
+      }
+      try {
+        const resp = await fetch("/api/decision/tactics", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ auto: false, event: "ui_ping_test" })
+        });
+        const data = await resp.json();
+        if (data.ok && box) {
+          box.textContent = `OK ${data.latencyMs}ms · tactic=${data.tactic} (${Math.round((data.tacticConfidence || 0) * 100)}%) · danger=${data.dangerLevel}`;
+          box.style.color = "#00ff85";
+        } else if (box) {
+          box.textContent = `Fallback (${data.reason || data.error || "unavailable"})`;
+          box.style.color = "#ffb84d";
+        }
+      } catch (err) {
+        if (box) {
+          box.textContent = `Error: ${err.message}`;
+          box.style.color = "#ff6b6b";
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
     $("chk-auto-join-p2")?.addEventListener("change", (e) => {
       prefs.autoJoinP2 = e.target.checked;
       localStorage.setItem("arena_auto_join_p2", String(prefs.autoJoinP2));
@@ -390,6 +445,7 @@ export function createSettingsUi({
     applyLanguage,
     renderBiosStatus,
     renderVoiceStatus,
+    renderDecisionStatus,
     renderRemapGrid,
     clearDirtyControls,
     syncSettingsInputs,

@@ -997,6 +997,39 @@ async function main() {
     return;
   }
 
+  if (subcmd === "ring1") {
+    const action = String(positional[0] || "status").trim().toLowerCase();
+    if (action === "status") {
+      const data = await httpJson("GET", "/api/decision/status");
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    if (action === "tactics") {
+      const body = { auto: false };
+      if (flags.event) body.event = String(flags.event);
+      if (flags.deadline) body.deadlineMs = Number(flags.deadline);
+      const data = await httpJson("POST", "/api/decision/tactics", body);
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    if (action === "vision") {
+      const preset = positional[1] || flags.preset || "mkt_fight";
+      const body = {
+        preset,
+        capture: Boolean(flags.capture),
+        ...(flags.file ? { filePath: String(flags.file) } : {}),
+        ...(flags.resolution ? { resolution: String(flags.resolution) } : {}),
+        ...(flags.context ? { contextText: String(flags.context) } : {}),
+        ...(flags.deadline ? { deadlineMs: Number(flags.deadline) } : {})
+      };
+      const data = await httpJson("POST", "/api/decision/vision", body);
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
+    console.error("Usage: node scripts/arena_cli.mjs ring1 <status|tactics|vision [preset] [--capture] [--file path] [--resolution low|medium]>");
+    process.exit(2);
+  }
+
   if (subcmd === "summary") {
     const summary = flags.text !== undefined ? String(flags.text) : positional.join(" ");
     if (!summary.trim()) {

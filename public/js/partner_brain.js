@@ -181,6 +181,9 @@ export class PartnerBrain {
     this.playerMirror = new PlayerMirrorController();
 
     this.cortexProvider = "agent";
+    this.ring1TacticsEnabled = false;
+    this.lastRing1Signal = null;
+    this.nextRing1At = 0;
     this.apiKey = "";
     this.customEndpoint = "";
     this.customModel = "";
@@ -235,6 +238,7 @@ export class PartnerBrain {
     if (opts.customPrompt !== undefined) this.customPrompt = opts.customPrompt;
     if (opts.p1Fighter) this.p1Fighter = opts.p1Fighter;
     if (opts.cortexProvider) this.cortexProvider = opts.cortexProvider;
+    if (opts.ring1TacticsEnabled !== undefined) this.ring1TacticsEnabled = Boolean(opts.ring1TacticsEnabled);
     if (opts.apiKey !== undefined) this.apiKey = opts.apiKey.trim();
     if (opts.customEndpoint !== undefined) this.customEndpoint = opts.customEndpoint.trim();
     if (opts.customModel !== undefined) this.customModel = opts.customModel.trim();
@@ -1378,8 +1382,18 @@ export class PartnerBrain {
     }
 
     if (now >= this.nextCortexAt) {
-      this.nextCortexAt = now + 5500;
+      this.nextCortexAt = now + (this.cortexProvider === "gemini_decision" ? 1800 : 5500);
       this._runCortex(vision);
+    }
+
+    if (
+      this.ring1TacticsEnabled &&
+      this.cortexProvider === "agent" &&
+      !this.isHoldingStill() &&
+      now >= this.nextRing1At
+    ) {
+      this.nextRing1At = now + 2000;
+      this._runRing1Assist(vision);
     }
 
     if (!this.enabled) return;
@@ -1487,6 +1501,7 @@ export class PartnerBrain {
         {
           ...mirrorFighterMeta,
           p1Habits3s: this.getInRoundHabits3s(),
+          ring1Signal: this.lastRing1Signal,
           mirrorProfile: this.playerMirror.profile,
           opponentMirror: this.playerMirror.opponentProfile,
           mirrorMode: this.playerMirror.mode,
@@ -1935,6 +1950,62 @@ export class PartnerBrain {
     }
   }
 
+  async _runRing1Assist(vision) {
+    if (!vision || !vision.inMatch) return;
+    const tel = this.lastTelemetry;
+    try {
+      const resp = await fetch("/api/decision/tactics", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          auto: true,
+          dropIfBusy: true,
+          system: this.system,
+          fighter: this.p1Fighter,
+          p2Fighter: this.p2Fighter,
+          p1Hp: vision.p1Hp,
+          p2Hp: vision.p2Hp,
+          distance: vision.distance,
+          dx: vision.dx ?? null,
+          cornered: tel?.cornered || "center",
+          p1Airborne: Boolean(vision.p1Airborne),
+          p1BlockingNow: Boolean(tel?.p1BlockingNow),
+          p1RunningNow: Boolean(tel?.p1RunningNow),
+          jumpRate: this.recentJumps,
+          p1Stats: tel?.p1Stats || null,
+          p1Habits10s: tel?.p1Habits10s || null,
+          p1Habits3s: this.getInRoundHabits3s(),
+          event: this.recentEvents.at(-1) || "ring1_tick"
+        })
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (!data || !data.ok) return;
+      this.lastRing1Signal = {
+        at: Date.now(),
+        latencyMs: data.latencyMs,
+        tactic: data.tactic,
+        tacticConfidence: data.tacticConfidence,
+        gambit: data.gambit,
+        gambitConfidence: data.gambitConfidence,
+        defendNow: Boolean(data.defendNow),
+        defendProb: data.defendProb,
+        dangerLevel: data.dangerLevel
+      };
+      if (this.selectedTactic === "adaptive" && data.tacticConfidence >= 0.65 && TACTIC_LABELS.en[data.tactic]) {
+        if (data.tactic !== this.activeTactic) {
+          this.activeTactic = data.tactic;
+          this.onTacticChange?.(data.tactic);
+        }
+      }
+      if (!this.policyRuntime.isActive() && data.gambit && data.gambitConfidence >= 0.6 && GAMBIT_CATALOG[data.gambit]) {
+        this.armGambit(data.gambit, { source: "ring1" });
+      }
+    } catch {
+      // Non-blocking RTOS Ring 1: silently keep Ring 0 running on any transient error
+    }
+  }
+
   async handleRemoteCommand(cmd) {
     if (!cmd || !cmd.type) return;
     switch (cmd.type) {
@@ -2088,6 +2159,14 @@ export class PartnerBrain {
         break;
       case "set_flow":
         if (cmd.mode) this.setFlowMode(cmd.mode);
+        if (cmd.say) this._say(String(cmd.say), true);
+        break;
+      case "set_ring1":
+        if (cmd.enabled !== undefined) {
+          this.ring1TacticsEnabled = Boolean(cmd.enabled);
+          if (!this.ring1TacticsEnabled) this.lastRing1Signal = null;
+          this._pushEvent(`ring1(${this.ring1TacticsEnabled ? "on" : "off"})`);
+        }
         if (cmd.say) this._say(String(cmd.say), true);
         break;
       case "special":
