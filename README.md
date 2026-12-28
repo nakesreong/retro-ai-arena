@@ -1,4 +1,4 @@
-# Retro AI Console (`v38.8`)
+# Retro AI Console (`v38.9`)
 
 [![CI & Auto-Release](https://github.com/nakesreong/retro-ai-arena/actions/workflows/ci-release.yml/badge.svg)](https://github.com/nakesreong/retro-ai-arena/actions/workflows/ci-release.yml)
 
