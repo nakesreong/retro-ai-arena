@@ -2,8 +2,12 @@
 // Pure hardware, voice & Freehand Live Agent Bridge settings — zero AI behavioral/personality rails.
 
 import {
-  ACTIONS_ORDER,
   KEY_PRESETS,
+  KEY_PRESET_IDS,
+  getPresetActionsOrder,
+  getPresetActionLabels,
+  getPresetCombos,
+  formatRomProfileDisplayName,
   getActiveP1KeyMap,
   getActiveP1Labels,
   eventCodeToRetroarchKey
@@ -30,12 +34,16 @@ export function createSettingsUi({
   partner,
   romLoader,
   isRomRunning,
+  getRomName,
+  onSaveControlProfile,
+  onResetControlProfile,
   onKeysChanged,
   onApplyControlsToRunningRom,
   onSyncPartnerConfig,
   onUpdateBadges,
   onRefreshServerInfo,
   onRenderMoveAndLegend,
+  onSyncPreGameRail,
   onFocusCanvas
 }) {
   let remappingAction = null;
@@ -64,18 +72,52 @@ export function createSettingsUi({
     }
   }
 
+  function renderControlProfileBar() {
+    const scopeEl = $("control-profile-scope");
+    const badgeEl = $("control-profile-badge");
+    const tr = getT();
+    const romName = getRomName?.() || "";
+    const niceName = formatRomProfileDisplayName(romName);
+    if (scopeEl) {
+      scopeEl.textContent = niceName
+        ? `${tr.profileScopeGame}: ${niceName}`
+        : tr.profileScopeGlobal;
+    }
+    if (badgeEl) {
+      const src = prefs.controlProfileSource || "global";
+      badgeEl.classList.remove("is-auto", "is-saved", "is-global");
+      if (niceName && src === "game_saved") {
+        badgeEl.textContent = tr.profileBadgeSaved;
+        badgeEl.classList.add("is-saved");
+      } else if (niceName && src === "game_auto") {
+        badgeEl.textContent = tr.profileBadgeAuto;
+        badgeEl.classList.add("is-auto");
+      } else {
+        badgeEl.textContent = tr.profileBadgeGlobal;
+        badgeEl.classList.add("is-global");
+      }
+    }
+  }
+
   function renderRemapGrid() {
+    renderControlProfileBar();
     const grid = $("remap-grid");
     if (!grid) return;
     const labels = getActiveP1Labels(prefs.preset, prefs.customKeys);
-    const names = ACTION_NAMES[prefs.lang] || ACTION_NAMES.en;
+    const order = getPresetActionsOrder(prefs.preset);
+    const presetNames = getPresetActionLabels(prefs.preset, prefs.lang);
+    const fallbackNames = ACTION_NAMES[prefs.lang] || ACTION_NAMES.en;
+    const combos = getPresetCombos(prefs.preset);
     const tr = getT();
 
-    grid.innerHTML = ACTIONS_ORDER.map((act) => {
+    grid.innerHTML = order.map((act) => {
       const listening = remappingAction === act;
-      const keyText = listening ? tr.pressKeyPrompt : labels[act];
-      return `<button type="button" class="remap-btn${listening ? " listening" : ""}" data-remap-act="${act}">
-        <span class="remap-act">${names[act] || act}</span>
+      const keyText = listening ? tr.pressKeyPrompt : (labels[act] || "—");
+      const labelText = (presetNames && presetNames[act]) || fallbackNames[act] || act;
+      const isCombo = Boolean(combos[act]);
+      const comboTag = isCombo ? `<span class="remap-combo-tag">${tr.comboBadge}</span>` : "";
+      return `<button type="button" class="remap-btn${listening ? " listening" : ""}${isCombo ? " is-combo" : ""}" data-remap-act="${act}">
+        <span class="remap-act-wrap"><span class="remap-act">${labelText}</span>${comboTag}</span>
         <span class="remap-key">${keyText}</span>
       </button>`;
     }).join("");
@@ -207,10 +249,13 @@ export function createSettingsUi({
 
     if ($("lbl-key-preset")) $("lbl-key-preset").textContent = tr.lblKeyPreset;
     const keySel = $("sel-key-preset");
-    if (keySel && keySel.options.length >= 3) {
-      keySel.options[0].textContent = prefs.lang === "ru" ? KEY_PRESETS.wasd_arrows.labelRu : KEY_PRESETS.wasd_arrows.labelEn;
-      keySel.options[1].textContent = prefs.lang === "ru" ? KEY_PRESETS.wasd.labelRu : KEY_PRESETS.wasd.labelEn;
-      keySel.options[2].textContent = prefs.lang === "ru" ? KEY_PRESETS.arrows.labelRu : KEY_PRESETS.arrows.labelEn;
+    if (keySel) {
+      KEY_PRESET_IDS.forEach((pid) => {
+        const opt = keySel.querySelector(`option[value="${pid}"]`);
+        if (opt && KEY_PRESETS[pid]) {
+          opt.textContent = prefs.lang === "ru" ? KEY_PRESETS[pid].labelRu : KEY_PRESETS[pid].labelEn;
+        }
+      });
     }
     if ($("lbl-remap-hint")) $("lbl-remap-hint").textContent = tr.lblRemapHint;
     if ($("btn-reset-keys")) $("btn-reset-keys").textContent = tr.btnResetKeys;
@@ -262,9 +307,13 @@ export function createSettingsUi({
         if (act !== remappingAction && k === raKey) nextMap[act] = prevKey;
       }
       nextMap[remappingAction] = raKey;
-      prefs.customKeys = nextMap;
-      localStorage.setItem("arena_custom_keys", JSON.stringify(nextMap));
-      onKeysChanged?.();
+      if (onSaveControlProfile) {
+        onSaveControlProfile({ preset: prefs.preset, customKeys: nextMap, scope: "auto" });
+      } else {
+        prefs.customKeys = nextMap;
+        localStorage.setItem("arena_custom_keys", JSON.stringify(nextMap));
+        onKeysChanged?.();
+      }
       keysDirtyForRunningRom = isRomRunning();
       remappingAction = null;
       onRenderMoveAndLegend?.();
@@ -312,28 +361,40 @@ export function createSettingsUi({
       prefs.playerName = e.target.value.trim() || "Player 1";
       localStorage.setItem("arena_player_name", prefs.playerName);
       onSyncPartnerConfig?.();
+      onSyncPreGameRail?.();
     });
     $("inp-partner-name")?.addEventListener("input", (e) => {
       prefs.partnerName = e.target.value.trim() || "Partner AI";
       localStorage.setItem("arena_partner_name", prefs.partnerName);
       onSyncPartnerConfig?.();
+      onSyncPreGameRail?.();
     });
 
     $("sel-key-preset")?.addEventListener("change", (e) => {
-      prefs.preset = e.target.value;
-      prefs.customKeys = null;
-      localStorage.setItem("arena_key_preset_v2", prefs.preset);
-      localStorage.removeItem("arena_custom_keys");
-      onKeysChanged?.();
+      const nextPreset = e.target.value;
+      if (onSaveControlProfile) {
+        onSaveControlProfile({ preset: nextPreset, customKeys: null, scope: "auto" });
+      } else {
+        prefs.preset = nextPreset;
+        prefs.customKeys = null;
+        localStorage.setItem("arena_key_preset_v2", prefs.preset);
+        localStorage.removeItem("arena_custom_keys");
+        onKeysChanged?.();
+      }
       keysDirtyForRunningRom = isRomRunning();
       onRenderMoveAndLegend?.();
       renderRemapGrid();
     });
     $("btn-reset-keys")?.addEventListener("click", () => {
-      prefs.customKeys = null;
       remappingAction = null;
-      localStorage.removeItem("arena_custom_keys");
-      onKeysChanged?.();
+      if (onResetControlProfile) {
+        onResetControlProfile();
+        syncSettingsInputs();
+      } else {
+        prefs.customKeys = null;
+        localStorage.removeItem("arena_custom_keys");
+        onKeysChanged?.();
+      }
       keysDirtyForRunningRom = isRomRunning();
       onRenderMoveAndLegend?.();
       renderRemapGrid();
@@ -350,11 +411,13 @@ export function createSettingsUi({
     $("chk-stream-frames")?.addEventListener("change", (e) => {
       prefs.streamFrames = e.target.checked;
       localStorage.setItem("arena_stream_frames", String(prefs.streamFrames));
+      onSyncPreGameRail?.();
     });
     $("chk-ring1-tactics")?.addEventListener("change", (e) => {
       prefs.ring1Tactics = e.target.checked;
       localStorage.setItem("arena_ring1_tactics", String(prefs.ring1Tactics));
       onSyncPartnerConfig?.();
+      onSyncPreGameRail?.();
     });
     $("btn-test-ring1")?.addEventListener("click", async () => {
       const btn = $("btn-test-ring1");
@@ -391,11 +454,13 @@ export function createSettingsUi({
       prefs.autoJoinP2 = e.target.checked;
       localStorage.setItem("arena_auto_join_p2", String(prefs.autoJoinP2));
       onSyncPartnerConfig?.();
+      onSyncPreGameRail?.();
     });
 
     $("sel-stt-mode")?.addEventListener("change", (e) => {
       prefs.sttMode = e.target.value;
       localStorage.setItem("arena_stt_mode", prefs.sttMode);
+      onSyncPreGameRail?.();
     });
     $("sel-stt-lang")?.addEventListener("change", (e) => {
       prefs.sttLang = e.target.value;
@@ -404,6 +469,7 @@ export function createSettingsUi({
     $("sel-tts-provider")?.addEventListener("change", (e) => {
       prefs.ttsProvider = e.target.value;
       voice.configure({ provider: prefs.ttsProvider });
+      onSyncPreGameRail?.();
     });
     $("sel-tts-model")?.addEventListener("change", (e) => {
       prefs.ttsModel = e.target.value;
@@ -412,6 +478,7 @@ export function createSettingsUi({
     $("sel-tts-voice")?.addEventListener("change", (e) => {
       prefs.ttsVoice = e.target.value;
       voice.configure({ ttsVoice: prefs.ttsVoice });
+      onSyncPreGameRail?.();
     });
     $("btn-test-voice")?.addEventListener("click", async () => {
       const btn = $("btn-test-voice");

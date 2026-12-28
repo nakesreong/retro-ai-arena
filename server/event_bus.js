@@ -69,6 +69,26 @@ class ArenaEventBus {
     this.lastBroadcastAgentActive = null;
     this.lastBroadcastDoorbellArmed = null;
     this.agentGraceTimer = null;
+    this.roleActivity = {
+      prefrontal: { seen: false, lastWaitStartMs: 0, lastWakeMs: 0, lastActMs: 0 },
+      fast: { seen: false, lastWaitStartMs: 0, lastWakeMs: 0, lastActMs: 0 }
+    };
+
+    // Internal Self-Governance Flags & Loop-Break Proprioception (zero external muzzles — pure awareness!)
+    this.selfFlags = {
+      thinking: false,
+      thinkingReason: null,
+      thinkingSinceMs: 0,
+      thinkingBy: null,
+      startFailuresStreak: 0,
+      pickFailuresStreak: 0,
+      unpauseWithoutJoinStreak: 0,
+      cpuTakeoversCount: 0,
+      lastAgentUnpauseMs: 0,
+      lastAgentUnpauseScreen: null,
+      lastFaultAtMs: 0,
+      lastFaultReason: null
+    };
 
     this.cortexBoard = {
       activeTopic: null,
@@ -137,22 +157,60 @@ class ArenaEventBus {
     }
   }
 
+  _classifyWaitRole(role) {
+    const r = String(role || "agent").trim().toLowerCase();
+    if (r === "doorbell") return "doorbell";
+    if (r === "fast" || r === "fast_pilot") return "fast";
+    return "prefrontal";
+  }
+
   getAgentStatus(nowMs = Date.now()) {
-    let agentWaiters = 0;
+    let prefrontalWaiters = 0;
+    let fastWaiters = 0;
     let doorbellWaiters = 0;
     for (const w of this.waiters) {
       if (w.role === "doorbell") doorbellWaiters++;
-      else agentWaiters++;
+      else if (w.role === "fast") fastWaiters++;
+      else prefrontalWaiters++;
     }
+    const agentWaiters = prefrontalWaiters + fastWaiters;
     const withinGrace = this.lastAgentActivityMs > 0 && nowMs - this.lastAgentActivityMs < 12000;
     const agentActive = agentWaiters > 0 || withinGrace;
+
+    const pf = this.roleActivity.prefrontal;
+    const fa = this.roleActivity.fast;
+    const prefrontalListening = prefrontalWaiters > 0;
+    const fastListening = fastWaiters > 0;
+    const prefrontalLastAnchor = Math.max(pf.lastWakeMs || 0, pf.lastActMs || 0);
+    const prefrontalBusy = Boolean(
+      pf.seen && !prefrontalListening && prefrontalLastAnchor > 0 && nowMs - prefrontalLastAnchor < 180000
+    );
+    const prefrontalBusySec = prefrontalBusy
+      ? Number((Math.max(0, nowMs - prefrontalLastAnchor) / 1000).toFixed(1))
+      : 0;
+    const fastLastAnchor = Math.max(fa.lastWakeMs || 0, fa.lastActMs || 0);
+    const fastBusy = Boolean(
+      fa.seen && !fastListening && fastLastAnchor > 0 && nowMs - fastLastAnchor < 60000
+    );
+    const fastBusySec = fastBusy
+      ? Number((Math.max(0, nowMs - fastLastAnchor) / 1000).toFixed(1))
+      : 0;
+
     return {
       agentActive,
       agentCount: agentWaiters,
       doorbellArmed: doorbellWaiters > 0,
       lastAgentActivityAt: this.lastAgentActivityMs
         ? new Date(this.lastAgentActivityMs).toISOString()
-        : null
+        : null,
+      introspection: {
+        prefrontalListening,
+        prefrontalBusy,
+        prefrontalBusySec,
+        fastListening,
+        fastBusy,
+        fastBusySec
+      }
     };
   }
 
@@ -176,8 +234,133 @@ class ArenaEventBus {
     }
   }
 
-  noteAgentActivity() {
-    this.lastAgentActivityMs = Date.now();
+  setThinkingFlag(active, { reason = null, by = "prefrontal" } = {}) {
+    const sf = this.selfFlags;
+    if (active) {
+      sf.thinking = true;
+      sf.thinkingReason = reason ? String(reason).trim().slice(0, 160) : sf.thinkingReason || "thinking";
+      sf.thinkingSinceMs = Date.now();
+      sf.thinkingBy = String(by || "prefrontal").slice(0, 24);
+    } else {
+      sf.thinking = false;
+      sf.thinkingReason = null;
+      sf.thinkingSinceMs = 0;
+      sf.thinkingBy = null;
+    }
+    return this.selfFlags;
+  }
+
+  noteAgentUnpause({ screen = null, p2Human = null } = {}) {
+    const sf = this.selfFlags;
+    if (p2Human === false || ["CONTINUE", "CHAR_SELECT", "POST_MATCH_MENU"].includes(String(screen || ""))) {
+      sf.lastAgentUnpauseMs = Date.now();
+      sf.lastAgentUnpauseScreen = screen || null;
+    }
+  }
+
+  noteMotorFault(kind, { screen = null, reason = null } = {}) {
+    const sf = this.selfFlags;
+    const now = Date.now();
+    sf.lastFaultAtMs = now;
+    sf.lastFaultReason = String(reason || kind || "fault").slice(0, 64);
+    const unpauseAgeMs = sf.lastAgentUnpauseMs ? now - sf.lastAgentUnpauseMs : Infinity;
+    if (kind === "start_failed") {
+      sf.startFailuresStreak++;
+      if (unpauseAgeMs < 25000) sf.unpauseWithoutJoinStreak++;
+    } else if (kind === "pick_failed") {
+      sf.pickFailuresStreak++;
+      if (unpauseAgeMs < 25000) sf.unpauseWithoutJoinStreak++;
+    } else if (kind === "cpu_takeover") {
+      sf.cpuTakeoversCount++;
+      if (unpauseAgeMs < 45000) sf.unpauseWithoutJoinStreak++;
+    }
+  }
+
+  noteMotorSuccess(kind) {
+    const sf = this.selfFlags;
+    if (kind === "p2_joined") {
+      sf.startFailuresStreak = 0;
+      sf.unpauseWithoutJoinStreak = 0;
+      sf.lastAgentUnpauseMs = 0;
+    } else if (kind === "p2_picked") {
+      sf.pickFailuresStreak = 0;
+      sf.unpauseWithoutJoinStreak = 0;
+    } else if (kind === "match_started_2p") {
+      sf.startFailuresStreak = 0;
+      sf.pickFailuresStreak = 0;
+      sf.unpauseWithoutJoinStreak = 0;
+      sf.lastAgentUnpauseMs = 0;
+    }
+  }
+
+  getSelfFlagsSnapshot(nowMs = Date.now(), { paused = false, pauseSource = null, ramScreen = null, inMatch = false, p2Human = null, sessionMode = "fighting_2p" } = {}) {
+    const sf = this.selfFlags;
+    const intro = this.getAgentStatus(nowMs).introspection;
+    const timedMenuScreens = new Set(["CONTINUE", "CHAR_SELECT", "VERSUS_OR_LADDER"]);
+    const isTimedMenu = Boolean(ramScreen && timedMenuScreens.has(ramScreen));
+    const timerTickingNow = Boolean(!paused && (inMatch || isTimedMenu));
+    const timerScreen = ramScreen || (inMatch ? "IN_MATCH" : null);
+    const thinkingAgeSec =
+      sf.thinking && sf.thinkingSinceMs ? Number((Math.max(0, nowMs - sf.thinkingSinceMs) / 1000).toFixed(1)) : 0;
+
+    const warnings = [];
+    if (timerTickingNow && (sf.thinking || intro.prefrontalBusy)) {
+      warnings.push(
+        `FREE_PAUSE_SUGGESTED: Game timer is ticking on ${timerScreen} while you are thinking (${sf.thinkingReason || `prefrontal busy ${intro.prefrontalBusySec}s`}) — hit --hands pause (pause is free!) instead of rushing or timing out.`
+      );
+    }
+    if (sf.unpauseWithoutJoinStreak >= 2) {
+      warnings.push(
+        `STOP_MECHANICAL_UNPAUSE: You unpaused ${sf.unpauseWithoutJoinStreak}x and still hit failure/timeout — STOP unpausing mechanically, keep paused and diagnose what is actually broken!`
+      );
+    }
+    if (sf.startFailuresStreak >= 2) {
+      warnings.push(
+        `STOP_BLIND_START: START failed ${sf.startFailuresStreak}x in a row on ${timerScreen || "menu"} — do NOT hammer START mechanically; pause and inspect screen/focus first.`
+      );
+    }
+    if (sf.pickFailuresStreak >= 2) {
+      warnings.push(
+        `STOP_BLIND_PICK: Fighter pick failed ${sf.pickFailuresStreak}x in a row — stop retrying pick blindly; inspect cursor/screen first.`
+      );
+    }
+    if (sessionMode === "fighting_2p" && p2Human === false && !paused && ramScreen === "CONTINUE") {
+      warnings.push(
+        "P2_CONTINUE_MANUAL_CONTROL: CONTINUE countdown is ticking and P2 is not joined yet — press START explicitly or hit --hands pause if you need time to think."
+      );
+    }
+
+    return {
+      timerTickingNow,
+      timerScreen,
+      paused: Boolean(paused),
+      pauseSource: paused ? (pauseSource || null) : null,
+      thinking: Boolean(sf.thinking),
+      thinkingReason: sf.thinking ? sf.thinkingReason : null,
+      thinkingAgeSec,
+      prefrontalBusy: intro.prefrontalBusy,
+      prefrontalBusySec: intro.prefrontalBusySec,
+      startFailuresStreak: sf.startFailuresStreak,
+      pickFailuresStreak: sf.pickFailuresStreak,
+      unpauseWithoutJoinStreak: sf.unpauseWithoutJoinStreak,
+      cpuTakeoversCount: sf.cpuTakeoversCount,
+      warnings
+    };
+  }
+
+  noteAgentActivity(source = null) {
+    const now = Date.now();
+    this.lastAgentActivityMs = now;
+    if (source) {
+      const s = String(source).trim().toLowerCase();
+      if (s === "fast" || s === "fast_pilot") {
+        this.roleActivity.fast.seen = true;
+        this.roleActivity.fast.lastActMs = now;
+      } else if (s === "prefrontal" || s === "deep") {
+        this.roleActivity.prefrontal.seen = true;
+        this.roleActivity.prefrontal.lastActMs = now;
+      }
+    }
     this.broadcastAgentStatusIfChanged();
   }
 
@@ -542,11 +725,17 @@ class ArenaEventBus {
   }
 
   wait({ since = 0, types = null, timeoutMs = 25000, role = "agent", req = null }) {
-    const isDoorbell = role === "doorbell";
-    if (!isDoorbell) this.noteAgentActivity();
+    const bucket = this._classifyWaitRole(role);
+    const isDoorbell = bucket === "doorbell";
+    const waitStartMs = Date.now();
+    if (!isDoorbell) {
+      this.roleActivity[bucket].seen = true;
+      this.roleActivity[bucket].lastWaitStartMs = waitStartMs;
+      this.noteAgentActivity();
+    }
 
     const filterBatch = (rawList) => {
-      if (role !== "fast" || rawList.length <= 1) return rawList;
+      if (bucket !== "fast" || rawList.length <= 1) return rawList;
       // When player_chat or agreement_updated is in the batch, drop noisy low-priority combat pings
       // older than 1.5s so Fast Sensory focuses immediately on the player instead of stale specials!
       const hasPriority = rawList.some(
@@ -566,6 +755,7 @@ class ArenaEventBus {
 
     const matches = filterBatch(this.recentEvents.filter((e) => e.seq > since && (!types || types.has(e.type))));
     if (matches.length > 0) {
+      if (!isDoorbell) this.roleActivity[bucket].lastWakeMs = Date.now();
       return Promise.resolve({ woke: true, events: matches });
     }
     return new Promise((resolve) => {
@@ -574,14 +764,18 @@ class ArenaEventBus {
         this.waiters.delete(waiter);
         clearTimeout(waiter.timer);
         if (req && waiter.onClose) req.off("close", waiter.onClose);
-        if (!isDoorbell) this.lastAgentActivityMs = Date.now();
+        if (!isDoorbell) {
+          const doneMs = Date.now();
+          this.lastAgentActivityMs = doneMs;
+          if (payload?.woke) this.roleActivity[bucket].lastWakeMs = doneMs;
+        }
         this.broadcastAgentStatusIfChanged();
         resolve(payload);
       };
       const waiter = {
         since,
         types,
-        role: isDoorbell ? "doorbell" : "agent",
+        role: bucket,
         timer: null,
         onClose: null,
         resolve: () => {

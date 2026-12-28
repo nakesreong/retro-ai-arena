@@ -50,7 +50,7 @@ export const HUMAN_DEFAULT_DELAY_MIN_MS = 50;
 export const HUMAN_DEFAULT_DELAY_MAX_MS = 75;
 export const HUMAN_DEFAULT_PERCEPTUAL_LAG_MS = 16;
 
-const VALID_FINISHERS = new Set(["fatality", "friendship", "babality", "animality", "mercy", "stage", "auto"]);
+const VALID_FINISHERS = new Set(["fatality", "brutality", "friendship", "babality", "animality", "mercy", "stage", "auto"]);
 const VALID_MOODS = new Set(["playful", "hunter", "hype", "tilt", "respect"]);
 const VALID_MODES = new Set(["fighting_2p", "tower_solo", "coop_2p", "freehand"]);
 const VALID_FALLBACK_MODES = new Set(["reflex", "crouch_guard", "none"]);
@@ -830,6 +830,9 @@ export class PolicyRuntime {
 
     const specials = Array.isArray(fighterMeta.specials) ? fighterMeta.specials : [];
     const specialSet = new Set(specials);
+    const combos = Array.isArray(fighterMeta.combos) ? fighterMeta.combos : [];
+    const comboKeys = combos.map((c) => c.key).filter(Boolean);
+    const comboSet = new Set(comboKeys);
     const cdReady = (key, ms) => {
       const k = String(key || "");
       const last = this._cooldowns[k];
@@ -852,12 +855,14 @@ export class PolicyRuntime {
       chance: (p) => Math.random() < Number(p),
       clamp: (x, lo, hi) => clampNum(x, lo, hi, lo),
       hasSpecial: (key) => specialSet.has(key),
+      hasCombo: (key) => (key ? comboSet.has(key) : combos.length > 0),
       canAct: !p2Hitstun && !p2Airborne,
       cd: cdReady,
       cdReady,
       cdMark,
       takeCd,
       specials,
+      combos: comboKeys,
       macros: BUILTIN_MACROS,
       humanMinDelayMs: HUMAN_MIN_DECISION_MS,
       mirrorAction: (opts = null) =>
@@ -932,6 +937,9 @@ export class PolicyRuntime {
       },
       agreements: fighterMeta.agreements || null,
       p1Habits3s: fighterMeta.p1Habits3s || null,
+      p1Pattern: fighterMeta.p1Pattern || null,
+      ring1Signal: fighterMeta.ring1Signal || null,
+      ring1Vision: fighterMeta.ring1Vision || null,
       mirror: fighterMeta.mirrorProfile || null,
       opponentMirror: fighterMeta.opponentMirror || null,
       mirrorMode: fighterMeta.mirrorMode || "blend",
@@ -944,7 +952,11 @@ export class PolicyRuntime {
       p1Name: fighterMeta.p1Name || null,
       p2Id: fighterMeta.p2Id || null,
       p2Name: fighterMeta.p2Name || null,
-      specials
+      specials,
+      combos: comboKeys,
+      p1Pattern: fighterMeta.p1Pattern || null,
+      ring1Signal: fighterMeta.ring1Signal || null,
+      ring1Vision: fighterMeta.ring1Vision || null
     };
 
     this.ticks++;

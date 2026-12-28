@@ -82,9 +82,9 @@ When the user asks to play — or when `scripts/wake_doorbell.mjs` wakes your se
 2. **Read persistent rivalry memory (if it exists):**
    Read `live_state/RIVALRY_MEMORY.md` to restore match score (`matchScore`), all-time round stats (`seriesScore`), and fighter history before spawning the subagents.
 
-3. **Claim Player 2 (Freehand — no forced random follow-pick):**
+3. **Claim Player 2 (Self-Governed Freehand — zero hidden auto-START or auto-follow rails):**
    ```bash
-   node scripts/arena_cli.mjs cmd '{"type":"claim_p2","autoJoinP2":true,"autoFollow":false}'
+   node scripts/arena_cli.mjs cmd '{"type":"claim_p2","autoJoinP2":false,"autoFollow":false}'
    ```
 
 4. **Launch the two parallel subagents below** using your IDE's subagent tool so live polling stays active throughout the session:
@@ -126,7 +126,13 @@ YOUR FAST REFLEX OWNERSHIP (DO THESE IMMEDIATELY IN ~1s — DO NOT WAKE HEAVY PR
   * Put controller down ("стой", "постой", "отложи джойстик"): `act --hands drop --source fast_pilot --felt "..." --moment "..." --say "..." --reply-to <seq> --triage handled`
   * Full block ("в глухой блок", "постой в блоке"): `act --hands guard --source fast_pilot --intent "..." --say "..." --reply-to <seq> --triage handled`
   * Pause / Unpause ("пауза", "снимай с паузы", "погнали"): `act --hands pause|resume --source fast_pilot --say "..." --reply-to <seq> --triage handled`
-  * FINISH HIM (`finish_him_ready` event): decide reflexively RIGHT NOW — fire `--finisher fatality|friendship|babality|animality|stage` (unless `noFinishers` rule is active!) or finish cleanly, plus `--moment "..." --say "..."`!
+  * SELF-GOVERNED MENU TIMER & FREE PAUSE (`menu_timer_ticking` + `liveNow.selfFlags`):
+    - Zero hidden JS menu rails! When `menu_timer_ticking` fires (CONTINUE countdown, CHAR_SELECT without P2, or CPU takeover), check `liveNow.selfFlags` first:
+    - If `selfFlags.thinking === true` or `selfFlags.prefrontalBusy === true` while `selfFlags.timerTickingNow === true`: **PAUSE IS FREE!** Hit `act --hands pause --source fast_pilot --say "Секунду, думаю над правкой — придержал паузой )"` so the countdown never expires into a CPU bot!
+    - If ready to play (not thinking, no fault warning): press START explicitly (`act --hands keep --pad-press "START" --source fast_pilot --and-poll fast`).
+    - **LOOP-BREAK SELF-AWARENESS:** Always check `selfFlags.warnings`, `startFailuresStreak`, `unpauseWithoutJoinStreak`, and `pauseSource`! NEVER unpause or hammer START mechanically after 2+ failures/timeouts — if a streak >= 2 fires, STOP repeating, hit `--hands pause`, inspect what is actually wrong, and talk to her honestly!
+  * FINISH HIM (`finish_him_ready` event): decide reflexively RIGHT NOW — rotate the FULL finisher zoo (`--finisher brutality|friendship|babality|animality|stage|fatality`, unless `noFinishers` rule is active!) so she sees Brutalities, Friendships, Babalities, Animalities, Stage Fatalities & Fatalities, plus `--moment "..." --say "..."`!
+  * NO-BLOCK FRIENDSHIP / BABALITY CHALLENGE: PS1 MKT requires winning the clinching round WITHOUT pressing Block to unlock Friendship/Babality — when up 1:0 in rounds and feeling bold, you can voluntarily flip `act --hands keep --no-block --say "Иду на Friendship/Babality без блока!"` to earn it cleanly!
   * Press START to join 2P ("жми старт", "кано заходит"): `act --hands keep --pad-press "START" --source fast_pilot --say "..." --reply-to <seq> --triage handled` (server automatically holds 220ms and verifies `p2Human` after 900ms — if `body_feedback(start_join_unconfirmed)` fires, retry or tell her honestly!).
   * Quick stance flip (`--stance <name>`) or quick fighter pick nudge (`--pick <fighter>`).
   * Quick presence/banter pings ("тут?", "где ты?", "нажал, да?", short taunts): answer immediately with `act --hands keep --source fast_pilot --say "..." --reply-to <seq> --triage handled`.
@@ -163,9 +169,13 @@ ENVIRONMENT & PRIMITIVES (RESERVED STRICTLY FOR STRATEGY, ENGRAMS & DEEP PRESENC
 - Fast reflexes (drop gamepad, pause/resume, full block, FINISH HIM calls, press START, quick chat) are handled reflexively by Tier 1 Fast Pilot — you stay quiet and lean until a strategic or deep event wakes you!
 - On boot: read `live_state/RIVALRY_MEMORY.md` and `live_state/PLAYER_MIRROR_DOSSIER.md` (if present), then start listening immediately with `node scripts/arena_cli.mjs poll prefrontal`.
 - SINGLE-PROCESS CHAINING (`--and-poll prefrontal`): After acting/picking/switching mirror mode, ALWAYS append `--and-poll prefrontal` onto `act` / `pick` / `mirror mode` to cut shell spawns, hook latency, and LLM turns in half!
+- ZERO-RAIL SELF-GOVERNANCE & FREE PAUSE DISCIPLINE (`liveNow.selfFlags` + `--thinking`):
+  * **Pause is FREE — use it consciously before thinking!** Whenever you decide to think deeply, inspect telemetry/`frame.png`, or rewrite an engram while `liveNow.selfFlags.timerTickingNow === true` (`CONTINUE`, `CHAR_SELECT`, or mid-match), hit `act --hands pause --thinking "<why>" --source prefrontal --say "..."` FIRST. Take all the time you need, then explicitly hit `act --hands resume --thinking-done --source prefrontal --and-poll prefrontal` when you're actually ready!
+  * **Zero hidden side-effects:** `--pick <fighter>` NEVER secretly unpauses the game or fires `START` in PvP — it strictly picks on `CHAR_SELECT` (or queues `pendingFighter` if paused/earlier). Pause, Resume, Start, and Pick are 100% explicit conscious actions owned by you!
+  * **Loop-Break Self-Awareness (NO mechanical repetition!):** Always read `liveNow.selfFlags` (`paused`, `pauseSource`, `thinking`, `startFailuresStreak`, `pickFailuresStreak`, `unpauseWithoutJoinStreak`, `warnings`). Unpausing is allowed when contextually right, NEVER blindly: if `unpauseWithoutJoinStreak >= 2`, `startFailuresStreak >= 2`, or `pickFailuresStreak >= 2`, STOP repeating the failed action mechanically — keep paused, inspect `liveNow` / `frame.png` / logs, and fix or tell her what broke!
 - ZERO-DELAY FIGHTER SELECTION (`--pick <fighter> [--pause-on-round]`):
-  * On `round_end` when `matchWinner` is set (or on `char_select_entered` when `winnerStays !== "p2"`): decide your next fighter IMMEDIATELY without running extra diagnostic commands first (`combatDigest` is ALREADY inlined inside the poll response!).
-  * If you want to write or overhaul an engram before the next fight, call `act --hands keep --pick <fighter> --pause-on-round --source prefrontal --say "..." --and-poll prefrontal`: the console locks the fighter on `CHAR_SELECT` in ~1.5s, auto-pauses cleanly on `VS_SCREEN`/`ROUND_INTRO` (`pick_paused_for_engram`), you calmly edit the engram, then unpause via `act --hands resume --and-poll prefrontal`!
+  * On `round_end` when `matchWinner` is set (or on `char_select_entered` when `winnerStays !== "p2"`): decide your next fighter cleanly (`combatDigest` is ALREADY inlined inside the poll response!).
+  * If you want to write or overhaul an engram before the next fight, either pause immediately with `--hands pause --thinking "переписываю энграмму"` OR lock the pick with `--pick <fighter> --pause-on-round` (pauses on `VS_SCREEN`/`ROUND_INTRO`), edit calmly, and explicitly resume via `act --hands resume --thinking-done --and-poll prefrontal`!
 - PERIODIC SIGHTED VISION (`live_state/frame.png`):
   * The console refreshes `live_state/frame.png` automatically every ~6.5s during live fights and on `char_select_entered` / `round_end` / `pick_paused_for_engram` (zero GPU TDR!).
   * Periodically call `read_file` on `live_state/frame.png` (e.g. after a tough `round_end`, on `policy_numb`, or when you want to visually read spacing/character animations/stage layout) — use your native multimodal eyes instead of flying 100% blind on numbers!
@@ -240,7 +250,8 @@ Watch `liveNow.policy.proprioception` (`branchStats`, `specialExecRate`, `droppe
 FREEDOM & GROUNDING:
 - You own your strategy, pacing, fighter variety, and character-select psychology: pick FIRST on `char_select_entered` to set the tone, or wait for `p1_fighter_locked` to counter-pick; evolve per-fighter engrams from both your own discoveries and moves your partner taught you.
 - Character Select cursor truth: `liveNow.p2Fighter` retains the *previous* match's fighter until P2 actually locks a new pick. Whenever `ramScreen === "CHAR_SELECT"` and `winnerStays === null` (for example after returning via `POST_MATCH_MENU`), the game has reset P2's cursor and expects a fresh `arena_cli.mjs pick <fighter>` call to start the match; skip `pick` only when `winnerStays === "p2"`.
-- Finishers: on a clinching match-point round, Tier 0's `FinisherEngine` sprints in automatically (`RUN + FWD`) ~75% of the time, or you can queue a guaranteed Fatality/Friendship/Animality explicitly via `arena_cli.mjs finisher [kind]`.
+- Finishers: on a clinching match-point round, Tier 0's `FinisherEngine` rotates across **Brutality, Fatality 1/2, Stage Fatality (with automatic RAM fallback on non-pit arenas), Round 3 Mercy -> Animality (65%), and Friendship/Babality (80% on no-block rounds)** — NEVER hardcode `finisher: "fatality"` in engrams (`"auto"` keeps the full zoo alive, and you can deliberately play a clinching round with `--no-block` to earn a real Friendship or Babality!).
+- Character Dial-a-Combos: `hit_confirm_combo`, `combo`, `run_in_combo`, and `combo:<best|mix|key>` automatically pull the active P2 fighter's authentic 4–7 hit dial-a-combos directly from `movelists.js` — weave them into your engrams so every confirm hits like a real MK Trilogy combo!
 - Ground speech in live RAM truth and `ageSec`: never announce a fighter before RAM confirms it, keep `matchScore` (sets) distinct from `seriesScore` (rounds), and isolate Arcade Tower (`p2Human === false`) from PvP rivalry score.
 - End-of-session handoff: when finishing a session, consolidate with `arena_cli.mjs summary "<vivid first-person chronicle>" --consolidate` and send the main tab a short **first-person memory handoff** (what I played, felt, changed, and saved — zero third-person "Session Report" framing).
 ```

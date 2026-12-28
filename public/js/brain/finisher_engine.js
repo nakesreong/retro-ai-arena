@@ -9,7 +9,7 @@
 import { findFighterByQuery, isTekkenRom } from "../movelists.js";
 
 export const FINISHER_RANGE_BANDS = {
-  close: { min: 40, max: 66 },
+  close: { min: 40, max: 60 },
   close_mid: { min: 74, max: 85 },
   sweep_close: { min: 116, max: 140 },
   sweep: { min: 134, max: 166 },
@@ -23,11 +23,12 @@ export const FINISHER_RANGE_BANDS = {
 export function pickFinisherForFighter(
   fighterObj,
   preferredKind = "auto",
-  { allowAnimality = false, allowNoBlockFinishers = false } = {}
+  { allowAnimality = false, allowNoBlockFinishers = false, recentKinds = [], excludeKinds = [] } = {}
 ) {
   if (!fighterObj || !Array.isArray(fighterObj.finishers)) return null;
+  const excludeSet = new Set((excludeKinds || []).map((k) => String(k || "").toLowerCase()));
   const runnable = fighterObj.finishers.filter(
-    (m) => Array.isArray(m.steps) && m.steps.length > 0 && m.kind !== "throw"
+    (m) => Array.isArray(m.steps) && m.steps.length > 0 && m.kind !== "throw" && !excludeSet.has(m.kind)
   );
   if (!runnable.length) return null;
 
@@ -35,8 +36,8 @@ export function pickFinisherForFighter(
   if (pref && pref !== "auto") {
     // Never pick an Animality if PS1 MKT's `f_mercy` (`0x80032560`) has not been triggered — engine rejects it 100%!
     if (pref === "animality" && !allowAnimality) {
-      const fatFallback = runnable.filter((m) => m.kind === "fatality");
-      if (fatFallback.length) return fatFallback[Math.floor(Math.random() * fatFallback.length)];
+      const altFallback = runnable.filter((m) => m.kind === "brutality" || m.kind === "fatality");
+      if (altFallback.length) return altFallback[Math.floor(Math.random() * altFallback.length)];
     }
     const exact = runnable.filter((m) => m.kind === pref && (m.kind !== "animality" || allowAnimality));
     if (exact.length) return exact[Math.floor(Math.random() * exact.length)];
@@ -48,31 +49,55 @@ export function pickFinisherForFighter(
     if (byName.length) return byName[Math.floor(Math.random() * byName.length)];
   }
 
-  // If Mercy was ALREADY performed in Round 3, prioritize cashing in the Animality!
+  // 1. If Mercy was ALREADY performed in Round 3, ALWAYS cash in the Animality!
   const animalities = allowAnimality ? runnable.filter((m) => m.kind === "animality") : [];
   if (allowAnimality && animalities.length) {
     return animalities[Math.floor(Math.random() * animalities.length)];
   }
 
-  const fatalities = runnable.filter((m) => m.kind === "fatality");
-  const fun = allowNoBlockFinishers
-    ? runnable.filter((m) => m.kind === "friendship" || m.kind === "babality")
-    : [];
-  const stage = runnable.filter((m) => m.kind === "stage");
+  const byKind = {
+    brutality: runnable.filter((m) => m.kind === "brutality"),
+    fatality: runnable.filter((m) => m.kind === "fatality"),
+    stage: runnable.filter((m) => m.kind === "stage"),
+    friendship: allowNoBlockFinishers ? runnable.filter((m) => m.kind === "friendship") : [],
+    babality: allowNoBlockFinishers ? runnable.filter((m) => m.kind === "babality") : []
+  };
 
-  const roll = Math.random();
-  if (fatalities.length && roll < 0.86) {
-    return fatalities[Math.floor(Math.random() * fatalities.length)];
+  // 2. Hard-earned No-Block round -> heavily reward with Friendship or Babality!
+  const recent2 = Array.isArray(recentKinds) ? recentKinds.slice(-2) : [];
+  const lastKind = recent2.at(-1) || null;
+  const pickWeighted = (buckets) => {
+    const active = buckets.filter((b) => b.list.length > 0 && b.weight > 0);
+    if (!active.length) return null;
+    const total = active.reduce((acc, b) => acc + b.weight, 0);
+    let r = Math.random() * total;
+    for (const b of active) {
+      r -= b.weight;
+      if (r <= 0) return b.list[Math.floor(Math.random() * b.list.length)];
+    }
+    const fallback = active[0].list;
+    return fallback[Math.floor(Math.random() * fallback.length)];
+  };
+
+  const repeatMul = (kind) => (lastKind === kind ? 0.18 : recent2.includes(kind) ? 0.5 : 1.0);
+
+  if (allowNoBlockFinishers && (byKind.friendship.length || byKind.babality.length)) {
+    const chosen = pickWeighted([
+      { list: byKind.friendship, weight: 4.5 * repeatMul("friendship") },
+      { list: byKind.babality, weight: 4.5 * repeatMul("babality") },
+      { list: byKind.brutality, weight: 1.5 * repeatMul("brutality") },
+      { list: byKind.fatality, weight: 1.0 * repeatMul("fatality") }
+    ]);
+    if (chosen) return chosen;
   }
-  if (fun.length && roll < 0.93) {
-    return fun[Math.floor(Math.random() * fun.length)];
-  }
-  if (stage.length && roll < 0.98 && fatalities.length === 0) {
-    return stage[Math.floor(Math.random() * stage.length)];
-  }
-  if (fatalities.length) {
-    return fatalities[Math.floor(Math.random() * fatalities.length)];
-  }
+
+  // 3. Full Finisher Zoo rotation across Brutality, Fatality 1/2, and Stage Fatality (anti-repeat weighted!)
+  const chosen = pickWeighted([
+    { list: byKind.brutality, weight: 3.6 * repeatMul("brutality") },
+    { list: byKind.fatality, weight: 3.0 * repeatMul("fatality") },
+    { list: byKind.stage, weight: 2.4 * repeatMul("stage") }
+  ]);
+  if (chosen) return chosen;
   return runnable[Math.floor(Math.random() * runnable.length)];
 }
 
@@ -97,6 +122,7 @@ export class FinisherEngine {
     this.inFlight = false;
     this.aborted = false;
     this.queuedKind = null;
+    this.recentKinds = [];
     this.lastAttemptAt = -Infinity;
   }
 
@@ -117,6 +143,7 @@ export class FinisherEngine {
     this.inFlight = false;
     this.aborted = false;
     this.queuedKind = null;
+    this.recentKinds = [];
     this.lastAttemptAt = -Infinity;
   }
 
@@ -193,18 +220,19 @@ export class FinisherEngine {
     if (!fighterObj) return false;
 
     const requestedKind = this.queuedKind;
-    if (!requestedKind && flowMode === "mentor") return false;
+    const isExplicitSpecific = Boolean(requestedKind && requestedKind !== "auto");
+    if (!isExplicitSpecific && flowMode === "mentor") return false;
 
     // Round 3 Mercy -> Animality Pipeline!
     // If Animality (or explicit Mercy) was requested in Round 3 and Mercy hasn't happened yet — perform Mercy first!
-    // Also autonomously trigger Mercy -> Animality 35% of the time in Round 3 when P2 has healthy HP (>= 25%).
+    // Also autonomously trigger Mercy -> Animality 65% of the time in Round 3 (p2Hp >= 15) for true spectacle!
     const hasAnimalityMove = Array.isArray(fighterObj.finishers) && fighterObj.finishers.some((m) => m.kind === "animality" && m.steps?.length);
     const mercyEligible = this.canPerformMercy(vision, { p2WinsAtRoundStart });
     const wantsMercy =
       mercyEligible &&
       (requestedKind === "mercy" ||
         (requestedKind === "animality" && hasAnimalityMove) ||
-        (!requestedKind && hasAnimalityMove && (vision.p2Hp || 0) >= 25 && Math.random() < 0.35));
+        (!isExplicitSpecific && hasAnimalityMove && (vision.p2Hp || 0) >= 15 && Math.random() < 0.65));
 
     this.attemptedForMatch = true;
     this.queuedKind = null;
@@ -219,11 +247,12 @@ export class FinisherEngine {
     const allowNoBlockFinishers = !p2BlockedInRound;
     const finisher = pickFinisherForFighter(fighterObj, requestedKind || "auto", {
       allowAnimality,
-      allowNoBlockFinishers
+      allowNoBlockFinishers,
+      recentKinds: this.recentKinds
     });
     if (!finisher) return false;
 
-    this.executeFinisher(finisher, fighterObj, vision);
+    this.executeFinisher(finisher, fighterObj, vision, { allowNoBlockFinishers });
     return true;
   }
 
@@ -319,12 +348,13 @@ export class FinisherEngine {
     }
   }
 
-  async executeFinisher(finisher, fighterObj, initialVision = null) {
+  async executeFinisher(finisher, fighterObj, initialVision = null, { allowNoBlockFinishers = false } = {}) {
     if (this.inFlight || !finisher?.steps?.length) return false;
     this.inFlight = true;
     this.aborted = false;
     const startedAt = performance.now();
     this.lastAttemptAt = startedAt;
+    let activeFinisher = finisher;
 
     try {
       const isStillFinishWindow = (snap) => {
@@ -397,6 +427,10 @@ export class FinisherEngine {
       }
 
       // Single fast retry for non-hold finishers if opponent is still dizzy and P2 hasn't started finisher anim
+      // Smart Retry / Stage-Arena Fallback:
+      // - If we tried a `stage` fatality on a non-pit arena (e.g. Rooftop/Street), RAM stays unconfirmed ->
+      //   immediately chain into a close Brutality or Fatality before the 4s FINISH HIM window expires!
+      // - Otherwise, run a single fast retry for non-hold finishers if opponent is still dizzy.
       const midSnap = this.getRamSnapshot?.();
       if (
         !confirmed &&
@@ -405,8 +439,26 @@ export class FinisherEngine {
         midSnap?.supported &&
         isStillFinishWindow(midSnap)
       ) {
-        const retryFacesLeft = midSnap.p2FacesLeft ?? facesLeft;
-        await this.runSequence(resolveFinisherSteps(finisher.steps, retryFacesLeft));
+        if (activeFinisher.kind === "stage") {
+          const fallbackFin = pickFinisherForFighter(fighterObj, "auto", {
+            allowAnimality: Boolean(midSnap.mercyDone),
+            allowNoBlockFinishers,
+            recentKinds: this.recentKinds,
+            excludeKinds: ["stage"]
+          });
+          if (fallbackFin?.steps?.length) {
+            activeFinisher = fallbackFin;
+            const fbBand = FINISHER_RANGE_BANDS[fallbackFin.range] || null;
+            if (fbBand) await this._spaceToRangeBand(fbBand, midSnap, isStillFinishWindow);
+            const fbSnap = this.getRamSnapshot?.() || midSnap;
+            if (isStillFinishWindow(fbSnap)) {
+              await this.runSequence(resolveFinisherSteps(fallbackFin.steps, fbSnap.p2FacesLeft ?? facesLeft));
+            }
+          }
+        } else {
+          const retryFacesLeft = midSnap.p2FacesLeft ?? facesLeft;
+          await this.runSequence(resolveFinisherSteps(activeFinisher.steps, retryFacesLeft));
+        }
       }
 
       if (!confirmed) {
@@ -419,16 +471,21 @@ export class FinisherEngine {
         }
       }
 
-      this.onPushEvent?.(`finisher_${confirmed ? "confirmed" : "missed"}(${finisher.kind}:${finisher.key})`);
+      if (confirmed && activeFinisher?.kind) {
+        this.recentKinds.push(activeFinisher.kind);
+        if (this.recentKinds.length > 4) this.recentKinds.shift();
+      }
+
+      this.onPushEvent?.(`finisher_${confirmed ? "confirmed" : "missed"}(${activeFinisher.kind}:${activeFinisher.key})`);
       this.onArenaEvent?.("p2_finisher_attempt", {
         fighter: fighterObj.id,
         fighterName: fighterObj.name,
-        key: finisher.key,
-        name: finisher.nameEn,
-        nameRu: finisher.nameRu,
-        kind: finisher.kind,
-        range: finisher.range,
-        input: finisher.input,
+        key: activeFinisher.key,
+        name: activeFinisher.nameEn,
+        nameRu: activeFinisher.nameRu,
+        kind: activeFinisher.kind,
+        range: activeFinisher.range,
+        input: activeFinisher.input,
         dx: snap?.dx ?? initialVision?.dx ?? null,
         ok: confirmed,
         confirmed,

@@ -72,8 +72,8 @@ node scripts/arena_cli.mjs say --source prefrontal --topic lore \
 # Pick an exact fighter via closed-loop PS1 RAM BFS (pre-queues automatically if called before CHAR_SELECT!)
 node scripts/arena_cli.mjs pick kung_lao
 
-# Queue or fire a pro Finisher on FINISH HIM (fatality|friendship|babality|animality|stage|auto)
-node scripts/arena_cli.mjs finisher fatality --say "Watch this!"
+# Queue or fire a pro Finisher on FINISH HIM (fatality|brutality|friendship|babality|animality|stage|auto)
+node scripts/arena_cli.mjs finisher brutality --say "Watch this!"
 
 # Hot-load or save a persistent per-fighter JS motor engram (`live_state/policies/<fighter>.js`)
 node scripts/arena_cli.mjs policies
@@ -113,7 +113,7 @@ node scripts/arena_cli.mjs agree clear
 node scripts/arena_cli.mjs agree status
 
 # Send any raw Local Agent Bridge command (claim_p2, pause, set_gambit, hold_still, show_move, set_flow, tactic, load_rom)
-node scripts/arena_cli.mjs cmd '{"type":"claim_p2","autoJoinP2":true,"autoFollow":false}'
+node scripts/arena_cli.mjs cmd '{"type":"claim_p2","autoJoinP2":false,"autoFollow":false}'
 node scripts/arena_cli.mjs cmd '{"type":"pause","paused":true}'
 node scripts/arena_cli.mjs cmd '{"type":"hold_still","durationSec":14,"guard":false}'
 node scripts/arena_cli.mjs cmd '{"type":"set_gambit","validOnlyInPhase":"IN_ROUND","id":"anti_sweep_punish","durationSec":12}'

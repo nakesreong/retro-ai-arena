@@ -49,6 +49,7 @@ export { TACTIC_LABELS, MOOD_LABELS, GAMBIT_CATALOG, SPECIAL_MOVES, formatMoveIn
 // Real attacks, specials, dial-a-combos, and finishers remain non-interruptible for fair frame recovery!
 const INTERRUPTIBLE_MOVES = new Set(["advance", "retreat", "run_in", "dash_in", "step_back"]);
 const INTERRUPTIBLE_GUARD_MOVES = new Set(["block", "crouch_block"]);
+const PASSIVE_STANCES = new Set(["menu_wait", "idle", "wait", "standby"]);
 
 export class PartnerBrain {
   constructor({
@@ -65,11 +66,13 @@ export class PartnerBrain {
     onMirrorChange,
     onAgreementsChange,
     onSessionModeChange,
+    onRing1Change,
     onTowerAutoPause,
     onPickAutoPause,
     onEnsureUnpaused,
     getP1KeyLabels,
-    getRamSnapshot
+    getRamSnapshot,
+    captureFrame
   }) {
     this.onPressP2 = onPressP2;
     this.onReleaseP2 = onReleaseP2;
@@ -84,11 +87,13 @@ export class PartnerBrain {
     this.onMirrorChange = onMirrorChange;
     this.onAgreementsChange = onAgreementsChange;
     this.onSessionModeChange = onSessionModeChange;
+    this.onRing1Change = onRing1Change || null;
     this.onTowerAutoPause = onTowerAutoPause;
     this.onPickAutoPause = onPickAutoPause;
     this.onEnsureUnpaused = onEnsureUnpaused;
     this.getP1KeyLabels = getP1KeyLabels;
     this.getRamSnapshot = getRamSnapshot;
+    this.captureFrame = captureFrame || null;
 
     this.enabled = true;
     this.sessionMode = "fighting_2p"; // "fighting_2p" | "coop_2p" | "freehand" (bidirectional P1 & P2 switchable!)
@@ -152,6 +157,7 @@ export class PartnerBrain {
       getRamSnapshot: () => this.getRamSnapshot?.() || null,
       getSessionMode: () => this.sessionMode,
       getCortexProvider: () => this.cortexProvider,
+      getPaused: () => Boolean(this.paused),
       pressStartP2: () => this.pressStartP2(),
       runSequence: (steps) => this.runSequence(steps),
       randomPickFighterP2: (opts) => this.randomPickFighterP2(opts),
@@ -183,7 +189,17 @@ export class PartnerBrain {
     this.cortexProvider = "agent";
     this.ring1TacticsEnabled = false;
     this.lastRing1Signal = null;
+    this.lastRing1Vision = null;
     this.nextRing1At = 0;
+    this.nextRing1VisionAt = 0;
+    this._ring1WatchdogInFlight = false;
+    this._lastWatchdogStartAt = 0;
+    this._lastWatchdogUnpauseAt = 0;
+    this._consecutiveWatchdogRespawns = 0;
+    this._watchdogStuckEmitted = false;
+    this._lastRing1EventAt = 0;
+    this._lastPolicyNumbForRing1 = false;
+    this.paused = false;
     this.apiKey = "";
     this.customEndpoint = "";
     this.customModel = "";
@@ -542,10 +558,24 @@ export class PartnerBrain {
     this.p1ActiveInSession = false;
     this.holdStillUntil = 0;
     this.holdStillGuard = false;
-    const roster = getRosterForRom(this.romName);
-    if (roster.length > 0 && !roster.some((f) => f.id === this.p1FighterId)) {
-      this.p1FighterId = roster[0].id;
-      this.p1Fighter = roster[0].name;
+    this.lastRing1Signal = null;
+    this.lastRing1Vision = null;
+    this._lastWatchdogStartAt = 0;
+    this._lastWatchdogUnpauseAt = 0;
+    this._consecutiveWatchdogRespawns = 0;
+    this._watchdogStuckEmitted = false;
+    this.paused = false;
+    if (isFightingMode(detectedMode)) {
+      const roster = getRosterForRom(this.romName);
+      if (roster.length > 0 && !roster.some((f) => f.id === this.p1FighterId)) {
+        this.p1FighterId = roster[0].id;
+        this.p1Fighter = roster[0].name;
+      }
+    } else {
+      // Non-fighting ROM (Metal Slug X, Diablo, RE2, etc.): clear fighting roster identity so replays/telemetry
+      // NEVER carry phantom "kung_lao" metadata!
+      this.p1FighterId = null;
+      this.p1Fighter = null;
     }
     this.p2FighterId = null;
     this.p2Fighter = null;
@@ -566,6 +596,19 @@ export class PartnerBrain {
   setEnabled(flag) {
     this.enabled = Boolean(flag);
     if (!this.enabled) this.releaseAll();
+  }
+
+  setPaused(flag) {
+    const next = Boolean(flag);
+    if (this.paused === next) return;
+    this.paused = next;
+    if (next) {
+      this.releaseAll();
+    } else {
+      this._consecutiveWatchdogRespawns = 0;
+      this._watchdogStuckEmitted = false;
+      this.menuCopilot.onUnpaused?.();
+    }
   }
 
   setDifficulty(diff) {
@@ -764,10 +807,22 @@ export class PartnerBrain {
         if (rp) entryPreserveRp.add(rp);
       }
     }
-    const wasHoldingPad = this.heldP2.size > 0 || this.policyHeld.size > 0;
+    const prevHeldSet = new Set([...this.heldP2, ...this.policyHeld]);
+    const wasHoldingPad = prevHeldSet.size > 0;
+    const step0Rps = Array.isArray(steps?.[0]?.hold)
+      ? steps[0].hold.map((a) => this._actionToRp(a)).filter(Boolean)
+      : [];
+    const DIR_RPS = new Set(["left", "right", "up", "down"]);
+    const step0OverlapsHeld = step0Rps.some((rp) => prevHeldSet.has(rp));
+    const heldHasDir = Array.from(prevHeldSet).some((rp) => DIR_RPS.has(rp));
+    const step0HasDir = step0Rps.some((rp) => DIR_RPS.has(rp));
+    // v38.9 Neon VBlank Fix: never skip the 34ms neutral rising-edge guard when transitioning from held BACK
+    // or FWD+RUN into a directional special (e.g. kabal_plasma `← ← HP` or kabal_saw `← ← ← RUN`)!
     const onlyHeldMovementOrAtk =
       wasHoldingPad &&
-      Array.from(this.heldP2).every((rp) => {
+      !step0OverlapsHeld &&
+      !(heldHasDir && step0HasDir) &&
+      Array.from(prevHeldSet).every((rp) => {
         const blkRp = this._actionToRp("BLK");
         const downRp = this._actionToRp("DOWN");
         return rp !== blkRp && rp !== downRp;
@@ -899,6 +954,69 @@ export class PartnerBrain {
     }
   }
 
+  _resolveDialComboSteps(comboSteps, facesLeft = true) {
+    const fwd = facesLeft ? "LEFT" : "RIGHT";
+    const back = facesLeft ? "RIGHT" : "LEFT";
+    const list = Array.isArray(comboSteps) ? comboSteps : [];
+    return list.map((s, idx) => {
+      const isLast = idx === list.length - 1;
+      const nextHold = idx + 1 < list.length ? list[idx + 1]?.hold || [] : [];
+      const curHold = s.hold || [];
+      const repeats = nextHold.some((b) => curHold.includes(b));
+      return {
+        hold: curHold.map((t) => (t === "FWD" ? fwd : t === "BACK" ? back : t)),
+        ms: isLast ? 90 : 56,
+        ...(isLast ? {} : { gap: repeats ? 34 : 24 })
+      };
+    });
+  }
+
+  _pickFighterCombo(query = "best") {
+    const combos = this.getP2RunnableCombos();
+    if (!combos.length) return null;
+    const q = String(query || "best").trim().toLowerCase();
+    if (q === "best" || q === "longest") {
+      return [...combos].sort((a, b) => b.steps.length - a.steps.length)[0];
+    }
+    if (q === "random" || q === "mix") {
+      return combos[Math.floor(Math.random() * combos.length)];
+    }
+    const idxNum = Number(q);
+    if (Number.isInteger(idxNum) && idxNum >= 0 && idxNum < combos.length) {
+      return combos[idxNum];
+    }
+    return (
+      combos.find((c) => c.key?.toLowerCase() === q || c.name?.toLowerCase().includes(q)) ||
+      combos[0]
+    );
+  }
+
+  async performFighterCombo(query = "best", facesLeft = true, { withRunIn = false, hitConfirm = false } = {}) {
+    const combo = this._pickFighterCombo(query);
+    if (!combo?.steps?.length) return false;
+    const fwd = facesLeft ? "LEFT" : "RIGHT";
+    const resolved = this._resolveDialComboSteps(combo.steps, facesLeft);
+    this.lastMove = `combo:${combo.key || combo.name}`;
+
+    if (hitConfirm && resolved.length >= 3) {
+      const starter = resolved.slice(0, 2);
+      const confirmSteps = resolved.slice(2);
+      return this.runSequence(starter, {
+        confirmSteps,
+        onBlockSteps: [{ hold: [fwd, "LP"], ms: 105 }],
+        confirmWindowMs: 85
+      });
+    }
+
+    const fullSteps = withRunIn
+      ? [{ hold: [fwd, "RUN"], ms: 165, gap: 18 }, ...resolved]
+      : resolved;
+    return this.runSequence(fullSteps, {
+      rangeGuard: withRunIn ? { maxDx: 88 } : null,
+      whiffAbort: fullSteps.length >= 3 ? { minAttacks: 2, maxDx: 94 } : null
+    });
+  }
+
   async performMacro(move, facesLeft = true) {
     this.lastMove = move;
     let rangeGuard = null;
@@ -911,7 +1029,12 @@ export class PartnerBrain {
     } else if (move === "combo") {
       whiffAbort = { minAttacks: 2, maxDx: 94 };
     }
+    // Fighter-authentic dial-a-combos (v38.9): automatically execute the active P2 fighter's REAL
+    // movelist dial-a-combo (4-7 hits!) on hit_confirm_combo / combo / run_in_combo instead of a generic 4-hit chain!
     if (move === "hit_confirm_combo") {
+      if (this.getP2RunnableCombos().length > 0) {
+        return this.performFighterCombo("best", facesLeft, { hitConfirm: true });
+      }
       const fwd = facesLeft ? "LEFT" : "RIGHT";
       const back = facesLeft ? "RIGHT" : "LEFT";
       return this.runSequence(buildMacroSteps(move, facesLeft), {
@@ -923,6 +1046,9 @@ export class PartnerBrain {
         onBlockSteps: [{ hold: [fwd, "LP"], ms: 105 }],
         confirmWindowMs: 85
       });
+    }
+    if ((move === "combo" || move === "run_in_combo") && this.getP2RunnableCombos().length > 0) {
+      return this.performFighterCombo("mix", facesLeft, { withRunIn: move === "run_in_combo" });
     }
     return this.runSequence(buildMacroSteps(move, facesLeft), {
       interruptible: INTERRUPTIBLE_MOVES.has(move),
@@ -1000,7 +1126,7 @@ export class PartnerBrain {
     if (!fighter) return [];
     return (fighter.combos || [])
       .filter((m) => Array.isArray(m.steps) && m.steps.length >= 2)
-      .map((m) => ({ name: m.nameEn || m.key || "combo", steps: m.steps }));
+      .map((m) => ({ key: m.key || null, name: m.nameEn || m.key || "combo", steps: m.steps }));
   }
 
   getMirrorStatus() {
@@ -1019,6 +1145,39 @@ export class PartnerBrain {
       else if (item.kind === "block") out.blocks++;
     }
     return out;
+  }
+
+  // Zero-latency (0.05ms) local RAM pattern classifier for fighting games — replaces wasteful 2s cloud polling!
+  getP1Pattern(vision = null) {
+    const h3 = this.getInRoundHabits3s();
+    const h10 = this.lastTelemetry?.p1Habits10s || {};
+    const projActive = Boolean(
+      vision?.p1ActionInfo?.isProjectile ||
+      (vision?.p1RecentProjectileMs !== null && vision?.p1RecentProjectileMs !== undefined && vision.p1RecentProjectileMs < 900)
+    );
+    let tag = "neutral";
+    if (h3.jumps >= 2 || (h10.jumps || 0) >= 3) {
+      tag = "jump_spam";
+    } else if ((h3.specials >= 2 && (vision?.distance !== "close" || projActive)) || (projActive && h3.specials >= 1)) {
+      tag = "projectile_spam";
+    } else if (h3.sweeps >= 2 || (h10.sweeps || 0) >= 3) {
+      tag = "sweep_spam";
+    } else if (h3.throws >= 2) {
+      tag = "throw_spam";
+    } else if (h3.blocks >= 3 || (this.lastTelemetry?.p1Stats?.blockRatio ?? 0) >= 0.45) {
+      tag = "turtle_block";
+    } else if (vision?.distance === "close" && (this.consecutiveHitsTaken >= 2 || h3.specials >= 2)) {
+      tag = "rush_pressure";
+    }
+    return {
+      tag,
+      jumps3s: h3.jumps,
+      sweeps3s: h3.sweeps,
+      specials3s: h3.specials,
+      throws3s: h3.throws,
+      blocks3s: h3.blocks,
+      projActive
+    };
   }
 
   finalizePlayerRoundObservation(meta = {}) {
@@ -1068,6 +1227,10 @@ export class PartnerBrain {
       }
       if (decision.action.startsWith("special:")) {
         this.performSpecial(decision.action.slice("special:".length), vision.p2FacesLeft);
+        return true;
+      }
+      if (decision.action.startsWith("combo:")) {
+        this.performFighterCombo(decision.action.slice("combo:".length) || "best", vision.p2FacesLeft);
         return true;
       }
       this.performMacro(decision.action, vision.p2FacesLeft);
@@ -1206,7 +1369,7 @@ export class PartnerBrain {
     if (prevTelemetry) this.lastTelemetry = prevTelemetry;
     const now = performance.now();
 
-    // Universal Co-op / Freehand Console Mode (v27.0):
+    // Universal Co-op / Freehand Console Mode (v27.0 -> v38.9 Ring 1 Vision Watchdog):
     // Bypass fighting-only inMatch/HP/Finisher/Gambit rails so P2 has full console symmetry
     // in Metal Slug X, PS1 Diablo, TMNT, Streets of Rage, or arbitrary RetroPad games!
     if (!isFightingMode(this.sessionMode)) {
@@ -1218,6 +1381,10 @@ export class PartnerBrain {
         if (this.heldP2.size > 0 || this.policyHeld.size > 0 || this.macroBusy) this.releaseAll();
         return;
       }
+      // Autonomous Ring 1 Vision Watchdog (3.8s cadence = ~15.8 RPM, safely within Free Tier 24 RPM):
+      // Gives RAM-free co-op games live HUD proprioception (P2 PRESS START / CONTINUE? / PAUSE / BOSS)!
+      this._maybeRunCoopRing1Watchdog(vision, now);
+
       if (now < this.manualPadOverrideUntil) return;
       if (this.macroBusy || now < this.nextThinkAt) return;
       if (this.policyRuntime.isActive()) {
@@ -1230,7 +1397,8 @@ export class PartnerBrain {
             p2Id: this.p2FighterId,
             p2Name: this.p2Fighter,
             specials: [],
-            agreements: this.getAgreementsSnapshot()
+            agreements: this.getAgreementsSnapshot(),
+            ring1Vision: this.lastRing1Vision
           }
         );
         const decision = this._filterPolicyDecisionByAgreements(rawDecision, vision);
@@ -1386,14 +1554,42 @@ export class PartnerBrain {
       this._runCortex(vision);
     }
 
+    // Event-Driven Ring 1 in MKT (v38.9 Neon fix):
+    // Never waste 30 RPM polling cloud every 2s when 20ms RAM + local getP1Pattern() already cover reflexes!
+    // Fire strategically on muscleNumb rising edge (>=3.5s cd), pressure spike (>=5s cd), or low 9s cadence (~6.6 RPM max),
+    // and NEVER during KO / FINISH HIM / ROUND_VICTORY!
+    const roundLiveForRing1 =
+      vision.p1Hp > 0 &&
+      vision.p2Hp > 0 &&
+      vision.ramScreen !== "ROUND_OVER" &&
+      vision.ramScreen !== "ROUND_VICTORY";
     if (
       this.ring1TacticsEnabled &&
       this.cortexProvider === "agent" &&
       !this.isHoldingStill() &&
-      now >= this.nextRing1At
+      roundLiveForRing1
     ) {
-      this.nextRing1At = now + 2000;
-      this._runRing1Assist(vision);
+      const propSnap = this.policyRuntime.isActive() ? this.policyRuntime.getStatus()?.proprioception : null;
+      const numbNow = Boolean(propSnap?.muscleNumb);
+      const numbRising = numbNow && !this._lastPolicyNumbForRing1;
+      this._lastPolicyNumbForRing1 = numbNow;
+
+      let triggerReason = null;
+      if (numbRising && now - this._lastRing1EventAt >= 3500) {
+        triggerReason = "policy_numb";
+      } else if ((this.consecutiveHitsTaken >= 3 || vision.p2Hp <= 32) && now - this._lastRing1EventAt >= 5000) {
+        triggerReason = "pressure_spike";
+      } else if (now >= this.nextRing1At) {
+        triggerReason = "strategic_cadence";
+      }
+
+      if (triggerReason) {
+        this._lastRing1EventAt = now;
+        this.nextRing1At = now + 9000;
+        this._runRing1Assist(vision, triggerReason);
+      }
+    } else {
+      this._lastPolicyNumbForRing1 = false;
     }
 
     if (!this.enabled) return;
@@ -1501,6 +1697,7 @@ export class PartnerBrain {
         {
           ...mirrorFighterMeta,
           p1Habits3s: this.getInRoundHabits3s(),
+          p1Pattern: this.getP1Pattern(vision),
           ring1Signal: this.lastRing1Signal,
           mirrorProfile: this.playerMirror.profile,
           opponentMirror: this.playerMirror.opponentProfile,
@@ -1950,9 +2147,11 @@ export class PartnerBrain {
     }
   }
 
-  async _runRing1Assist(vision) {
+  async _runRing1Assist(vision, triggerReason = "strategic_cadence") {
     if (!vision || !vision.inMatch) return;
     const tel = this.lastTelemetry;
+    const polStatus = this.policyRuntime.isActive() ? this.policyRuntime.getStatus() : null;
+    const p1Pattern = this.getP1Pattern(vision);
     try {
       const resp = await fetch("/api/decision/tactics", {
         method: "POST",
@@ -1975,7 +2174,10 @@ export class PartnerBrain {
           p1Stats: tel?.p1Stats || null,
           p1Habits10s: tel?.p1Habits10s || null,
           p1Habits3s: this.getInRoundHabits3s(),
-          event: this.recentEvents.at(-1) || "ring1_tick"
+          p1Pattern: p1Pattern.tag,
+          activeStance: polStatus?.stance || null,
+          policyNumb: Boolean(polStatus?.proprioception?.muscleNumb),
+          event: `${triggerReason}:${this.recentEvents.at(-1) || "ring1_tick"}`
         })
       });
       if (!resp.ok) return;
@@ -1983,6 +2185,7 @@ export class PartnerBrain {
       if (!data || !data.ok) return;
       this.lastRing1Signal = {
         at: Date.now(),
+        triggerReason,
         latencyMs: data.latencyMs,
         tactic: data.tactic,
         tacticConfidence: data.tacticConfidence,
@@ -2003,6 +2206,134 @@ export class PartnerBrain {
       }
     } catch {
       // Non-blocking RTOS Ring 1: silently keep Ring 0 running on any transient error
+    }
+  }
+
+  _handleCoopRing1VisionResult(data, now = performance.now()) {
+    if (this.paused || !data || !data.ok || !data.summary) return null;
+    const s = data.summary;
+    const p2StartProb = Number(s.p2_press_start_visible?.prob ?? 0);
+    const p2ContProb = Number(s.p2_continue_visible?.prob ?? 0);
+    const pausedProb = Number(s.is_paused_overlay?.prob ?? 0);
+    const bossProb = Number(s.boss_active?.prob ?? 0);
+    const parsed = {
+      at: Date.now(),
+      latencyMs: data.latencyMs ?? null,
+      screenMode: s.screen_mode?.choice || null,
+      screenModeConfidence: s.screen_mode?.confidence ?? 0,
+      inCombat: Boolean(s.in_combat?.value),
+      enemyNearby: Boolean(s.enemy_nearby?.value),
+      playerDanger: Number(s.player_danger?.score ?? 0),
+      suggestedPace: s.suggested_pace?.choice || null,
+      p2PressStartVisible: p2StartProb >= 0.72,
+      p2ContinueVisible: p2ContProb >= 0.72,
+      isPausedOverlay: pausedProb >= 0.78,
+      bossActive: bossProb >= 0.72,
+      probs: {
+        p2PressStart: p2StartProb,
+        p2Continue: p2ContProb,
+        isPausedOverlay: pausedProb,
+        bossActive: bossProb
+      }
+    };
+    this.lastRing1Vision = parsed;
+
+    // Autonomous Co-op Watchdog Reflex 1: Respawn / Continue P2 automatically (zero 32s ghost-play!)
+    // Includes a stuck-frame circuit breaker: if 2 consecutive START attempts within 35s fail to clear
+    // CONTINUE? / PRESS START (e.g., frozen emulator frame), halt START spam and emit `ring1_watchdog_stuck_frame`.
+    const needsP2Start = parsed.p2PressStartVisible || parsed.p2ContinueVisible;
+    if (!needsP2Start) {
+      this._consecutiveWatchdogRespawns = 0;
+      this._watchdogStuckEmitted = false;
+    } else if (
+      !parsed.isPausedOverlay &&
+      this.enabled &&
+      !this.isHoldingStill() &&
+      now - this._lastWatchdogStartAt >= 6500
+    ) {
+      if (this._lastWatchdogStartAt > 0 && now - this._lastWatchdogStartAt > 35000) {
+        this._consecutiveWatchdogRespawns = 0;
+        this._watchdogStuckEmitted = false;
+      }
+      if (this._consecutiveWatchdogRespawns >= 2) {
+        if (!this._watchdogStuckEmitted) {
+          this._watchdogStuckEmitted = true;
+          this._pushEvent("ring1_watchdog_stuck_frame");
+          this.onArenaEvent?.("ring1_watchdog_stuck_frame", {
+            romName: this.romName || null,
+            attempts: this._consecutiveWatchdogRespawns,
+            p2PressStartProb: p2StartProb,
+            p2ContinueProb: p2ContProb,
+            latencyMs: parsed.latencyMs
+          });
+        }
+        return parsed;
+      }
+      this._consecutiveWatchdogRespawns++;
+      this._lastWatchdogStartAt = now;
+      this.releaseAll();
+      this.pressStartP2();
+      this._pushEvent("ring1_watchdog_respawn");
+      this.onArenaEvent?.("ring1_watchdog_respawn", {
+        romName: this.romName || null,
+        attempt: this._consecutiveWatchdogRespawns,
+        p2PressStartProb: p2StartProb,
+        p2ContinueProb: p2ContProb,
+        latencyMs: parsed.latencyMs
+      });
+      return parsed;
+    }
+
+    // Autonomous Co-op Watchdog Reflex 2: Reafference auto-unpause if our recent START accidentally paused the game!
+    if (
+      parsed.isPausedOverlay &&
+      this._lastWatchdogStartAt > 0 &&
+      now - this._lastWatchdogStartAt <= 9000 &&
+      now - this._lastWatchdogUnpauseAt >= 8000 &&
+      this.enabled &&
+      !this.isHoldingStill()
+    ) {
+      this._lastWatchdogUnpauseAt = now;
+      this.releaseAll();
+      this.pressStartP2();
+      this._pushEvent("ring1_watchdog_unpause");
+      this.onArenaEvent?.("ring1_watchdog_unpause", {
+        romName: this.romName || null,
+        pausedProb,
+        latencyMs: parsed.latencyMs
+      });
+    }
+    return parsed;
+  }
+
+  async _maybeRunCoopRing1Watchdog(vision, now = performance.now()) {
+    if (this.paused || vision?.paused) return;
+    if (!this.ring1TacticsEnabled || !this.captureFrame) return;
+    if (this._ring1WatchdogInFlight || now < this.nextRing1VisionAt) return;
+    this.nextRing1VisionAt = now + 3800; // ~15.8 RPM max — safely inside Free Tier 24 RPM cap!
+
+    const dataUrl = this.captureFrame();
+    if (!dataUrl) return;
+    this._ring1WatchdogInFlight = true;
+    try {
+      const resp = await fetch("/api/decision/vision", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          auto: true,
+          preset: "universal_game",
+          resolution: "low",
+          imageBase64: dataUrl,
+          contextText: `Co-op Watchdog (${this.romName || this.system}): detect P2 PRESS START, P2 CONTINUE?, PAUSE overlay, and Boss.`
+        })
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      this._handleCoopRing1VisionResult(data, performance.now());
+    } catch {
+      // Non-blocking RTOS Watchdog: silently keep Ring 0 Wingman running on transient errors
+    } finally {
+      this._ring1WatchdogInFlight = false;
     }
   }
 
@@ -2052,15 +2383,21 @@ export class PartnerBrain {
       case "pad_press":
         if (Array.isArray(cmd.buttons) && cmd.buttons.length > 0) {
           const wantsStart = cmd.buttons.some((b) => String(b || "").trim().toUpperCase() === "START");
-          const defaultMs = wantsStart ? 220 : 120;
+          const defaultMs = wantsStart ? 240 : 120;
           const duration = Math.min(2500, Math.max(40, Number(cmd.durationMs) || defaultMs));
-          if (!isFightingMode(this.sessionMode)) {
-            this.manualPadOverrideUntil = Math.max(this.manualPadOverrideUntil, performance.now() + duration + 180);
-            if (wantsStart && this.policyHeld.size > 0) {
-              this._syncPolicyHold([]);
+          const delayMs = Math.min(1500, Math.max(0, Number(cmd.delayMs) || 0));
+          const fireTap = () => {
+            if (this.paused) return;
+            if (!isFightingMode(this.sessionMode)) {
+              this.manualPadOverrideUntil = Math.max(this.manualPadOverrideUntil, performance.now() + duration + 180);
+              if (wantsStart && this.policyHeld.size > 0) {
+                this._syncPolicyHold([]);
+              }
             }
-          }
-          this._triggerOverlayTap(cmd.buttons, duration);
+            this._triggerOverlayTap(cmd.buttons, duration);
+          };
+          if (delayMs > 0) setTimeout(fireTap, delayMs);
+          else fireTap();
         }
         break;
       case "pad_seq":
@@ -2082,6 +2419,12 @@ export class PartnerBrain {
         break;
       case "pad_hold":
         if (Array.isArray(cmd.buttons)) {
+          if (cmd.buttons.length > 0) {
+            const holdMs = Math.min(30000, Math.max(300, Number(cmd.durationMs) || 3500));
+            this.manualPadOverrideUntil = Math.max(this.manualPadOverrideUntil, performance.now() + holdMs);
+          } else {
+            this.manualPadOverrideUntil = 0;
+          }
           this._syncPolicyHold(cmd.buttons, { merge: Boolean(cmd.merge) });
         }
         break;
@@ -2098,7 +2441,11 @@ export class PartnerBrain {
             this.policyHeld.delete(rp);
             this._releaseRp(rp);
           }
+          if (this.policyHeld.size === 0 && this.heldP2.size === 0) {
+            this.manualPadOverrideUntil = 0;
+          }
         } else {
+          this.manualPadOverrideUntil = 0;
           this.releaseAll();
         }
         break;
@@ -2136,7 +2483,8 @@ export class PartnerBrain {
         break;
       case "claim_p2":
         this.setEnabled(true);
-        this.autoJoinP2 = cmd.autoJoinP2 !== undefined ? Boolean(cmd.autoJoinP2) : true;
+        // Maximum control, minimum hidden rails: Live Agent defaults to manual START/Pause (autoJoinP2=false) unless explicitly requested!
+        this.autoJoinP2 = cmd.autoJoinP2 !== undefined ? Boolean(cmd.autoJoinP2) : false;
         this.autoFollowPick = cmd.autoFollow !== undefined ? Boolean(cmd.autoFollow) : false;
         if (cmd.flow) this.setFlowMode(cmd.flow);
         if (
@@ -2164,8 +2512,12 @@ export class PartnerBrain {
       case "set_ring1":
         if (cmd.enabled !== undefined) {
           this.ring1TacticsEnabled = Boolean(cmd.enabled);
-          if (!this.ring1TacticsEnabled) this.lastRing1Signal = null;
+          if (!this.ring1TacticsEnabled) {
+            this.lastRing1Signal = null;
+            this.lastRing1Vision = null;
+          }
           this._pushEvent(`ring1(${this.ring1TacticsEnabled ? "on" : "off"})`);
+          this.onRing1Change?.(this.ring1TacticsEnabled);
         }
         if (cmd.say) this._say(String(cmd.say), true);
         break;
@@ -2262,6 +2614,14 @@ export class PartnerBrain {
       case "set_stance": {
         const res = this.policyRuntime.setStance(cmd.stance, cmd.patch || null);
         const status = this.policyRuntime.getStatus();
+        if (
+          res.ok &&
+          !cmd.keepHoldStill &&
+          !PASSIVE_STANCES.has(String(status.stance || "").trim().toLowerCase()) &&
+          this.isHoldingStill()
+        ) {
+          this.setHoldStill({ active: false });
+        }
         this.onPolicyChange?.(status);
         this._pushEvent(res.ok ? `stance(${status.stance})` : "stance_ignored");
         this.onArenaEvent?.("stance_changed", {

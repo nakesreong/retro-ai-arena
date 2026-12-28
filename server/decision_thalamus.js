@@ -197,11 +197,11 @@ const VISION_PRESETS = {
       },
       p1_locked: {
         type: "noul",
-        instructions: "Has Player 1 (left side) already locked in a fighter standing on the left?"
+        instructions: "Has Player 1 (left side) ALREADY confirmed and locked in a fighter (standing victory pose or locked frame, NOT merely a moving cursor hovering on the portrait grid)?"
       },
       p2_locked: {
         type: "noul",
-        instructions: "Has Player 2 (right side) already locked in a fighter standing on the right?"
+        instructions: "Has Player 2 (right side) ALREADY confirmed and locked in a fighter (standing victory pose or locked frame, NOT merely a moving cursor hovering on the portrait grid)?"
       },
       p2_cursor_row: {
         type: "choice",
@@ -268,6 +268,22 @@ const VISION_PRESETS = {
           confirm_menu: "Navigate or press Start/Confirm on menu.",
           wait: "Cutscene/loading — wait without spamming inputs."
         }
+      },
+      p2_press_start_visible: {
+        type: "noul",
+        instructions: "Is a 'PRESS START', 'PUSH START', or 'INSERT COIN' prompt visible specifically in the Player 2 (top-right / right side) HUD?"
+      },
+      p2_continue_visible: {
+        type: "noul",
+        instructions: "Is a Player 2 'CONTINUE?' countdown timer (numbers 9..0) visible on the right side or top-right of the screen?"
+      },
+      is_paused_overlay: {
+        type: "noul",
+        instructions: "Is the game currently paused with a darkened pause screen or a 'PAUSE' text overlay halting gameplay?"
+      },
+      boss_active: {
+        type: "noul",
+        instructions: "Is a giant boss vehicle, mechanical boss, or major stage boss currently filling a large portion of the screen?"
       }
     }
   }
@@ -592,7 +608,13 @@ class DecisionThalamus {
     }
     if (body.p1Habits3s) {
       const h3 = body.p1Habits3s;
-      lines.push(`Last3s: sweeps=${h3.sweeps ?? 0} uppercuts=${h3.uppercuts ?? 0} jumps=${h3.jumps ?? 0}`);
+      lines.push(`Last3s: sweeps=${h3.sweeps ?? 0} uppercuts=${h3.uppercuts ?? 0} jumps=${h3.jumps ?? 0} specials=${h3.specials ?? 0} blocks=${h3.blocks ?? 0}`);
+    }
+    if (body.p1Pattern) {
+      lines.push(`P1LocalPattern=${body.p1Pattern}`);
+    }
+    if (body.activeStance || body.policyNumb) {
+      lines.push(`P2Engram: stance=${body.activeStance || "default"} muscleNumb=${Boolean(body.policyNumb)}`);
     }
     if (seriesScore) {
       lines.push(`SeriesScore: P1=${seriesScore.p1 ?? 0} vs P2=${seriesScore.p2 ?? 0}`);

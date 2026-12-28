@@ -22,7 +22,8 @@ export class ReplayRecorder {
     this.preferMp4 = false; // flipped to true when server has no ffmpeg so Chrome records compact native MP4!
     this.fps = 15;
     this.bitsPerSecond = 380_000;
-    this.maxDurationMs = 95_000;
+    this.maxDurationMs = 240_000;   // 4 min cap (covers full 3-round MK sets + Fatality & Metal Slug runs)
+    this.postMatchTailMs = 10_000;  // Keep recording 10s after match-exit event so Fatalities are NEVER cut off!
 
     this.recording = false;
     this.uploading = false;
@@ -34,6 +35,8 @@ export class ReplayRecorder {
     this.lastReplay = null;
     this._maxTimer = null;
     this._stopDelayTimer = null;
+    this._pendingStopMeta = null;
+    this._pendingStopAt = 0;
   }
 
   setAutoRecordMode(mode) {
@@ -41,6 +44,42 @@ export class ReplayRecorder {
     else if (mode === false || mode === "off" || mode === "none") this.autoRecordMode = "off";
     else if (mode === "tower_only" || mode === "tower") this.autoRecordMode = "tower_only";
     return this.autoRecordMode;
+  }
+
+  setPostMatchTailMs(ms) {
+    const num = Number(ms);
+    if (Number.isFinite(num)) {
+      this.postMatchTailMs = Math.max(0, Math.min(30_000, Math.round(num)));
+    }
+    return this.postMatchTailMs;
+  }
+
+  setMaxDurationMs(ms) {
+    const num = Number(ms);
+    if (Number.isFinite(num)) {
+      this.maxDurationMs = Math.max(30_000, Math.min(600_000, Math.round(num)));
+    }
+    return this.maxDurationMs;
+  }
+
+  hasPendingStop() {
+    return Boolean(this._stopDelayTimer);
+  }
+
+  cancelPendingStop() {
+    if (!this._stopDelayTimer) return false;
+    clearTimeout(this._stopDelayTimer);
+    this._stopDelayTimer = null;
+    this._pendingStopMeta = null;
+    this._pendingStopAt = 0;
+    this.onEvent?.("replay_stop_cancelled", { recording: this.recording });
+    return true;
+  }
+
+  flushPendingStopNow(overrideMeta = null) {
+    if (!this.recording || !this._stopDelayTimer) return Promise.resolve(null);
+    const merged = { ...(this._pendingStopMeta || {}), ...(overrideMeta || {}) };
+    return this.stopAndUpload(merged);
   }
 
   shouldAutoRecord(sessionMode) {
@@ -85,15 +124,22 @@ export class ReplayRecorder {
       clearTimeout(this._stopDelayTimer);
       this._stopDelayTimer = null;
     }
+    this._pendingStopMeta = null;
+    this._pendingStopAt = 0;
+  }
+
+  _stopMediaStream(stream) {
+    if (!stream) return;
+    try {
+      for (const track of stream.getTracks()) track.stop();
+    } catch {
+      // Ignore track stop errors
+    }
   }
 
   _releaseStream() {
     if (this.stream) {
-      try {
-        for (const track of this.stream.getTracks()) track.stop();
-      } catch {
-        // Ignore track stop errors
-      }
+      this._stopMediaStream(this.stream);
       this.stream = null;
     }
   }
@@ -113,13 +159,15 @@ export class ReplayRecorder {
         : { videoBitsPerSecond: this.bitsPerSecond };
       const recorder = new MediaRecorder(stream, opts);
 
+      const sessionChunks = [];
       this.stream = stream;
       this.mediaRecorder = recorder;
-      this.chunks = [];
+      this.chunks = sessionChunks;
       this.startedAt = Date.now();
       this.meta = {
         p1Fighter: meta.p1Fighter || null,
         p2Fighter: meta.p2Fighter || null,
+        fightersLocked: false,
         sessionMode: meta.sessionMode || "fighting_2p",
         matchMode: meta.matchMode || null,
         romName: meta.romName || null,
@@ -130,17 +178,20 @@ export class ReplayRecorder {
       this.recording = true;
 
       recorder.ondataavailable = (ev) => {
-        if (ev?.data && ev.data.size > 0) this.chunks.push(ev.data);
+        if (ev?.data && ev.data.size > 0) sessionChunks.push(ev.data);
       };
       recorder.onerror = (ev) => {
         this.onError?.(ev?.error?.message || "MediaRecorder error");
-        this.abort();
+        if (this.mediaRecorder === recorder) this.abort();
       };
 
+      const effectiveMaxMs = Number.isFinite(Number(meta.maxDurationMs))
+        ? Math.max(30_000, Math.min(600_000, Math.round(Number(meta.maxDurationMs))))
+        : this.maxDurationMs;
       recorder.start(1000);
       this._maxTimer = setTimeout(() => {
         this.stopAndUpload({ reason: "max_duration_cap" }).catch(() => {});
-      }, this.maxDurationMs);
+      }, effectiveMaxMs);
 
       this.onEvent?.("replay_recording_started", {
         p1Fighter: this.meta.p1Fighter,
@@ -159,32 +210,64 @@ export class ReplayRecorder {
 
   noteMatchMetadata(patch = {}) {
     if (!this.recording || !this.meta) return;
-    if (patch.p1Fighter) this.meta.p1Fighter = patch.p1Fighter;
-    if (patch.p2Fighter) this.meta.p2Fighter = patch.p2Fighter;
-    if (patch.matchMode) this.meta.matchMode = patch.matchMode;
-    if (patch.outcome) this.meta.outcome = patch.outcome;
+    if (patch.outcome) {
+      this.meta.outcome = patch.outcome;
+      if (patch.outcome === "win" || patch.outcome === "loss") {
+        this.meta.fightersLocked = true;
+      }
+    }
+    if (patch.lockFighters) this.meta.fightersLocked = true;
+    // Never overwrite fighter names after match outcome is locked or during post-match Fatality/menu tail
+    // (e.g., Noob Saibot Fatality temporarily overwriting P1's RAM char slot before CONTINUE!).
+    const canUpdateFighters = !this.meta.fightersLocked && !this.hasPendingStop();
+    if (patch.p1Fighter && (canUpdateFighters || !this.meta.p1Fighter)) {
+      this.meta.p1Fighter = patch.p1Fighter;
+    }
+    if (patch.p2Fighter && (canUpdateFighters || !this.meta.p2Fighter)) {
+      this.meta.p2Fighter = patch.p2Fighter;
+    }
+    if (patch.matchMode && canUpdateFighters) this.meta.matchMode = patch.matchMode;
     if (patch.p1Hp !== undefined) this.meta.p1Hp = patch.p1Hp;
     if (patch.p2Hp !== undefined) this.meta.p2Hp = patch.p2Hp;
   }
 
-  scheduleStopAndUpload(delayMs = 900, extraMeta = {}) {
-    if (!this.recording) return;
-    if (this._stopDelayTimer) clearTimeout(this._stopDelayTimer);
-    this._stopDelayTimer = setTimeout(() => {
-      this._stopDelayTimer = null;
+  scheduleStopAndUpload(delayMs = this.postMatchTailMs, extraMeta = {}) {
+    if (!this.recording) return false;
+    const waitMs = Number.isFinite(Number(delayMs)) ? Math.max(0, Math.round(Number(delayMs))) : this.postMatchTailMs;
+    if (waitMs <= 0) {
       this.stopAndUpload(extraMeta).catch(() => {});
-    }, Math.max(0, delayMs));
+      return true;
+    }
+    if (this._stopDelayTimer) clearTimeout(this._stopDelayTimer);
+    this._pendingStopMeta = { ...(this._pendingStopMeta || {}), ...(extraMeta || {}) };
+    this._pendingStopAt = Date.now() + waitMs;
+    this.onEvent?.("replay_stop_scheduled", {
+      delayMs: waitMs,
+      reason: this._pendingStopMeta.reason || null,
+      outcome: this._pendingStopMeta.outcome || this.meta?.outcome || null
+    });
+    this._stopDelayTimer = setTimeout(() => {
+      const pendingMeta = this._pendingStopMeta || {};
+      this._stopDelayTimer = null;
+      this._pendingStopMeta = null;
+      this._pendingStopAt = 0;
+      this.stopAndUpload(pendingMeta).catch(() => {});
+    }, waitMs);
+    return true;
   }
 
   async stopAndUpload(extraMeta = {}) {
+    const inheritedPending = this._pendingStopMeta || {};
     this._clearTimers();
     if (!this.recording || !this.mediaRecorder) return null;
 
     const recorder = this.mediaRecorder;
+    const streamToClose = this.stream;
     const chunks = this.chunks;
     const durationSec = Number(Math.max(0, (Date.now() - this.startedAt) / 1000).toFixed(1));
     const finalMeta = {
       ...(this.meta || {}),
+      ...inheritedPending,
       ...extraMeta,
       durationSec,
       endedAt: new Date().toISOString()
@@ -192,6 +275,7 @@ export class ReplayRecorder {
 
     this.recording = false;
     this.mediaRecorder = null;
+    this.stream = null;
     this.chunks = [];
     this.meta = null;
 
@@ -200,7 +284,7 @@ export class ReplayRecorder {
       const done = () => {
         if (settled) return;
         settled = true;
-        this._releaseStream();
+        this._stopMediaStream(streamToClose);
         const type = finalMeta.mimeType || recorder.mimeType || "video/webm";
         resolve(new Blob(chunks, { type }));
       };
@@ -265,7 +349,11 @@ export class ReplayRecorder {
   getStatus() {
     return {
       autoRecordMode: this.autoRecordMode,
+      postMatchTailMs: this.postMatchTailMs,
+      maxDurationMs: this.maxDurationMs,
       recording: this.recording,
+      pendingStop: Boolean(this._stopDelayTimer),
+      pendingStopRemainingMs: this._stopDelayTimer ? Math.max(0, this._pendingStopAt - Date.now()) : 0,
       uploading: this.uploading,
       lastReplay: this.lastReplay
     };

@@ -147,23 +147,88 @@ export class MenuCopilot {
     }, Math.max(120, delayMs));
   }
 
+  onUnpaused() {
+    if (!this.hooks.getEnabled()) return;
+    const ram = this.hooks.getRamSnapshot?.();
+    if (!ram?.supported) return;
+    if (ram.screen === "CHAR_SELECT" && this.pendingFighter && !this.pickInFlight && !this.agentPickedInCurrentSelect) {
+      this.schedulePendingPick(260);
+      return;
+    }
+    // Only auto-pulse CONTINUE in standalone/offline mode (or if autoJoinP2 is explicitly enabled).
+    // In Live Agent mode with autoJoinP2=false, the agent owns START & Pause directly with zero hidden rails!
+    if (
+      ram.screen === "CONTINUE" &&
+      this.hooks.getAutoJoin() &&
+      this.hooks.getCortexProvider?.() !== "agent" &&
+      this.hooks.getPhase() === "OUT_OF_MATCH" &&
+      ram.p1Human &&
+      !ram.p2Human &&
+      !this._continueTimer
+    ) {
+      this._startContinuePulseLoop({ initialDelayMs: 280, maxAttempts: 12 });
+    }
+  }
+
+  _startContinuePulseLoop({ initialDelayMs = 1100, intervalMs = 1400, maxAttempts = 12 } = {}) {
+    this.clearTimers();
+    this.state = "POST_MATCH_CONTINUE";
+    const fireContinuePulse = async (attempt) => {
+      this._continueTimer = null;
+      if (!this.hooks.getEnabled() || !this.hooks.getAutoJoin()) return;
+      if (this.hooks.getPhase() !== "OUT_OF_MATCH") return;
+      const snap = this.hooks.getRamSnapshot?.();
+      const curScreen = snap?.screen || this.hooks.getRamScreen?.();
+      if (snap?.p2Human) {
+        this.state = "WAIT_P1_PICK";
+        return;
+      }
+      if (curScreen && curScreen !== "CONTINUE" && curScreen !== "CHAR_SELECT") return;
+      // If emulator is currently paused (e.g., Player 1 manually paused), hold our pulse counter without wasting attempts!
+      if (this.hooks.getPaused?.()) {
+        this._continueTimer = setTimeout(() => fireContinuePulse(attempt), 700);
+        return;
+      }
+      await this.hooks.pressStartP2();
+      this.p2AutoJoinedAt = performance.now();
+      this.hooks.onEvent?.("auto_p2_continue", { pulse: attempt, reason: "ram_continue_screen" });
+      if (attempt < maxAttempts) {
+        this._continueTimer = setTimeout(() => fireContinuePulse(attempt + 1), intervalMs);
+      } else {
+        this.state = "WAIT_P1_PICK";
+      }
+    };
+    this._continueTimer = setTimeout(() => fireContinuePulse(1), initialDelayMs);
+  }
+
   // Closed-loop RAM-guided fighter picker for PS1 Mortal Kombat Trilogy!
-  // Prefrontal thinks "I want Rain" -> sends {"type":"pick_fighter","fighter":"rain","pauseOnRound":true}
-  // If CHAR_SELECT is not open yet, queues pendingFighter and fires automatically the moment CHAR_SELECT opens.
-  // On CHAR_SELECT: steps P2 cursor along shortest BFS path with anti-overshoot pulse, verifies settled RAM ID, and confirms!
+  // Zero hidden side-effects: pick NEVER silently unpauses the emulator or steals START in PvP!
+  // If paused or CHAR_SELECT is not open yet, cleanly queues `pendingFighter` and waits for explicit resume / CHAR_SELECT.
   async pickFighterByRam(targetQuery, { pauseOnRound = false } = {}) {
     const query = String(targetQuery || "").trim();
     if (!query) return { ok: false, reason: "empty_target" };
     if (pauseOnRound) this.pauseOnNextRoundIntro = true;
 
-    // Cancel any pending CONTINUE auto-pause and seamlessly resume if TowerMenuPilot paused between runs!
+    // Cancel any pending Tower CONTINUE auto-pause timer, but NEVER auto-unpause the emulator behind the agent's back!
     if (this._autoPauseTimer) {
       clearTimeout(this._autoPauseTimer);
       this._autoPauseTimer = null;
     }
-    const wasPaused = Boolean(this.hooks.onEnsureUnpaused?.());
-    if (wasPaused) {
-      await new Promise((r) => setTimeout(r, 160));
+    if (this.hooks.getPaused?.()) {
+      this.pendingFighter = query;
+      const ramPaused = this.hooks.getRamSnapshot?.();
+      this.hooks.onEvent?.("ram_p2_pick_queued", {
+        target: query,
+        screen: ramPaused?.screen || null,
+        paused: true,
+        waitingForUnpause: true
+      });
+      return {
+        ok: true,
+        mode: "queued_while_paused",
+        fighter: query,
+        screen: ramPaused?.screen || null
+      };
     }
 
     const ram0 = this.hooks.getRamSnapshot?.();
@@ -174,8 +239,9 @@ export class MenuCopilot {
       return { ok: true, mode: "fallback_random" };
     }
 
-    // If we aren't on CHAR_SELECT yet (e.g. POST_MATCH_MENU, CONTINUE, MODE_SELECT, STORY_DEMO, or mid-match),
-    // queue the pick so the millisecond CHAR_SELECT opens we walk straight to the target fighter!
+    // If we aren't on CHAR_SELECT yet, queue the pick cleanly.
+    // In `fighting_2p` Live Agent mode, do NOT secretly fire START as a side-effect of `pick` —
+    // keep START explicit (only `tower_solo` autonomous dojo advances menus automatically).
     if (ram0.screen !== "CHAR_SELECT") {
       this.pendingFighter = query;
       if (this._followTimer) {
@@ -189,20 +255,11 @@ export class MenuCopilot {
         ram0.screen === "MODE_SELECT" ||
         ram0.screen === "STORY_DEMO" ||
         ram0.screen === "GAME_OVER" ||
-        (isTowerSolo && ram0.screen === "POST_MATCH_MENU");
-      if (
-        enterableMenu &&
-        !ram0.inMatch &&
-        (!ram0.p2Human ||
-          ram0.screen === "CONTINUE" ||
-          ram0.screen === "MODE_SELECT" ||
-          ram0.screen === "STORY_DEMO" ||
-          (isTowerSolo && ram0.screen === "POST_MATCH_MENU"))
-      ) {
+        ram0.screen === "POST_MATCH_MENU";
+      if (isTowerSolo && enterableMenu && !ram0.inMatch) {
         this.lastRamContinuePulseAt = performance.now();
         this.lastRamContinueScreen = ram0.screen;
-        if (isTowerSolo && ram0.screen === "POST_MATCH_MENU") {
-          // 4-cube main menu (`gstate = 0x14`) enters Character Select on LP (Cross) in PS1 MKT!
+        if (ram0.screen === "POST_MATCH_MENU") {
           await this.hooks.runSequence([
             { hold: ["LP"], ms: 160, gap: 110 },
             { hold: ["HP"], ms: 120, gap: 80 }
@@ -439,33 +496,12 @@ export class MenuCopilot {
         return;
       }
       // Instant RAM-verified Continue window (PS1 MKT gstate=0x03 or 0x0B):
-      // Re-join 2P cleanly after fade-in (850ms) and verify/retry up to 3 pulses so CPU never steals 2P!
+      // PS1 CD-ROM load can lock input for ~4-6s after gstate switches to CONTINUE, so keep pulsing
+      // cleanly across the full countdown (up to 12 pulses x 1.4s = ~17s) while unpaused!
       if (p1Human && !p2Human && now - this.lastRamContinuePulseAt > 3200) {
         this.lastRamContinuePulseAt = now;
         this.lastRamContinueScreen = "CONTINUE";
-        this.clearTimers();
-        this.state = "POST_MATCH_CONTINUE";
-        const fireContinuePulse = async (attempt) => {
-          this._continueTimer = null;
-          if (!this.hooks.getEnabled() || !this.hooks.getAutoJoin()) return;
-          if (this.hooks.getPhase() !== "OUT_OF_MATCH") return;
-          const snap = this.hooks.getRamSnapshot?.();
-          const curScreen = snap?.screen || this.hooks.getRamScreen?.();
-          if (snap?.p2Human) {
-            this.state = "WAIT_P1_PICK";
-            return;
-          }
-          if (curScreen && curScreen !== "CONTINUE" && curScreen !== "CHAR_SELECT") return;
-          await this.hooks.pressStartP2();
-          this.p2AutoJoinedAt = performance.now();
-          this.hooks.onEvent?.("auto_p2_continue", { pulse: attempt, reason: "ram_continue_screen" });
-          if (attempt < 3) {
-            this._continueTimer = setTimeout(() => fireContinuePulse(attempt + 1), 1150);
-          } else {
-            this.state = "WAIT_P1_PICK";
-          }
-        };
-        this._continueTimer = setTimeout(() => fireContinuePulse(1), 850);
+        this._startContinuePulseLoop({ initialDelayMs: 1100, intervalMs: 1400, maxAttempts: 12 });
       }
       return;
     }

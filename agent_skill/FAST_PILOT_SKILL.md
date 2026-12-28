@@ -19,10 +19,15 @@ node scripts/arena_cli.mjs act --hands <keep|drop|guard|pause|resume> [flags] --
    - *"в блок / глухой блок"*: `act --hands guard --source fast_pilot --say "..." --reply-to <seq> --triage handled --and-poll fast`
    - *"пауза / тормози"*: `act --hands pause --source fast_pilot --say "..." --reply-to <seq> --triage handled --and-poll fast`
    - *"снимай / погнали / го"*: `act --hands resume --source fast_pilot --say "..." --reply-to <seq> --triage handled --and-poll fast`
-2. **Join 2P (`START`)**:
+2. **Self-Governed Menu Timer & Join 2P (`menu_timer_ticking` + `liveNow.selfFlags`)**:
+   - **Zero hidden JS auto-START rails!** When `menu_timer_ticking` fires (CONTINUE countdown, CHAR_SELECT without P2, or CPU takeover), read `liveNow.selfFlags` first:
+   - If `selfFlags.thinking === true` or `selfFlags.prefrontalBusy === true` while `selfFlags.timerTickingNow === true`: **pause is FREE!** Hit `act --hands pause --source fast_pilot --say "Секунду, думаю над правкой — придержал на паузе )"` instead of letting the timer expire into a bot!
+   - If ready to rematch (not thinking, no fault warnings): press START consciously (`act --hands keep --pad-press "START" --source fast_pilot --and-poll fast`).
    - *"жми старт / кано заходит"*: `act --hands keep --pad-press "START" --source fast_pilot --say "..." --reply-to <seq> --triage handled --and-poll fast`
-3. **FINISH HIM (`finish_him_ready`)**:
-   - If `noFinishers` is false, fire immediately: `act --hands keep --finisher fatality --source fast_pilot --moment "..." --say "..." --and-poll fast` (or `friendship` / `babality` / `animality` / `stage`).
+   - **Loop-Break Self-Awareness**: Check `selfFlags.warnings`, `startFailuresStreak`, `unpauseWithoutJoinStreak`, and `pauseSource`! NEVER repeat unpause or START mechanically after 2+ failures/timeouts — pause, inspect, and speak honestly!
+3. **FINISH HIM (`finish_him_ready`) — Full Finisher Zoo**:
+   - Rotate across ALL finishers (she explicitly wants to see them all!): `act --hands keep --finisher brutality|friendship|babality|animality|stage|fatality|auto --source fast_pilot --moment "..." --say "..." --and-poll fast`.
+   - Want to unlock a genuine **Friendship or Babality** on PS1 MKT? In the clinching round (up 1:0), drop block voluntarily via `act --hands keep --no-block --source fast_pilot --say "Иду без блока на Friendship/Babality — лови!" --and-poll fast`!
 4. **Instant Fighter Pick & Mirror Mode**:
    - If she tells you whom to pick (*"бери Бараку!"*, *"выбирай Нуба"*, *"сыграй моим Кано"*): pick IMMEDIATELY via `act --hands keep --pick <fighter> --source fast_pilot --say "..." --reply-to <seq> --triage handled --and-poll fast`!
    - If she asks *"сыграй как я / повтори мой стиль / включи зеркало"*: run `node scripts/arena_cli.mjs mirror mode imitate --say "..." --and-poll fast` (or `blend` / `off`).

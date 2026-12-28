@@ -18,7 +18,7 @@ function cleanRomDisplayName(romName = "") {
     .trim();
 }
 
-export function buildGameGuide({ romName = "", activeSystem = "md", labels, extra = { R1: "PgUp", R2: "PgDn" }, lang = "en" }) {
+export function buildGameGuide({ romName = "", activeSystem = "md", labels, extra = { R1: "PgUp", R2: "PgDn" }, lang = "en", presetId = "wasd_arrows" }) {
   const isRu = lang === "ru";
   const L = labels;
   const R1 = extra?.R1 || "PgUp";
@@ -103,33 +103,45 @@ export function buildGameGuide({ romName = "", activeSystem = "md", labels, extr
 
   // 2. METAL SLUG X (PS1)
   if (/metal[\s._-]*slug/i.test(low)) {
+    const hasRunGunCombos = Boolean(L.FIRE_UP || presetId === "metal_slug_rungun");
+    const moveDisplay = hasRunGunCombos ? `${L.LEFT} / ${L.RIGHT}` : moveKeys;
+    const fireUpKey = L.FIRE_UP || `${L.UP} + ${L.HP}`;
+    const fireDownKey = L.FIRE_DOWN || `${L.DOWN} + ${L.HP}`;
+    const kamikazeKey = L.KAMIKAZE || `${L.HP} + ${L.LK}`;
     return {
       id: "metal_slug",
       railTitle: isRu ? "💥 Управление: Metal Slug X" : "💥 Controls: Metal Slug X",
       headerName: "Metal Slug X (PS1)",
-      badge: isRu ? "КООП ЭКШН" : "CO-OP ACTION",
-      tip: isRu
-        ? `Стрельба вверх: держи ${L.UP} + ${L.HP}. Присесть: ${L.DOWN}. Выпрыгнуть из танка с окном неуязвимости: ${L.DOWN} + ${L.LP}.`
-        : `Aim straight up: hold ${L.UP} + ${L.HP}. Crouch: ${L.DOWN}. Eject from a Slug with invincibility frames: ${L.DOWN} + ${L.LP}.`,
+      badge: hasRunGunCombos ? (isRu ? "ПРОФИЛЬ RUN & GUN" : "RUN & GUN PROFILE") : (isRu ? "КООП ЭКШН" : "CO-OP ACTION"),
+      tip: hasRunGunCombos
+        ? isRu
+          ? `Профиль Run & Gun активен! Залезть на верблюда/танк: ${L.LP}. Спрыгнуть с неуязвимостью: ${L.DOWN} + ${L.LP}. Стрельба вверх: ${fireUpKey} (комбо), вниз в прыжке: ${fireDownKey}.`
+          : `Run & Gun profile active! Board Camel/Slug: ${L.LP}. Eject with i-frames: ${L.DOWN} + ${L.LP}. Shoot Up: ${fireUpKey} (combo), Shoot Down in air: ${fireDownKey}.`
+        : isRu
+          ? `Стрельба вверх: держи ${L.UP} + ${L.HP}. Присесть: ${L.DOWN}. Выпрыгнуть из танка с окном неуязвимости: ${L.DOWN} + ${L.LP}.`
+          : `Aim straight up: hold ${L.UP} + ${L.HP}. Crouch: ${L.DOWN}. Eject from a Slug with invincibility frames: ${L.DOWN} + ${L.LP}.`,
       groups: [
         {
           id: "combat",
           title: isRu ? "Бой (Run & Gun)" : "Run & Gun Combat",
           items: [
-            { name: isRu ? "Бег / Прицел вверх / Присед" : "Run / Aim Up / Crouch", input: moveKeys, tag: "D-PAD", tagCls: "tag-btn" },
-            { name: isRu ? "Стрелять (основное оружие)" : "Fire Primary Weapon", input: L.HP, tag: "□", tagCls: "tag-animality" },
-            { name: isRu ? "Прыжок / Подтвердить" : "Jump / Confirm", input: L.LP, tag: "✕", tagCls: "tag-friendship" },
-            { name: isRu ? "Бросить гранату / Пушка танка" : "Throw Grenade / Tank Cannon", input: L.LK, tag: "○", tagCls: "tag-fatality" },
-            { name: isRu ? "Отмена в меню" : "Cancel Menu", input: L.HK, tag: "△", tagCls: "tag-btn" }
+            { name: isRu ? "Бег влево / вправо" : "Run Left / Right", input: moveDisplay, tag: "D-PAD", tagCls: "tag-btn" },
+            { name: isRu ? "Прыжок / Залезть на верблюда" : "Jump / Board Camel & Slug", input: L.LP, tag: "✕", tagCls: "tag-friendship" },
+            { name: isRu ? "Пригнуться" : "Crouch", input: L.DOWN, tag: "↓", tagCls: "tag-btn" },
+            { name: isRu ? "Стрелять прямо" : "Fire Forward", input: L.HP, tag: "□", tagCls: "tag-animality" },
+            { name: isRu ? "Стрелять вверх (комбо)" : "Fire Straight Up (Combo)", input: fireUpKey, tag: "↑ + □", tagCls: "tag-stage" },
+            { name: isRu ? "Стрелять вниз в прыжке / приседе" : "Fire Down (Jump / Crouch)", input: fireDownKey, tag: "↓ + □", tagCls: "tag-stage" },
+            { name: isRu ? "Бросить гранату / Пушка техники" : "Throw Grenade / Slug Cannon", input: L.LK, tag: "○", tagCls: "tag-fatality" },
+            { name: isRu ? "Вверх / Отмена в меню" : "Menu Up / Cancel", input: `${L.UP}  /  ${L.HK}`, tag: "MENU", tagCls: "tag-btn" }
           ]
         },
         {
           id: "vehicles",
-          title: isRu ? "Техника и кооп" : "Vehicles & Co-op",
+          title: isRu ? "Верблюд, танк и кооп" : "Camel, Vehicles & Co-op",
           items: [
-            { name: isRu ? "Запрыгнуть в Slug" : "Board Vehicle", input: L.LP, tag: "✕", tagCls: "tag-babality" },
-            { name: isRu ? "Катапультироваться из Slug" : "Eject From Vehicle", input: `${L.DOWN} + ${L.LP}`, tag: "↓ + ✕", tagCls: "tag-babality" },
-            { name: isRu ? "Таран-самоуничтожение Slug" : "Slug Kamikaze Attack", input: `${L.HP} + ${L.LK}`, tag: "□ + ○", tagCls: "tag-brutality" },
+            { name: isRu ? "Залезть на верблюда / в танк" : "Board Camel / Slug Vehicle", input: L.LP, tag: "✕", tagCls: "tag-babality" },
+            { name: isRu ? "Катапультироваться с техники" : "Eject From Vehicle (i-frames)", input: `${L.DOWN} + ${L.LP}`, tag: "↓ + ✕", tagCls: "tag-babality" },
+            { name: isRu ? "Таран-самоуничтожение Slug" : "Slug Kamikaze Attack", input: kamikazeKey, tag: "□ + ○", tagCls: "tag-brutality" },
             { name: isRu ? "Пауза / Продолжить (Continue)" : "Pause / Continue", input: L.START, tag: "START", tagCls: "tag-animality" }
           ]
         },
@@ -143,21 +155,45 @@ export function buildGameGuide({ romName = "", activeSystem = "md", labels, extr
           ]
         }
       ],
-      kbdPills: isRu
-        ? [
-            `Ход: <strong>${moveKeys}</strong>`,
-            `Огонь(□): <strong>${L.HP}</strong>`,
-            `Прыжок(✕): <strong>${L.LP}</strong>`,
-            `Граната(○): <strong>${L.LK}</strong>`,
-            `Start: <strong>${L.START}</strong>`
-          ]
-        : [
-            `Move: <strong>${moveKeys}</strong>`,
-            `Fire(□): <strong>${L.HP}</strong>`,
-            `Jump(✕): <strong>${L.LP}</strong>`,
-            `Grenade(○): <strong>${L.LK}</strong>`,
-            `Start: <strong>${L.START}</strong>`
-          ]
+      kbdPills: hasRunGunCombos
+        ? isRu
+          ? [
+              `Бег: <strong>${L.LEFT}/${L.RIGHT}</strong>`,
+              `Прыжок/Верблюд: <strong>${L.LP}</strong>`,
+              `Присед: <strong>${L.DOWN}</strong>`,
+              `Огонь: <strong>${L.HP}</strong>`,
+              `Вверх: <strong>${fireUpKey}</strong>`,
+              `Вниз: <strong>${fireDownKey}</strong>`,
+              `Граната: <strong>${L.LK}</strong>`,
+              `Слезть: <strong>${L.DOWN}+${L.LP}</strong>`,
+              `Start: <strong>${L.START}</strong>`
+            ]
+          : [
+              `Run: <strong>${L.LEFT}/${L.RIGHT}</strong>`,
+              `Jump/Slug: <strong>${L.LP}</strong>`,
+              `Crouch: <strong>${L.DOWN}</strong>`,
+              `Fire: <strong>${L.HP}</strong>`,
+              `Up: <strong>${fireUpKey}</strong>`,
+              `Down: <strong>${fireDownKey}</strong>`,
+              `Grenade: <strong>${L.LK}</strong>`,
+              `Eject: <strong>${L.DOWN}+${L.LP}</strong>`,
+              `Start: <strong>${L.START}</strong>`
+            ]
+        : isRu
+          ? [
+              `Ход: <strong>${moveKeys}</strong>`,
+              `Огонь(□): <strong>${L.HP}</strong>`,
+              `Прыжок(✕): <strong>${L.LP}</strong>`,
+              `Граната(○): <strong>${L.LK}</strong>`,
+              `Start: <strong>${L.START}</strong>`
+            ]
+          : [
+              `Move: <strong>${moveKeys}</strong>`,
+              `Fire(□): <strong>${L.HP}</strong>`,
+              `Jump(✕): <strong>${L.LP}</strong>`,
+              `Grenade(○): <strong>${L.LK}</strong>`,
+              `Start: <strong>${L.START}</strong>`
+            ]
     };
   }
 

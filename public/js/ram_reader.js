@@ -265,6 +265,8 @@ export class ArenaRamReader {
     this.stageMaxX = 640;
     this.prevDx = 0;
     this.prevInFight = false;
+    this.prevInMatch = false;
+    this._finishZeroBlinkSince = 0;
     this.prevP1Bar = 166;
     this.prevP2Bar = 166;
     this.prevP1Wins = 0;
@@ -1531,13 +1533,30 @@ export class ArenaRamReader {
     // Keep inMatch continuous across FIGHTING (0x02), ROUND_VICTORY (0x05), ROUND_PREP (0x06),
     // ROUND_INTRO (0x07), and ROUND_OVER (0x08) even if fighter object pointers briefly re-init for 1-2 frames
     // during the 50ms ROUND_PREP transition (prevents false match_ended & currentSet wipe mid-set!).
-    const inFight = gstate === 0x02 && hasObjs;
-    const inMatch =
-      inFight ||
+    const rawInFight = gstate === 0x02 && hasObjs;
+    const rawInMatch =
+      rawInFight ||
       gstate === 0x05 ||
       gstate === 0x06 ||
       gstate === 0x07 ||
       gstate === 0x08;
+    const sampleNowMs = performance.now();
+    // PS1 MKT Finish-Him CD-Load Blink Guard (seen 24x in match_log.jsonl, e.g. 755ms gstate=0x00 at 03:19:40):
+    // Debounce transient gstate=0x00 (TITLE_OR_MENU) blinks right after KO (either HP bar at 0) for up to 1500ms
+    // so FinisherEngine, releaseAll(), and match_ended NEVER abort mid-Fatality!
+    const isKoState = p1BarRaw === 0 || p2BarRaw === 0 || this.prevP1Bar === 0 || this.prevP2Bar === 0;
+    let finishBlinkDebounced = false;
+    if (gstate === 0x00 && this.prevInMatch && isKoState) {
+      if (!this._finishZeroBlinkSince) this._finishZeroBlinkSince = sampleNowMs;
+      if (sampleNowMs - this._finishZeroBlinkSince < 1500) {
+        finishBlinkDebounced = true;
+      }
+    } else {
+      this._finishZeroBlinkSince = 0;
+    }
+    const effectiveScreen = finishBlinkDebounced ? "ROUND_OVER" : screen;
+    const inFight = rawInFight;
+    const inMatch = rawInMatch || finishBlinkDebounced;
 
     const activeP1CharNum = hasObjs && inMatch && p1ObjChar >= 0 && p1ObjChar <= 0x24 ? p1ObjChar : p1SelectChar;
     const activeP2CharNum = hasObjs && inMatch && p2ObjChar >= 0 && p2ObjChar <= 0x24 ? p2ObjChar : p2SelectChar;
@@ -1559,11 +1578,11 @@ export class ArenaRamReader {
         this.lastWinnerFighter = p2FighterId;
       }
     } else if (
-      screen === "POST_MATCH_MENU" ||
-      screen === "TITLE_OR_MENU" ||
-      screen === "MODE_SELECT" ||
-      screen === "STORY_DEMO" ||
-      screen === "GAME_OVER" ||
+      effectiveScreen === "POST_MATCH_MENU" ||
+      effectiveScreen === "TITLE_OR_MENU" ||
+      effectiveScreen === "MODE_SELECT" ||
+      effectiveScreen === "STORY_DEMO" ||
+      effectiveScreen === "GAME_OVER" ||
       matchMode === "ATTRACT_DEMO"
     ) {
       this.lastMatchWinner = null;
@@ -1683,6 +1702,7 @@ export class ArenaRamReader {
     }
 
     this.prevInFight = inFight;
+    this.prevInMatch = inMatch;
     this.prevP1Bar = p1BarRaw;
     this.prevP2Bar = p2BarRaw;
     this.prevP1Wins = p1Wins;
@@ -1692,14 +1712,16 @@ export class ArenaRamReader {
       supported: true,
       profile: this.profile,
       gstate,
-      screen,
+      screen: effectiveScreen,
+      rawScreen: screen,
+      finishBlinkDebounced,
       inMatch,
       inFight,
       phase: inMatch ? "IN_ROUND" : "OUT_OF_MATCH",
       matchMode,
       p1Human,
       p2Human,
-      winnerStays: screen === "CHAR_SELECT" || screen === "CONTINUE" || screen === "POST_MATCH_MENU"
+      winnerStays: effectiveScreen === "CHAR_SELECT" || effectiveScreen === "CONTINUE" || effectiveScreen === "POST_MATCH_MENU"
         ? this.lastMatchWinner
         : null,
       winnerFighter: this.lastWinnerFighter,

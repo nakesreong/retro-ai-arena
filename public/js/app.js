@@ -5,11 +5,15 @@ import { Nostalgist } from "/vendor/nostalgist.js";
 import { I18N, detectDefaultLang } from "./i18n.js";
 import {
   CONSOLES,
+  GAME_CONTROLS_STORAGE_KEY,
   getActionToRetroPad,
   buildRetroarchInputConfig,
+  buildP1ComboRouterMap,
   getKeyEventForRetroPad,
   getActiveP1Labels,
   buildCodeToP1ActionMap,
+  resolveControlProfileForRom,
+  normalizeRomProfileKey,
   detectConsoleFromFile,
   isFightingMode
 } from "./consoles.js";
@@ -64,6 +68,23 @@ function loadCustomKeys() {
   }
 }
 
+function loadGameControlProfiles() {
+  try {
+    const raw = localStorage.getItem(GAME_CONTROLS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveGameControlProfiles(map) {
+  try {
+    localStorage.setItem(GAME_CONTROLS_STORAGE_KEY, JSON.stringify(map || {}));
+  } catch {}
+}
+
 if (!localStorage.getItem("arena_partner_migrated_v16")) {
   if (localStorage.getItem("arena_partner_name") === "Тигр") {
     localStorage.setItem("arena_partner_name", "Джемини");
@@ -71,13 +92,22 @@ if (!localStorage.getItem("arena_partner_migrated_v16")) {
   localStorage.setItem("arena_partner_migrated_v16", "1");
 }
 
+const initialGlobalPreset = localStorage.getItem("arena_key_preset_v2") || "wasd_arrows";
+const initialGlobalCustomKeys = loadCustomKeys();
+
 const prefs = {
   lang: detectDefaultLang(),
   forcedConsole: "auto",
   playerName: localStorage.getItem("arena_player_name") || "Player 1",
   partnerName: localStorage.getItem("arena_partner_name") || "Partner AI",
-  preset: localStorage.getItem("arena_key_preset_v2") || "wasd_arrows",
-  customKeys: loadCustomKeys(),
+  globalPreset: initialGlobalPreset,
+  globalCustomKeys: initialGlobalCustomKeys,
+  gameProfiles: loadGameControlProfiles(),
+  preset: initialGlobalPreset,
+  customKeys: initialGlobalCustomKeys,
+  controlProfileSource: "global",
+  controlProfileRomKey: "",
+  controlAutoPreset: null,
   shader: localStorage.getItem("arena_shader") || "crt",
   p1Fighter: localStorage.getItem("arena_p1_fighter") || "Kung Lao",
   touchOpacity: Number(localStorage.getItem("arena_touch_opacity") || "0.78"),
@@ -97,6 +127,7 @@ let activeSystem = "md";
 let currentRomName = null;
 let currentRomFiles = null;
 let isPaused = false;
+let pauseSource = null; // "player" | "agent" | null
 let visionLoopId = null;
 let lastStateSentAt = 0;
 let lastTelemetrySentAt = 0;
@@ -111,6 +142,9 @@ let agentActive = false;
 let doorbellArmed = false;
 let wakePendingTimer = null;
 let codeToP1Action = buildCodeToP1ActionMap(prefs.preset, prefs.customKeys);
+let p1ComboRouter = buildP1ComboRouterMap(activeSystem, prefs.preset, prefs.customKeys, currentRomName);
+const p1ComboHeldCodes = new Map();
+const p1ComboRpRefCount = new Map();
 const tabId = Math.random().toString(36).slice(2, 10);
 let p1ActiveInSession = false;
 let lastRamP1Hp = 100;
@@ -119,6 +153,7 @@ let lastRamScreen = null;
 let lastRamP1FighterId = null;
 let lastRamP2FighterId = null;
 let prevInMatchForReplay = false;
+let replaySawMenuBetweenMatches = false;
 let lastPixVisionAt = 0;
 let lastPixVision = null;
 let lastWorldShiftSampleAt = 0;
@@ -204,6 +239,38 @@ const moveRail = createMoveRail({
       p2FighterId = fid;
       partner.setFighters({ p2: fid, source: "manual" });
     }
+  },
+  onSaveControlProfile: (payload) => persistControlProfileChange(payload),
+  onSyncPartnerConfig: () => syncPartnerConfig(),
+  onSyncSettingsModal: () => {
+    settingsUi.syncSettingsInputs();
+    settingsUi.renderRemapGrid();
+  },
+  onOpenSettings: (focusTarget) => {
+    settingsUi.syncSettingsInputs();
+    settingsUi.renderRemapGrid();
+    settingsModal.classList.remove("hidden");
+    refreshServerInfo();
+    if (focusTarget === "remap") {
+      $("remap-grid")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  },
+  onVoiceConfigChange: (patch) => voice.configure(patch),
+  onTestVoice: async () => {
+    voice.configure({
+      lang: prefs.lang,
+      provider: prefs.ttsProvider,
+      ttsModel: prefs.ttsModel,
+      ttsVoice: prefs.ttsVoice
+    });
+    await voice.testVoice();
+  },
+  onWarmupStt: async () => {
+    try {
+      await fetch("/api/stt/warmup", { method: "POST" });
+      setTimeout(() => refreshServerInfo(), 1500);
+      setTimeout(() => refreshServerInfo(), 5000);
+    } catch {}
   }
 });
 
@@ -328,6 +395,100 @@ function sendVirtualPad(type, rpBtn, player) {
   else nostalgist.pressUp({ button: rpBtn, player });
 }
 
+function pressP1ComboKey(code, rpButtons) {
+  if (p1ComboHeldCodes.has(code)) return;
+  const btns = Array.isArray(rpButtons) ? rpButtons : [];
+  p1ComboHeldCodes.set(code, btns);
+  for (const rpBtn of btns) {
+    const prev = p1ComboRpRefCount.get(rpBtn) || 0;
+    p1ComboRpRefCount.set(rpBtn, prev + 1);
+    if (prev === 0) sendVirtualPad("keydown", rpBtn, 1);
+  }
+}
+
+function releaseP1ComboKey(code) {
+  const btns = p1ComboHeldCodes.get(code);
+  if (!btns) return;
+  p1ComboHeldCodes.delete(code);
+  for (const rpBtn of btns) {
+    const next = Math.max(0, (p1ComboRpRefCount.get(rpBtn) || 0) - 1);
+    if (next === 0) {
+      p1ComboRpRefCount.delete(rpBtn);
+      sendVirtualPad("keyup", rpBtn, 1);
+    } else {
+      p1ComboRpRefCount.set(rpBtn, next);
+    }
+  }
+}
+
+function releaseAllP1ComboKeys() {
+  if (p1ComboRpRefCount.size > 0) {
+    for (const rpBtn of Array.from(p1ComboRpRefCount.keys())) {
+      sendVirtualPad("keyup", rpBtn, 1);
+    }
+  }
+  p1ComboHeldCodes.clear();
+  p1ComboRpRefCount.clear();
+}
+
+function rebuildP1InputMaps() {
+  releaseAllP1ComboKeys();
+  codeToP1Action = buildCodeToP1ActionMap(prefs.preset, prefs.customKeys);
+  p1ComboRouter = buildP1ComboRouterMap(activeSystem, prefs.preset, prefs.customKeys, currentRomName);
+}
+
+function resolveAndApplyControlProfile(romName = currentRomName) {
+  const resolved = resolveControlProfileForRom(romName, {
+    globalPreset: prefs.globalPreset,
+    globalCustomKeys: prefs.globalCustomKeys,
+    gameProfiles: prefs.gameProfiles
+  });
+  prefs.preset = resolved.preset;
+  prefs.customKeys = resolved.customKeys;
+  prefs.controlProfileSource = resolved.source;
+  prefs.controlProfileRomKey = resolved.romKey;
+  prefs.controlAutoPreset = resolved.autoPreset;
+  rebuildP1InputMaps();
+}
+
+function persistControlProfileChange({ preset, customKeys, scope = "auto" }) {
+  const romKey = normalizeRomProfileKey(currentRomName);
+  const useGameScope = scope === "game" || (scope === "auto" && Boolean(romKey));
+  if (useGameScope && romKey) {
+    prefs.gameProfiles[romKey] = {
+      preset,
+      customKeys: customKeys && typeof customKeys === "object" ? { ...customKeys } : null
+    };
+    saveGameControlProfiles(prefs.gameProfiles);
+    resolveAndApplyControlProfile(currentRomName);
+  } else {
+    prefs.globalPreset = preset;
+    prefs.globalCustomKeys = customKeys && typeof customKeys === "object" ? { ...customKeys } : null;
+    localStorage.setItem("arena_key_preset_v2", prefs.globalPreset);
+    if (prefs.globalCustomKeys) {
+      localStorage.setItem("arena_custom_keys", JSON.stringify(prefs.globalCustomKeys));
+    } else {
+      localStorage.removeItem("arena_custom_keys");
+    }
+    resolveAndApplyControlProfile(currentRomName);
+  }
+}
+
+function resetCurrentControlProfile() {
+  const romKey = normalizeRomProfileKey(currentRomName);
+  if (romKey) {
+    if (prefs.gameProfiles[romKey]) {
+      delete prefs.gameProfiles[romKey];
+      saveGameControlProfiles(prefs.gameProfiles);
+    }
+    resolveAndApplyControlProfile(currentRomName);
+  } else {
+    prefs.globalCustomKeys = null;
+    localStorage.removeItem("arena_custom_keys");
+    resolveAndApplyControlProfile(null);
+  }
+}
+
 const partner = new PartnerBrain({
   onPressP2: (rpBtn) => sendVirtualPad("keydown", rpBtn, 2),
   onReleaseP2: (rpBtn) => sendVirtualPad("keyup", rpBtn, 2),
@@ -343,6 +504,11 @@ const partner = new PartnerBrain({
   onPolicyChange: (status) => updatePolicyBadge(status),
   onMirrorChange: (status) => updateMirrorBadge(status),
   onAgreementsChange: (ag) => updateAgreementBadge(ag),
+  onRing1Change: (enabled) => {
+    prefs.ring1Tactics = Boolean(enabled);
+    try { localStorage.setItem("arena_ring1_tactics", prefs.ring1Tactics ? "true" : "false"); } catch {}
+    if (typeof settingsUi !== "undefined") settingsUi.syncSettingsInputs();
+  },
   onTowerAutoPause: (reason) => {
     if (!nostalgist || isPaused) return;
     if (replayRecorder.recording) {
@@ -352,7 +518,7 @@ const partner = new PartnerBrain({
           : "loss";
       replayRecorder.stopAndUpload({ outcome, reason: reason || "continue_auto_pause" }).catch(() => {});
     }
-    setPausedState(true);
+    setPausedState(true, { source: "agent" });
     if (bridge.isOpen()) {
       bridge.send({
         kind: "arena_event",
@@ -367,7 +533,7 @@ const partner = new PartnerBrain({
   },
   onPickAutoPause: (info = {}) => {
     if (!nostalgist || isPaused) return;
-    setPausedState(true);
+    setPausedState(true, { source: "agent" });
     scheduleSightedSnapshot("pick_paused_for_engram", { force: true });
     if (bridge.isOpen()) {
       bridge.send({
@@ -382,10 +548,7 @@ const partner = new PartnerBrain({
     }
   },
   onEnsureUnpaused: () => {
-    if (nostalgist && isPaused) {
-      setPausedState(false);
-      return true;
-    }
+    // Zero hidden auto-unpause rails: Pause/Resume is ALWAYS an explicit conscious hand action!
     return false;
   },
   onSessionModeChange: (mode) => {
@@ -397,19 +560,20 @@ const partner = new PartnerBrain({
     moveRail.renderMoveList();
   },
   onFightersChange: ({ p1Id, p1Name, p2Id, source }) => {
-    if (p1Id) p1FighterId = p1Id;
+    if (p1Id !== undefined) p1FighterId = p1Id;
     if (p1Name) {
       prefs.p1Fighter = p1Name;
       localStorage.setItem("arena_p1_fighter", p1Name);
     }
     if (p2Id !== undefined) p2FighterId = p2Id;
     liveFightersSynced = source === "agent" || source === "ram";
-    telemetry.setFighter(p1FighterId || prefs.p1Fighter, currentRomName);
+    telemetry.setFighter(p1FighterId || (isFightingMode(partner.sessionMode) ? prefs.p1Fighter : null), currentRomName);
     moveRail.updateHudFighterLabels();
     moveRail.renderMoveList();
   },
   getP1KeyLabels: () => getActiveP1Labels(prefs.preset, prefs.customKeys),
-  getRamSnapshot: () => ramReader.lastSnapshot
+  getRamSnapshot: () => ramReader.lastSnapshot,
+  captureFrame: () => vision.captureFrameDataUrl(320, { checkBlank: true, mimeType: "image/jpeg", quality: 0.72 })
 });
 
 const bridge = createBridgeClient({
@@ -430,20 +594,43 @@ const bridge = createBridgeClient({
     } else if (msg.type === "load_rom" && msg.query) {
       romLoader.handleRemoteLoadRom(msg.query);
     } else if (msg.type === "pause") {
-      setPausedState(msg.paused === undefined || msg.paused === "toggle" ? !isPaused : Boolean(msg.paused));
+      // Zero external muzzle: explicit pause/resume commands always execute; `pauseSource` is sensory context, not a lock.
+      const wantPaused = msg.paused === undefined || msg.paused === "toggle" ? !isPaused : Boolean(msg.paused);
+      setPausedState(wantPaused, { source: msg.source || "agent" });
       if (msg.say) chatPanel.showPartnerLine(String(msg.say), { speak: true, forceSpeak: true, pushFeed: true });
     } else if (msg.type === "set_replay_config") {
       const mode = replayRecorder.setAutoRecordMode(msg.autoRecordMode ?? msg.enabled);
-      bridge.send({ kind: "arena_event", eventType: "replay_config_updated", payload: { autoRecordMode: mode } });
+      if (msg.postMatchTailMs !== undefined) replayRecorder.setPostMatchTailMs(msg.postMatchTailMs);
+      if (msg.maxDurationMs !== undefined) replayRecorder.setMaxDurationMs(msg.maxDurationMs);
+      bridge.send({
+        kind: "arena_event",
+        eventType: "replay_config_updated",
+        payload: {
+          autoRecordMode: mode,
+          postMatchTailMs: replayRecorder.postMatchTailMs,
+          maxDurationMs: replayRecorder.maxDurationMs
+        }
+      });
     } else if (msg.type === "replay_start") {
+      if (msg.postMatchTailMs !== undefined) replayRecorder.setPostMatchTailMs(msg.postMatchTailMs);
+      if (replayRecorder.recording && replayRecorder.hasPendingStop()) {
+        replayRecorder.flushPendingStopNow({ reason: "manual_restart" }).catch(() => {});
+      }
+      replaySawMenuBetweenMatches = false;
       replayRecorder.start({
         p1Fighter: partner.p1FighterId || partner.p1Fighter,
         p2Fighter: partner.p2FighterId || partner.p2Fighter,
         sessionMode: partner.sessionMode,
-        romName: currentRomName
+        romName: currentRomName,
+        maxDurationMs: msg.maxDurationMs
       });
     } else if (msg.type === "replay_stop") {
-      replayRecorder.stopAndUpload({ reason: "agent_stop" }).catch(() => {});
+      const delayMs = Number(msg.delayMs);
+      if (Number.isFinite(delayMs) && delayMs > 0) {
+        replayRecorder.scheduleStopAndUpload(delayMs, { reason: "agent_stop" });
+      } else {
+        replayRecorder.stopAndUpload({ reason: "agent_stop" }).catch(() => {});
+      }
     } else if (msg.type === "capture_frame") {
       const reqId = msg.requestId || null;
       const maxWidth = Math.min(800, Math.max(240, Number(msg.maxWidth) || 512));
@@ -542,7 +729,9 @@ const settingsUi = createSettingsUi({
   romLoader,
   isRomRunning: () => Boolean(nostalgist),
   getRomName: () => currentRomName,
-  onKeysChanged: () => { codeToP1Action = buildCodeToP1ActionMap(prefs.preset, prefs.customKeys); },
+  onSaveControlProfile: (payload) => persistControlProfileChange(payload),
+  onResetControlProfile: () => resetCurrentControlProfile(),
+  onKeysChanged: () => { rebuildP1InputMaps(); },
   onApplyControlsToRunningRom: () => applyControlsToRunningRom(),
   onSyncPartnerConfig: () => syncPartnerConfig(),
   onUpdateBadges: () => {
@@ -557,6 +746,9 @@ const settingsUi = createSettingsUi({
   onRenderMoveAndLegend: () => {
     moveRail.renderKeyLegends();
     moveRail.renderMoveList();
+  },
+  onSyncPreGameRail: () => {
+    moveRail.syncPreGameInputs();
   },
   onManualP1Fighter: (fid) => {
     p1FighterId = fid;
@@ -728,7 +920,7 @@ function updateVoiceToggleUi() {
 
 async function applyControlsToRunningRom() {
   settingsUi.clearDirtyControls();
-  codeToP1Action = buildCodeToP1ActionMap(prefs.preset, prefs.customKeys);
+  rebuildP1InputMaps();
   if (!nostalgist || !currentRomFiles || !currentRomName) return;
   try {
     const { state, thumbnail } = await nostalgist.saveState();
@@ -740,24 +932,37 @@ async function applyControlsToRunningRom() {
   }
 }
 
-function setPausedState(nextPaused) {
+function setPausedState(nextPaused, { source = "player" } = {}) {
   if (!nostalgist) return;
   const want = Boolean(nextPaused);
-  if (want === isPaused) return;
+  if (want === isPaused) {
+    // If Player 1 clicks Pause while already auto-paused by agent, promote ownership to "player"
+    if (want && source === "player" && pauseSource !== "player") {
+      pauseSource = "player";
+      if (bridge.isOpen()) {
+        bridge.send({ kind: "arena_event", eventType: "paused_changed", payload: { paused: true, source: pauseSource } });
+      }
+    }
+    return;
+  }
   if (want) {
     nostalgist.pause();
-    partner.releaseAll();
+    releaseAllP1ComboKeys();
+    partner.setPaused(true);
     isPaused = true;
+    pauseSource = source === "player" ? "player" : "agent";
     $("btn-pause").textContent = "▶";
     $("btn-pause").classList.add("paused");
   } else {
     nostalgist.resume();
+    partner.setPaused(false);
     isPaused = false;
+    pauseSource = null;
     $("btn-pause").textContent = "⏸";
     $("btn-pause").classList.remove("paused");
   }
   if (bridge.isOpen()) {
-    bridge.send({ kind: "arena_event", eventType: "paused_changed", payload: { paused: isPaused } });
+    bridge.send({ kind: "arena_event", eventType: "paused_changed", payload: { paused: isPaused, source: pauseSource } });
   }
 }
 
@@ -797,6 +1002,7 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
     touchPad.releaseAll();
     replayRecorder.abort();
     prevInMatchForReplay = false;
+    replaySawMenuBetweenMatches = false;
     if (visionLoopId) {
       clearInterval(visionLoopId);
       visionLoopId = null;
@@ -811,6 +1017,8 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
 
     activeSystem = sysId;
     currentRomName = romName;
+    resolveAndApplyControlProfile(romName);
+    settingsUi.syncSettingsInputs();
     touchPad.setSystem(sysId);
     syncPartnerConfig();
     moveRail.renderKeyLegends();
@@ -835,7 +1043,7 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
     const biosFiles = romLoader.getServerBiosFiles();
     const biosParam = sysId === "psx" && biosFiles.length > 0 ? biosFiles.map((b) => b.url) : undefined;
 
-    codeToP1Action = buildCodeToP1ActionMap(prefs.preset, prefs.customKeys);
+    rebuildP1InputMaps();
     telemetry.resetRound();
     telemetry.clearHeld();
     const inputConfig = buildRetroarchInputConfig(sysId, prefs.preset, prefs.customKeys, romName);
@@ -854,12 +1062,14 @@ async function launchRom(romName, fileOrFiles, systemOverride = null) {
     currentRomName = romName;
     currentRomFiles = filesArr;
     isPaused = false;
+    partner.setPaused(false);
     p1ActiveInSession = false;
     $("btn-pause").textContent = "⏸";
     romLoader.setRomLoadingProgress(false);
     setRunningUi(true, romName, sysId);
     partner.onRomLoaded(sysId, romName);
     telemetry.setFighter(p1FighterId || prefs.p1Fighter, romName);
+    moveRail.updateHudFighterLabels();
     moveRail.renderKeyLegends();
     moveRail.renderMoveList();
 
@@ -1174,11 +1384,40 @@ function onVisionTick() {
   const telPacket = telemetry.update(v, partner, ram);
   lastTelemetryPacket = telPacket;
 
-  // Autonomous Self-VOD Film Study recorder (v30.0): record each live match cleanly from emuCanvas
+  // Autonomous Self-VOD Film Study recorder (v30.0 -> v38.8 Fatality-Safe 10s Post-Match Tail):
+  // Never cut recording immediately on transient OUT_OF_MATCH / gstate=0x00 blinks before FINISH HIM!
+  // Hold a 10s tail after match exit: cancel it seamlessly if the same match resumes for a Fatality,
+  // or flush & start fresh immediately if players actually enter a brand-new match.
   if (v.inMatch && !prevInMatchForReplay) {
     prevInMatchForReplay = true;
     const p2Participating = !ram.supported || ram.p2Human !== false;
-    if (p2Participating && replayRecorder.shouldAutoRecord(partner.sessionMode)) {
+    if (replayRecorder.recording && replayRecorder.hasPendingStop()) {
+      const prevOutcome = replayRecorder.meta?.outcome;
+      const isFreshNewMatch = Boolean(
+        v.inFight &&
+          v.p1Hp >= 85 &&
+          v.p2Hp >= 85 &&
+          (replaySawMenuBetweenMatches || prevOutcome === "win" || prevOutcome === "loss")
+      );
+      if (isFreshNewMatch) {
+        replaySawMenuBetweenMatches = false;
+        replayRecorder.flushPendingStopNow().catch(() => {});
+        if (p2Participating && replayRecorder.shouldAutoRecord(partner.sessionMode)) {
+          replayRecorder.start({
+            p1Fighter: partner.p1FighterId || partner.p1Fighter,
+            p2Fighter: partner.p2FighterId || partner.p2Fighter,
+            sessionMode: partner.sessionMode,
+            matchMode: ram.supported ? ram.matchMode : null,
+            romName: currentRomName
+          });
+        }
+      } else {
+        // Same match resumed (e.g. PS1 MKT 750ms gstate=0x00 blink right before FINISH HIM / Fatality, or Round 2)!
+        replaySawMenuBetweenMatches = false;
+        replayRecorder.cancelPendingStop();
+      }
+    } else if (!replayRecorder.recording && p2Participating && replayRecorder.shouldAutoRecord(partner.sessionMode)) {
+      replaySawMenuBetweenMatches = false;
       replayRecorder.start({
         p1Fighter: partner.p1FighterId || partner.p1Fighter,
         p2Fighter: partner.p2FighterId || partner.p2Fighter,
@@ -1191,11 +1430,21 @@ function onVisionTick() {
     if (ram.supported && ram.matchMode === "ATTRACT_DEMO") {
       replayRecorder.abort();
       prevInMatchForReplay = false;
+      replaySawMenuBetweenMatches = false;
     } else {
+      if (replayRecorder.hasPendingStop()) {
+        replayRecorder.cancelPendingStop();
+      }
+      const fightActiveForMeta =
+        Boolean(v.inFight) && (!replayRecorder.meta || replayRecorder.meta.outcome === "in_progress");
       replayRecorder.noteMatchMetadata({
-        p1Fighter: partner.p1FighterId || partner.p1Fighter,
-        p2Fighter: partner.p2FighterId || partner.p2Fighter,
-        matchMode: ram.supported ? ram.matchMode : null,
+        ...(fightActiveForMeta
+          ? {
+              p1Fighter: partner.p1FighterId || partner.p1Fighter,
+              p2Fighter: partner.p2FighterId || partner.p2Fighter,
+              matchMode: ram.supported ? ram.matchMode : null
+            }
+          : {}),
         p1Hp: v.p1Hp,
         p2Hp: v.p2Hp
       });
@@ -1209,6 +1458,7 @@ function onVisionTick() {
     }
   } else if (!v.inMatch && prevInMatchForReplay && v.phase === "OUT_OF_MATCH") {
     prevInMatchForReplay = false;
+    replaySawMenuBetweenMatches = false;
     if (replayRecorder.recording) {
       const inferredOutcome =
         replayRecorder.meta?.outcome && replayRecorder.meta.outcome !== "in_progress"
@@ -1216,7 +1466,19 @@ function onVisionTick() {
           : v.ramScreen === "CONTINUE"
             ? "loss"
             : "match";
-      replayRecorder.stopAndUpload({ outcome: inferredOutcome, reason: v.ramScreen || "match_exited" }).catch(() => {});
+      replayRecorder.scheduleStopAndUpload(replayRecorder.postMatchTailMs, {
+        outcome: inferredOutcome,
+        reason: v.ramScreen || "match_exited"
+      });
+    }
+  } else if (!v.inMatch && replayRecorder.recording && replayRecorder.hasPendingStop()) {
+    if (
+      v.ramScreen === "CHAR_SELECT" ||
+      v.ramScreen === "VS_SCREEN" ||
+      v.ramScreen === "POST_MATCH_MENU" ||
+      v.ramScreen === "MODE_SELECT"
+    ) {
+      replaySawMenuBetweenMatches = true;
     }
   }
   // Isolate BOTH Arcade Tower modes (P1 vs CPU AND P2 vs CPU) from PvP score & streaks!
@@ -1291,6 +1553,7 @@ function onVisionTick() {
           romName: currentRomName,
           running: true,
           paused: isPaused,
+          pauseSource: isPaused ? pauseSource : null,
           inMatch: v.inMatch,
           phase: v.phase,
           p1Hp: v.p1Hp,
@@ -1365,6 +1628,10 @@ async function refreshServerInfo() {
     }
     romLoader.setServerBiosFiles(info.biosFiles || []);
     settingsUi.renderBiosStatus();
+    moveRail.setPreGameServerStatus({
+      biosFiles: info.biosFiles || [],
+      decisionRing1: info.decisionRing1 || null
+    });
     if (info.voice) {
       const sttAvail = Boolean(
         info.voice.sttServerReady ||
@@ -1535,14 +1802,16 @@ function bindUiEvents() {
     partnerQuipEl.textContent = t().loadDone;
   });
   $("btn-pause").addEventListener("click", () => {
-    setPausedState(!isPaused);
+    setPausedState(!isPaused, { source: "player" });
   });
   $("btn-reset").addEventListener("click", () => {
     if (!nostalgist) return;
     partner.releaseAll();
+    partner.setPaused(false);
     vision.reset();
     nostalgist.restart();
     isPaused = false;
+    pauseSource = null;
     $("btn-pause").textContent = "⏸";
     $("btn-pause").classList.remove("paused");
   });
@@ -1576,14 +1845,27 @@ function bindUiEvents() {
     e.preventDefault();
     const txt = arenaChatInput?.value || "";
     if (!txt.trim()) {
-      arenaChatInput?.blur();
-      if (nostalgist) emuCanvas.focus();
+      if (nostalgist && !isPaused) {
+        arenaChatInput?.blur();
+        emuCanvas.focus();
+      }
       return;
     }
     if (arenaChatInput) arenaChatInput.value = "";
-    arenaChatInput?.blur();
-    if (nostalgist) emuCanvas.focus();
+    // Keep focus inside chat while emulator is paused so multi-message conversations never drop leading keys;
+    // during live unpaused combat, immediately return focus to the game canvas.
+    if (nostalgist && !isPaused) {
+      arenaChatInput?.blur();
+      emuCanvas.focus();
+    }
     await chatPanel.sendPlayerChat(txt);
+  });
+
+  commentaryRail?.addEventListener("click", (e) => {
+    if (!arenaChatInput) return;
+    if (e.target?.closest?.("button, select, option, input, textarea, a")) return;
+    if (window.getSelection?.()?.toString()) return;
+    arenaChatInput.focus();
   });
 
   $("btn-fullscreen").addEventListener("click", () => {
@@ -1598,6 +1880,7 @@ function bindUiEvents() {
   $("btn-lang")?.addEventListener("click", () => meterUi.render());
 
   const releaseAllStuckInputs = () => {
+    releaseAllP1ComboKeys();
     if (nostalgist && telemetry.heldActions.size > 0) {
       const map = getActionToRetroPad(activeSystem, currentRomName);
       for (const act of Array.from(telemetry.heldActions)) {
@@ -1610,17 +1893,47 @@ function bindUiEvents() {
     voiceInput.cancelRecording?.();
   };
 
+  arenaChatInput?.addEventListener("focus", () => {
+    releaseAllStuckInputs();
+  });
+
+  const isTextInputEl = (el) =>
+    Boolean(el && (el.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName)));
+
   window.addEventListener("keydown", (e) => {
+    // CRITICAL: Never intercept synthetic virtual-pad events (`!e.isTrusted`)!
+    // Previously, when Player 1 had focus in `arenaChatInput`, this capture-phase handler called
+    // `e.stopImmediatePropagation()` on synthetic P2 KeyboardEvents — silently killing P2 START & CHAR_SELECT arrows!
+    if (!e.isTrusted) return;
     if (settingsUi.handleRemapKeydown(e)) return;
 
-    if (e.target && ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) {
+    if (isTextInputEl(e.target) || isTextInputEl(document.activeElement)) {
       if (e.code === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
-        e.target.blur();
+        (isTextInputEl(document.activeElement) ? document.activeElement : e.target)?.blur?.();
         if (nostalgist) emuCanvas.focus();
       } else {
         e.stopImmediatePropagation();
+      }
+      return;
+    }
+
+    const modalsClosed =
+      settingsModal.classList.contains("hidden") &&
+      (!meterModal || meterModal.classList.contains("hidden"));
+
+    // P1 Combo Router: intercepts physical presses for combo triggers & shared RetroPad buttons
+    // using ref-counting so transitioning e.g. Fire Forward (→) -> Fire Up (↑) never drops fire!
+    if (e.isTrusted && nostalgist && !isPaused && modalsClosed && p1ComboRouter.has(e.code)) {
+      const entry = p1ComboRouter.get(e.code);
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat) {
+        p1ActiveInSession = true;
+        telemetry.onP1ActionDown(entry.action);
+        if (vision.state.phase === "OUT_OF_MATCH") partner.onP1MenuAction(entry.action);
+        pressP1ComboKey(e.code, entry.rpButtons);
       }
       return;
     }
@@ -1633,10 +1946,6 @@ function bindUiEvents() {
         if (vision.state.phase === "OUT_OF_MATCH") partner.onP1MenuAction(p1Act);
       }
     }
-
-    const modalsClosed =
-      settingsModal.classList.contains("hidden") &&
-      (!meterModal || meterModal.classList.contains("hidden"));
 
     if (
       nostalgist &&
@@ -1660,12 +1969,14 @@ function bindUiEvents() {
         modalsClosed
       ) {
         e.preventDefault();
-        setPausedState(!isPaused);
+        setPausedState(!isPaused, { source: "player" });
       }
       else if (e.code === "KeyV" && modalsClosed) {
         voiceInput.handleKeyDown(e);
       }
-      else if (e.code === "KeyT" && modalsClosed && arenaChatInput) {
+      // Require Latin 't'/'T' (NOT physical KeyT!) so Russian 'е' typed before focusing chat never silently
+      // hijacks focus mid-word and swallows the leading prefix ("буд[е]шь" -> "шь", "п[е]рестань" -> "рестань").
+      else if ((e.key === "t" || e.key === "T") && !e.ctrlKey && !e.altKey && !e.metaKey && modalsClosed && arenaChatInput) {
         e.preventDefault();
         e.stopImmediatePropagation();
         commentaryRail.classList.remove("hidden");
@@ -1676,13 +1987,32 @@ function bindUiEvents() {
     }
   }, true);
 
+  window.addEventListener("keypress", (e) => {
+    if (!e.isTrusted) return;
+    if (isTextInputEl(e.target) || isTextInputEl(document.activeElement)) {
+      e.stopImmediatePropagation();
+    }
+  }, true);
+
   window.addEventListener("keyup", (e) => {
-    if (e.target && ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) {
+    if (!e.isTrusted) return;
+    if (isTextInputEl(e.target) || isTextInputEl(document.activeElement)) {
       e.stopImmediatePropagation();
       return;
     }
     if (e.isTrusted) {
       if (e.code === "KeyV") voiceInput.handleKeyUp(e);
+      const modalsClosed =
+        settingsModal.classList.contains("hidden") &&
+        (!meterModal || meterModal.classList.contains("hidden"));
+      if (p1ComboHeldCodes.has(e.code) || (nostalgist && modalsClosed && p1ComboRouter.has(e.code))) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const entry = p1ComboRouter.get(e.code);
+        if (entry) telemetry.onP1ActionUp(entry.action);
+        releaseP1ComboKey(e.code);
+        return;
+      }
       const p1Act = codeToP1Action.get(e.code);
       if (p1Act) telemetry.onP1ActionUp(p1Act);
     }

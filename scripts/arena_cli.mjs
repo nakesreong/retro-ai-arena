@@ -29,13 +29,13 @@ const STREAM_PROFILES = {
     role: "fast",
     compact: "1",
     timeout: 30,
-    types: "p1_special,big_swing,gambit_resolved,show_move_done,finish_him_ready,p2_finisher_attempt,player_chat,agreement_updated,body_feedback,ram_trigger,world_shift,mind_nudge"
+    types: "p1_special,big_swing,gambit_resolved,show_move_done,finish_him_ready,p2_finisher_attempt,menu_timer_ticking,player_chat,agreement_updated,body_feedback,ram_trigger,world_shift,mind_nudge"
   },
   prefrontal: {
     role: "agent",
     compact: "0",
     timeout: 35,
-    types: "rom_loaded,char_select_entered,pick_paused_for_engram,p1_fighter_locked,round_end,match_exited,replay_ready,callout,escalate_chat,body_feedback,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed,policy_numb,session_mode_changed,ram_map_loaded,ram_trigger,world_shift,mind_nudge,real_world_pulse"
+    types: "rom_loaded,char_select_entered,menu_timer_ticking,pick_paused_for_engram,p1_fighter_locked,round_end,match_exited,replay_ready,callout,escalate_chat,body_feedback,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed,policy_numb,session_mode_changed,ram_map_loaded,ram_trigger,world_shift,mind_nudge,real_world_pulse"
   },
   tower: {
     role: "agent",
@@ -614,6 +614,10 @@ async function main() {
     if (flags.stance) payload.stance = String(flags.stance).trim();
     if (flags.pick) payload.pick = String(flags.pick).trim();
     if (flags["pause-on-round"]) payload.pauseOnRound = true;
+    if (flags["thinking-done"]) payload.thinkingDone = true;
+    else if (flags.thinking !== undefined) {
+      payload.thinking = flags.thinking === true ? "thinking" : String(flags.thinking).trim();
+    }
 
     if (flags.felt) payload.felt = String(flags.felt);
     if (flags.moment) payload.moment = String(flags.moment);
@@ -763,16 +767,23 @@ async function main() {
           : ["off", "none", "false", "0"].includes(modeArg)
             ? "off"
             : "tower_only";
-      const resp = await httpJson("POST", "/api/partner/command", { type: "set_replay_config", autoRecordMode });
+      const body = { type: "set_replay_config", autoRecordMode };
+      if (flags.tail !== undefined) body.postMatchTailMs = Math.round(Number(flags.tail) * 1000);
+      if (flags["max-sec"] !== undefined) body.maxDurationMs = Math.round(Number(flags["max-sec"]) * 1000);
+      const resp = await httpJson("POST", "/api/partner/command", body);
       console.log(JSON.stringify(resp));
       return;
     }
     if (action === "start" || action === "stop") {
-      const resp = await httpJson("POST", "/api/partner/command", { type: action === "start" ? "replay_start" : "replay_stop" });
+      const body = { type: action === "start" ? "replay_start" : "replay_stop" };
+      if (action === "start" && flags.tail !== undefined) body.postMatchTailMs = Math.round(Number(flags.tail) * 1000);
+      if (action === "start" && flags["max-sec"] !== undefined) body.maxDurationMs = Math.round(Number(flags["max-sec"]) * 1000);
+      if (action === "stop" && flags.tail !== undefined) body.delayMs = Math.round(Number(flags.tail) * 1000);
+      const resp = await httpJson("POST", "/api/partner/command", body);
       console.log(JSON.stringify(resp));
       return;
     }
-    console.error("Usage: node scripts/arena_cli.mjs replay [list|latest|keep <label>|auto <on|off|tower>|start|stop]");
+    console.error("Usage: node scripts/arena_cli.mjs replay [list|latest|keep <label>|auto <on|off|tower> [--tail 10]|start [--tail 10]|stop [--tail N]]");
     process.exit(2);
   }
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = "retro-ai-console-v38-2-fast-reflex-role-context";
+const CACHE_NAME = "retro-ai-console-v38-9-combos-brutality";
 const STATIC_ASSETS = [
   "/",
   "/index.html",

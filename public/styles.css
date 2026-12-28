@@ -2152,6 +2152,252 @@ select.input-full {
   gap: 6px;
 }
 
+/* Pre-Game Manifesto & Quick Setup Rail (replaces Fighting Moves before a ROM is loaded) */
+.pregame-manifesto {
+  background: linear-gradient(180deg, rgba(255, 230, 0, 0.045), rgba(255, 42, 109, 0.03));
+  border: 2px solid var(--border);
+  border-left: 4px solid var(--volt);
+  padding: 12px 13px;
+  margin-bottom: 12px;
+}
+
+.pregame-kicker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.pregame-kicker {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--volt);
+}
+
+.pregame-badge {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 900;
+  letter-spacing: 0.07em;
+  padding: 2px 6px;
+  border: 1.5px solid var(--punch);
+  color: var(--punch);
+  background: rgba(255, 42, 109, 0.1);
+}
+
+.pregame-headline {
+  margin: 0 0 9px;
+  font-family: var(--font-display, var(--font-mono));
+  font-size: 13px;
+  font-weight: 900;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  color: var(--ink);
+}
+
+.pregame-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pregame-para {
+  margin: 0;
+  font-family: "IBM Plex Sans", system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.52;
+  color: #d8d4c8;
+}
+
+.pregame-sign {
+  margin-top: 10px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border);
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: var(--volt);
+}
+
+.pregame-setup {
+  background: var(--panel-2);
+  border: 2px solid var(--border);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.pregame-setup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1.5px solid var(--border);
+}
+
+.pregame-setup-head h4 {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.pregame-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.pregame-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pregame-field label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: var(--ink-dim);
+  text-transform: uppercase;
+}
+
+.pregame-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pregame-input,
+.pregame-select {
+  padding: 6px 8px;
+  font-size: 11.5px;
+}
+
+.pregame-note {
+  margin: 2px 0 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.38;
+  color: var(--ink-dim);
+}
+
+.pregame-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pregame-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+.pregame-chk {
+  margin: 0;
+  font-size: 11px;
+}
+
+.pregame-status-strip {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding-top: 7px;
+  border-top: 1.5px solid var(--border);
+}
+
+.pregame-status-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 7px;
+  background: var(--panel);
+  border: 1.5px solid var(--border);
+  min-width: 0;
+}
+
+.pregame-status-k {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--ink-dim);
+  text-transform: uppercase;
+}
+
+.pregame-status-v {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pregame-status-v.is-ok {
+  color: #00ff85;
+}
+
+.control-profile-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  background: var(--panel-2);
+  border: 2px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.control-profile-scope {
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.control-profile-badge {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  border: 1.5px solid var(--border);
+  background: var(--panel);
+  color: var(--ink-dim);
+}
+
+.control-profile-badge.is-auto {
+  border-color: var(--volt);
+  color: var(--volt);
+}
+
+.control-profile-badge.is-saved {
+  border-color: var(--punch);
+  color: var(--punch);
+}
+
 .remap-header {
   display: flex;
   align-items: center;
@@ -2204,9 +2450,35 @@ select.input-full {
   border-color: var(--ink-dark);
 }
 
+.remap-act-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
 .remap-act {
   color: var(--ink-dim);
   font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remap-combo-tag {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 900;
+  padding: 1px 4px;
+  border: 1px solid var(--volt);
+  color: var(--volt);
+  letter-spacing: 0.04em;
+}
+
+.remap-btn.listening .remap-combo-tag {
+  border-color: var(--ink-dark);
+  color: var(--ink-dark);
 }
 
 .remap-key {

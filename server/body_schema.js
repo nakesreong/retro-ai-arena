@@ -261,6 +261,7 @@ function buildBodySnapshot({
   activeRamMap = null,
   activePolicy = null,
   mirrorSnapshot = null,
+  selfFlags = null,
   wsClients = 0,
   lastCommandStatus = null,
   role = "deep"
@@ -327,7 +328,7 @@ function buildBodySnapshot({
         "act --hands resume (pick controller up & unpause)",
         "act --hands keep (talk / banter without changing hands)",
         "act --hands keep --pad-press START (join 2P if CPU took over — 220ms hold)",
-        "act --hands keep --finisher [fatality|friendship|babality|animality|stage|auto]",
+        "act --hands keep --finisher [fatality|brutality|friendship|babality|animality|stage|auto]",
         "act --hands keep --no-finishers|--no-specials|--no-throws|--no-sweeps|--no-block|--no-attack",
         "act --hands keep --pick <fighter> [--pause-on-round] --and-poll fast (RAM BFS pick on CHAR_SELECT; --pause-on-round pauses on load for engram authoring)"
       ]
@@ -364,6 +365,7 @@ function buildBodySnapshot({
     dmgTakenLast2s: isFighting ? Number(rawBody.dmgTakenLast2s ?? latestTelemetry.p2DmgTaken3s ?? 0) : null,
     fingerMap: profile.fingerMap,
     instantActions: fastActions,
+    selfFlags: selfFlags || null,
     lastPolicyError: pol?.lastError || (pol?.disabledByErrors ? "Policy disabled after 5 consecutive runtime errors" : null),
     lastCommand: lastCommandStatus || null
   };
@@ -420,10 +422,32 @@ function buildBodySnapshot({
   return base;
 }
 
+function formatSelfFlagsLines(sf) {
+  if (!sf || typeof sf !== "object") return [];
+  const out = [];
+  const parts = [
+    `timerTickingNow=${sf.timerTickingNow ? `YES(${sf.timerScreen || "?"})` : "no"}`,
+    `paused=${sf.paused ? `YES(by:${sf.pauseSource || "?"})` : "no"}`,
+    `thinking=${sf.thinking ? `YES(${sf.thinkingReason || "busy"}, ${sf.thinkingAgeSec || 0}s)` : "no"}`,
+    `prefrontalBusy=${sf.prefrontalBusy ? `YES(${sf.prefrontalBusySec || 0}s)` : "no"}`
+  ];
+  if (sf.startFailuresStreak || sf.pickFailuresStreak || sf.unpauseWithoutJoinStreak) {
+    parts.push(
+      `faultStreaks(start:${sf.startFailuresStreak || 0}, pick:${sf.pickFailuresStreak || 0}, unpauseTimeout:${sf.unpauseWithoutJoinStreak || 0})`
+    );
+  }
+  out.push(`- **Self-Governance Flags:** ${parts.join(" | ")}`);
+  if (Array.isArray(sf.warnings) && sf.warnings.length > 0) {
+    for (const w of sf.warnings) out.push(`  - ⚠️ ${w}`);
+  }
+  return out;
+}
+
 function renderFastBodyMarkdown(body) {
   const lines = [
     `## ⚡ Active Fast-Reflex Body (${body.game} | ${body.console} | ${body.sessionMode})`,
     `- **Hands Now:** \`${body.handsState}\` | **Driver:** \`${body.activeDriver}\``,
+    ...formatSelfFlagsLines(body.selfFlags),
     `- **Buttons (\`fingerMap\`):** ${Object.entries(body.fingerMap || {}).map(([k, v]) => `\`${k}\`=${v.split(" — ")[0]}`).join(" · ")}`,
     `- **Fast Reflex Actions (ONE atomic \`arena_cli.mjs act\` call — add \`--felt\`/\`--moment\` to keep shared memory alive!):**`
   ];
@@ -455,6 +479,7 @@ function renderDeepBodyMarkdown(body) {
   const lines = [
     `## 🧠 Active Strategic Body & Move/Combo Sheet (${body.game} | ${body.console} | ${body.sessionMode})`,
     `- **Hands Now:** \`${body.handsState}\` | **Driver:** \`${body.activeDriver}\` | **Profile:** \`${body.gameProfile}\``,
+    ...formatSelfFlagsLines(body.selfFlags),
     `- **Finger Map:**`
   ];
   for (const [k, v] of Object.entries(body.fingerMap || {})) {

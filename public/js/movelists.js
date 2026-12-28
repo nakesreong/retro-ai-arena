@@ -122,6 +122,77 @@ export function parseFinisherSteps(inputStr) {
   return steps;
 }
 
+// Parse PS1 MKT 11-button Brutality combo sequences (rapid close-range dial burst, ZERO BLK-buffering!).
+// Enforces >=38ms neutral gap on consecutive identical buttons (HP,HP / LK,LK) so 60Hz PS1 never drops a tap,
+// while staying ~820ms total so the entire 11-hit burst links cleanly inside the FINISH HIM Brutality window.
+export function parseBrutalitySteps(inputStr) {
+  if (!inputStr) return null;
+  const rawTokens = String(inputStr)
+    .replace(/,/g, " ")
+    .replace(/\s*\+\s*/g, "+")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const mapTok = (t) => {
+    const up = t.toUpperCase();
+    if (up === "BL") return "BLK";
+    if (["HP", "LP", "HK", "LK", "BLK", "RUN"].includes(up)) return up;
+    return null;
+  };
+  const parsed = [];
+  for (const tok of rawTokens) {
+    const parts = tok.split("+").map(mapTok).filter(Boolean);
+    if (!parts.length) return null;
+    parsed.push(parts);
+  }
+  if (!parsed.length) return null;
+  const steps = [];
+  for (let i = 0; i < parsed.length; i++) {
+    const parts = parsed[i];
+    const nextParts = i + 1 < parsed.length ? parsed[i + 1] : null;
+    const isLast = i === parsed.length - 1;
+    const repeats = Boolean(nextParts && parts.some((p) => nextParts.includes(p)));
+    steps.push({
+      hold: parts,
+      ms: isLast ? 95 : 48,
+      ...(isLast ? {} : { gap: repeats ? 38 : 28 })
+    });
+  }
+  return steps;
+}
+
+// Verified PlayStation 1 Mortal Kombat Trilogy 11-hit Brutalities (Close range on FINISH HIM!)
+const PSX_MKT_BRUTALITIES = {
+  kung_lao:         "HP, LP, LK, HK, BLK, HP, LP, LK, HK, BLK, HP",
+  noob_saibot:      "HP, LK, LP, BLK, LK, HK, HP, LP, BLK, LK, HK",
+  sub_zero:         "HP, LP, HP, BLK, LK, LK, HK, HK, LP, HP, LP",
+  classic_sub_zero: "HP, HP, LK, BLK, HK, LK, HK, HP, LP, LP, LK",
+  scorpion:         "HP, HP, BLK, HK, HK, LK, HK, HP, HP, LP, HP",
+  rayden:           "HP, HP, LK, LK, LK, HK, LP, LP, LP, BLK, BLK",
+  kitana:           "HP, HP, BLK, HK, BLK, LK, BLK, LP, BLK, HP, HK",
+  mileena:          "HP, LP, HP, LK, HK, LK, HK, BLK, BLK, LP, HP",
+  jade:             "HP, LK, HP, LP, HK, HK, LK, BLK, HP, LP, HK",
+  sindel:           "HP, BLK, LK, HK, BLK, LK, HK, BLK, LP, HP, LK",
+  sonya:            "HP, BLK, LK, HP, BLK, LK, HP, LP, BLK, LK, HK",
+  kano:             "HP, LP, BLK, LP, HP, BLK, HK, LK, BLK, HK, LK",
+  kabal:            "HP, BLK, LK, LK, LK, HK, LP, LP, LP, HP, LP",
+  sheeva:           "HP, LP, BLK, HK, LK, BLK, HK, LK, HP, LP, LK",
+  stryker:          "HP, LK, HP, HK, LK, HP, LP, HP, LK, HK, LK",
+  shang_tsung:      "HP, BLK, BLK, BLK, LK, HP, LP, LK, LK, HK, HP",
+  liu_kang:         "HP, LP, HP, BLK, LK, HK, LK, HK, LP, HP, LP",
+  johnny_cage:      "HP, HK, LK, LP, HP, HK, HK, HP, HP, LP, HP",
+  baraka:           "HP, HP, HP, LP, LP, BLK, HK, HK, LK, LK, BLK",
+  jax:              "HP, HP, HP, BLK, LP, HP, HP, HP, BLK, LP, HP",
+  reptile:          "HP, BLK, HK, HK, BLK, HP, LP, LK, LK, BLK, LP",
+  ermac:            "HP, HP, LP, BLK, HK, LK, BLK, HP, LP, LK, HK",
+  rain:             "HP, HP, BLK, LK, HK, BLK, LK, HK, BLK, HP, LP",
+  smoke:            "HP, LK, HK, BLK, LK, HK, HP, LP, LK, HK, LP",
+  human_smoke:      "HP, LP, LK, HK, BLK, LK, HK, HP, LP, LK, HP",
+  cyrax:            "HP, HK, HP, HK, HK, HP, HK, HP, HK, LK, LP",
+  sektor:           "HP, HP, LK, HK, BLK, BLK, LK, LK, HK, HK, LP",
+  nightwolf:        "HP, HP, HK, LK, LK, BLK, BLK, LP, LP, HP, BLK"
+};
+
 function inferFinisherMeta(m) {
   const n = String(m.nameEn || "").toLowerCase();
   let kind = m.kind || "fatality";
@@ -146,31 +217,53 @@ function inferFinisherMeta(m) {
 
 // Helper to enrich fighter moves with auto-parsed executable steps where applicable
 function defineRoster(list, gameMode) {
-  return list.map((f) => ({
-    ...f,
-    gameMode,
-    aliases: f.aliases || [],
-    specials: (f.specials || []).map((m, idx) => ({
-      ...m,
-      key: m.key || `${f.id}_s${idx + 1}`,
-      steps: m.steps || parseMoveSteps(m.input)
-    })),
-    combos: (f.combos || []).map((m, idx) => ({
-      ...m,
-      key: m.key || `${f.id}_c${idx + 1}`,
-      steps: m.steps || parseMoveSteps(m.input)
-    })),
-    finishers: (f.finishers || []).map((m, idx) => {
-      const meta = inferFinisherMeta(m);
-      return {
+  return list.map((f) => {
+    const rawFinishers = [...(f.finishers || [])];
+    if (
+      gameMode === "mk" &&
+      PSX_MKT_BRUTALITIES[f.id] &&
+      !rawFinishers.some((m) => m.kind === "brutality")
+    ) {
+      rawFinishers.push({
+        kind: "brutality",
+        range: "close",
+        nameEn: "Brutality (11-Hit Close)",
+        nameRu: "Brutality (11 ударов вплотную)",
+        input: PSX_MKT_BRUTALITIES[f.id]
+      });
+    }
+    return {
+      ...f,
+      gameMode,
+      aliases: f.aliases || [],
+      specials: (f.specials || []).map((m, idx) => ({
         ...m,
-        key: m.key || `${f.id}_f${idx + 1}`,
-        kind: meta.kind,
-        range: meta.range,
-        steps: m.steps || (gameMode === "mk" ? parseFinisherSteps(m.input) : parseMoveSteps(m.input))
-      };
-    })
-  }));
+        key: m.key || `${f.id}_s${idx + 1}`,
+        steps: m.steps || parseMoveSteps(m.input)
+      })),
+      combos: (f.combos || []).map((m, idx) => ({
+        ...m,
+        key: m.key || `${f.id}_c${idx + 1}`,
+        steps: m.steps || parseMoveSteps(m.input)
+      })),
+      finishers: rawFinishers.map((m, idx) => {
+        const meta = inferFinisherMeta(m);
+        return {
+          ...m,
+          key: m.key || `${f.id}_f${idx + 1}`,
+          kind: meta.kind,
+          range: meta.range,
+          steps:
+            m.steps ||
+            (meta.kind === "brutality"
+              ? parseBrutalitySteps(m.input)
+              : gameMode === "mk"
+                ? parseFinisherSteps(m.input)
+                : parseMoveSteps(m.input))
+        };
+      })
+    };
+  });
 }
 
 export const MK_FIGHTERS = defineRoster([

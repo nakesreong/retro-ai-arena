@@ -3,9 +3,32 @@
 //   - Fighting Games (MK / Tekken): 1P/2P Fighter Moves, Combos & Finishers
 //   - Non-Fighting Games (Diablo PS1, Metal Slug X, Resident Evil 2, Generic PS1/MD): Live Keybind Control Guide
 
-import { getButtonSubLabels, getActiveP1Labels, getActiveP1PsxExtraLabels } from "../consoles.js";
+import {
+  KEY_PRESETS,
+  KEY_PRESET_IDS,
+  getButtonSubLabels,
+  getActiveP1Labels,
+  getActiveP1PsxExtraLabels
+} from "../consoles.js";
 import { getRosterForRom, findFighterByQuery, isTekkenRom, formatMoveForPlayer } from "../movelists.js";
 import { isFighterGuideRom, buildGameGuide } from "../game_guides.js";
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+const VOICE_OPTIONS = [
+  { value: "Fenrir", en: "Fenrir (Dry Baritone)", ru: "Fenrir (Сухой баритон)" },
+  { value: "Alnilam", en: "Alnilam (Warm Relaxed)", ru: "Alnilam (Тёплый спокойный)" },
+  { value: "Charon", en: "Charon (Deep Announcer)", ru: "Charon (Глубокий диктор)" },
+  { value: "Orus", en: "Orus (Firm Adult)", ru: "Orus (Твёрдый взрослый)" },
+  { value: "Enceladus", en: "Enceladus (Smooth Low)", ru: "Enceladus (Мягкий низкий)" },
+  { value: "Puck", en: "Puck (Lively)", ru: "Puck (Живой)" }
+];
 
 export function createMoveRail({
   prefs,
@@ -18,10 +41,19 @@ export function createMoveRail({
   setP1FighterId,
   getLiveSynced,
   onFocusCanvas,
-  onManualFighterChange
+  onManualFighterChange,
+  onSaveControlProfile,
+  onSyncPartnerConfig,
+  onSyncSettingsModal,
+  onOpenSettings,
+  onVoiceConfigChange,
+  onTestVoice,
+  onWarmupStt
 }) {
   let activeMovesSide = "p1";
   let lastRenderedMoveKey = null;
+  let lastBiosSummary = null;
+  let lastRing1Summary = null;
 
   const DEFAULT_SECTIONS = { specials: true, combos: true, finishers: false };
   let sectionOpen = { ...DEFAULT_SECTIONS };
@@ -55,13 +87,18 @@ export function createMoveRail({
     throw: { en: "THROW", ru: "БРОСОК", cls: "tag-throw" }
   };
 
+  function isPreGameMode() {
+    return !String(getRomName() || "").trim();
+  }
+
   function inFighterGuideMode() {
+    if (isPreGameMode()) return false;
     return isFighterGuideRom(getRomName(), getSessionMode?.() || "fighting_2p");
   }
 
   function updateHudFighterLabels() {
     const romName = getRomName();
-    if (!inFighterGuideMode()) {
+    if (!romName || !inFighterGuideMode()) {
       els.hudP1Name.textContent = `${prefs.playerName.toUpperCase()} (1P)`;
       els.hudP2Name.textContent = `${prefs.partnerName.toUpperCase()} (2P)`;
       return;
@@ -86,8 +123,8 @@ export function createMoveRail({
     const extra = getActiveP1PsxExtraLabels(prefs.preset, prefs.customKeys, romName);
     const tr = getT();
 
-    if (!inFighterGuideMode()) {
-      const guide = buildGameGuide({ romName, activeSystem, labels: L, extra, lang: prefs.lang });
+    if (romName && !inFighterGuideMode()) {
+      const guide = buildGameGuide({ romName, activeSystem, labels: L, extra, lang: prefs.lang, presetId: prefs.preset });
       const html = guide.kbdPills.map((p) => `<span class="kbd-pill">${p}</span>`).join("");
       if (els.quickLegendEl) els.quickLegendEl.innerHTML = html;
       if (els.kbdStripEl) {
@@ -99,24 +136,47 @@ export function createMoveRail({
     const sub = getButtonSubLabels(activeSystem, romName);
     const tekken = activeSystem === "psx" && isTekkenRom(romName);
     const isRu = prefs.lang === "ru";
-    const atkPills = tekken
-      ? [
-          `<span class="kbd-pill">${isRu ? "Л.Рука" : "L.Punch"}(${sub.HP}): <strong>${L.HP}</strong></span>`,
-          `<span class="kbd-pill">${isRu ? "П.Рука" : "R.Punch"}(${sub.LP}): <strong>${L.LP}</strong></span>`,
-          `<span class="kbd-pill">${isRu ? "П.Нога" : "R.Kick"}(${sub.HK}): <strong>${L.HK}</strong></span>`,
-          `<span class="kbd-pill">${isRu ? "Л.Нога" : "L.Kick"}(${sub.LK}): <strong>${L.LK}</strong></span>`,
-          `<span class="kbd-pill">${isRu ? "Блок" : "Block"}: <strong>${L.LEFT}/${L.RIGHT}</strong></span>`
-        ]
-      : [
-          `<span class="kbd-pill">HP(${sub.HP}): <strong>${L.HP}</strong></span>`,
-          `<span class="kbd-pill">LP(${sub.LP}): <strong>${L.LP}</strong></span>`,
-          `<span class="kbd-pill">HK(${sub.HK}): <strong>${L.HK}</strong></span>`,
-          `<span class="kbd-pill">LK(${sub.LK}): <strong>${L.LK}</strong></span>`,
-          `<span class="kbd-pill">BLK(${sub.BLK}): <strong>${L.BLK}</strong></span>`,
-          `<span class="kbd-pill">RUN(${sub.RUN}): <strong>${L.RUN}</strong></span>`
-        ];
+    const atkPills =
+      prefs.preset === "metal_slug_rungun"
+        ? isRu
+          ? [
+              `<span class="kbd-pill">Прыжок/Верблюд: <strong>${L.LP}</strong></span>`,
+              `<span class="kbd-pill">Присед: <strong>${L.DOWN}</strong></span>`,
+              `<span class="kbd-pill">Огонь: <strong>${L.HP}</strong></span>`,
+              `<span class="kbd-pill">Вверх: <strong>${L.FIRE_UP || "↑"}</strong></span>`,
+              `<span class="kbd-pill">Вниз: <strong>${L.FIRE_DOWN || "↓"}</strong></span>`,
+              `<span class="kbd-pill">Граната: <strong>${L.LK}</strong></span>`
+            ]
+          : [
+              `<span class="kbd-pill">Jump/Slug: <strong>${L.LP}</strong></span>`,
+              `<span class="kbd-pill">Crouch: <strong>${L.DOWN}</strong></span>`,
+              `<span class="kbd-pill">Fire: <strong>${L.HP}</strong></span>`,
+              `<span class="kbd-pill">Up: <strong>${L.FIRE_UP || "↑"}</strong></span>`,
+              `<span class="kbd-pill">Down: <strong>${L.FIRE_DOWN || "↓"}</strong></span>`,
+              `<span class="kbd-pill">Grenade: <strong>${L.LK}</strong></span>`
+            ]
+        : tekken
+          ? [
+              `<span class="kbd-pill">${isRu ? "Л.Рука" : "L.Punch"}(${sub.HP}): <strong>${L.HP}</strong></span>`,
+              `<span class="kbd-pill">${isRu ? "П.Рука" : "R.Punch"}(${sub.LP}): <strong>${L.LP}</strong></span>`,
+              `<span class="kbd-pill">${isRu ? "П.Нога" : "R.Kick"}(${sub.HK}): <strong>${L.HK}</strong></span>`,
+              `<span class="kbd-pill">${isRu ? "Л.Нога" : "L.Kick"}(${sub.LK}): <strong>${L.LK}</strong></span>`,
+              `<span class="kbd-pill">${isRu ? "Блок" : "Block"}: <strong>${L.LEFT}/${L.RIGHT}</strong></span>`
+            ]
+          : [
+              `<span class="kbd-pill">HP(${sub.HP}): <strong>${L.HP}</strong></span>`,
+              `<span class="kbd-pill">LP(${sub.LP}): <strong>${L.LP}</strong></span>`,
+              `<span class="kbd-pill">HK(${sub.HK}): <strong>${L.HK}</strong></span>`,
+              `<span class="kbd-pill">LK(${sub.LK}): <strong>${L.LK}</strong></span>`,
+              `<span class="kbd-pill">BLK(${sub.BLK}): <strong>${L.BLK}</strong></span>`,
+              `<span class="kbd-pill">RUN(${sub.RUN}): <strong>${L.RUN}</strong></span>`
+            ];
+    const moveChunk =
+      prefs.preset === "metal_slug_rungun"
+        ? `<span class="kbd-pill">${isRu ? "Бег" : "Run"}: <strong>${L.LEFT}/${L.RIGHT}</strong></span>`
+        : `<span class="kbd-pill">${tr.moveLabel}: <strong>${L.UP}${L.LEFT}${L.DOWN}${L.RIGHT}</strong></span>`;
     const html = [
-      `<span class="kbd-pill">${tr.moveLabel}: <strong>${L.UP}${L.LEFT}${L.DOWN}${L.RIGHT}</strong></span>`,
+      moveChunk,
       ...atkPills,
       `<span class="kbd-pill">Start: <strong>${L.START}</strong></span>`
     ].join("");
@@ -126,13 +186,268 @@ export function createMoveRail({
     }
   }
 
+  function updatePreGameStatusPills() {
+    const biosEl = document.getElementById("rail-bios-status");
+    const ring1El = document.getElementById("rail-ring1-status");
+    const tr = getT();
+    if (biosEl) {
+      if (lastBiosSummary) {
+        biosEl.textContent = lastBiosSummary.text;
+        biosEl.classList.toggle("is-ok", Boolean(lastBiosSummary.ok));
+      } else {
+        biosEl.textContent = prefs.lang === "ru" ? "HLE (встроенный)" : "Built-in HLE";
+        biosEl.classList.remove("is-ok");
+      }
+    }
+    if (ring1El) {
+      if (lastRing1Summary) {
+        ring1El.textContent = lastRing1Summary.text;
+        ring1El.classList.toggle("is-ok", Boolean(lastRing1Summary.ok));
+      } else {
+        ring1El.textContent = prefs.lang === "ru" ? "Ожидание..." : "Checking...";
+        ring1El.classList.remove("is-ok");
+      }
+    }
+    const biosLbl = document.getElementById("rail-bios-lbl");
+    if (biosLbl) biosLbl.textContent = tr.pregameBiosLabel;
+    const ring1Lbl = document.getElementById("rail-ring1-lbl");
+    if (ring1Lbl) ring1Lbl.textContent = tr.pregameRing1Label;
+  }
+
+  function setPreGameServerStatus({ biosFiles = null, decisionRing1 = null } = {}) {
+    if (biosFiles !== null) {
+      if (biosFiles.length > 0) {
+        lastBiosSummary = { ok: true, text: biosFiles.map((b) => b.name).join(", ") };
+      } else {
+        lastBiosSummary = { ok: false, text: prefs.lang === "ru" ? "HLE (встроенный)" : "Built-in HLE" };
+      }
+    }
+    if (decisionRing1 !== null) {
+      if (decisionRing1?.configured) {
+        const p50 = decisionRing1.p50Ms != null ? ` · p50 ${decisionRing1.p50Ms}ms` : "";
+        lastRing1Summary = { ok: true, text: `READY (${decisionRing1.keySource || "free"})${p50}` };
+      } else {
+        lastRing1Summary = { ok: false, text: prefs.lang === "ru" ? "Не настроен" : "Not configured" };
+      }
+    }
+    updatePreGameStatusPills();
+  }
+
+  function syncPreGameInputs() {
+    if (!isPreGameMode()) return;
+    const p1 = document.getElementById("rail-inp-p1");
+    const p2 = document.getElementById("rail-inp-p2");
+    const preset = document.getElementById("rail-sel-preset");
+    const ttsProv = document.getElementById("rail-sel-tts-provider");
+    const ttsVoice = document.getElementById("rail-sel-tts-voice");
+    const sttMode = document.getElementById("rail-sel-stt-mode");
+    const chkAuto = document.getElementById("rail-chk-auto-join");
+    const chkFrames = document.getElementById("rail-chk-stream-frames");
+    const chkRing1 = document.getElementById("rail-chk-ring1");
+    if (p1 && document.activeElement !== p1) p1.value = prefs.playerName;
+    if (p2 && document.activeElement !== p2) p2.value = prefs.partnerName;
+    if (preset) preset.value = prefs.preset;
+    if (ttsProv) ttsProv.value = prefs.ttsProvider || "gemini";
+    if (ttsVoice) ttsVoice.value = prefs.ttsVoice || "Fenrir";
+    if (sttMode) sttMode.value = prefs.sttMode || "auto";
+    if (chkAuto) chkAuto.checked = Boolean(prefs.autoJoinP2);
+    if (chkFrames) chkFrames.checked = Boolean(prefs.streamFrames);
+    if (chkRing1) chkRing1.checked = Boolean(prefs.ring1Tactics);
+    updatePreGameStatusPills();
+  }
+
+  function renderPreGameBriefing() {
+    const tr = getT();
+    const isRu = prefs.lang === "ru";
+
+    if (els.movelistTitleEl) els.movelistTitleEl.textContent = tr.pregameRailTitle;
+    if (els.btnMovelist) els.btnMovelist.textContent = tr.btnBriefing;
+    if (els.movesControlsEl) els.movesControlsEl.classList.add("hidden");
+
+    const paragraphsHtml = (tr.pregameParagraphs || [])
+      .map((p) => `<p class="pregame-para">${escapeHtml(p)}</p>`)
+      .join("");
+
+    const presetOptionsHtml = KEY_PRESET_IDS.map((pid) => {
+      const def = KEY_PRESETS[pid];
+      const lbl = isRu ? def.labelRu : def.labelEn;
+      const sel = prefs.preset === pid ? " selected" : "";
+      return `<option value="${pid}"${sel}>${escapeHtml(lbl)}</option>`;
+    }).join("");
+
+    const voiceOptionsHtml = VOICE_OPTIONS.map((v) => {
+      const sel = (prefs.ttsVoice || "Fenrir") === v.value ? " selected" : "";
+      return `<option value="${v.value}"${sel}>${escapeHtml(isRu ? v.ru : v.en)}</option>`;
+    }).join("");
+
+    lastRenderedMoveKey = `pregame:${prefs.lang}`;
+
+    els.movelistBodyEl.innerHTML = `
+      <section class="pregame-manifesto">
+        <div class="pregame-kicker-row">
+          <span class="pregame-kicker">${escapeHtml(tr.pregameKicker)}</span>
+          <span class="pregame-badge">${escapeHtml(tr.pregameBadge)}</span>
+        </div>
+        <h3 class="pregame-headline">${escapeHtml(tr.pregameHeadline)}</h3>
+        <div class="pregame-copy">${paragraphsHtml}</div>
+        <div class="pregame-sign">${escapeHtml(tr.pregameSignature)}</div>
+      </section>
+
+      <section class="pregame-setup">
+        <div class="pregame-setup-head">
+          <h4>${escapeHtml(tr.pregameSetupTitle)}</h4>
+          <button type="button" id="rail-btn-all-settings" class="btn btn-ghost btn-xs">${escapeHtml(tr.pregameBtnAllSettings)}</button>
+        </div>
+
+        <div class="pregame-grid-2">
+          <div class="pregame-field">
+            <label for="rail-inp-p1">${escapeHtml(tr.lblPlayerName)}</label>
+            <input id="rail-inp-p1" class="input-full pregame-input" type="text" maxlength="24" value="${escapeHtml(prefs.playerName)}" />
+          </div>
+          <div class="pregame-field">
+            <label for="rail-inp-p2">${escapeHtml(tr.lblPartnerName)}</label>
+            <input id="rail-inp-p2" class="input-full pregame-input" type="text" maxlength="24" value="${escapeHtml(prefs.partnerName)}" />
+          </div>
+        </div>
+
+        <div class="pregame-field">
+          <div class="pregame-label-row">
+            <label for="rail-sel-preset">${escapeHtml(tr.lblKeyPreset)}</label>
+            <button type="button" id="rail-btn-remap" class="btn btn-ghost btn-xs">${escapeHtml(tr.pregameBtnRemap)}</button>
+          </div>
+          <select id="rail-sel-preset" class="input-full pregame-select">${presetOptionsHtml}</select>
+          <p class="pregame-note">${escapeHtml(tr.pregamePerGameHint)}</p>
+        </div>
+
+        <div class="pregame-grid-2">
+          <div class="pregame-field">
+            <label for="rail-sel-tts-provider">${escapeHtml(tr.lblTtsProvider)}</label>
+            <select id="rail-sel-tts-provider" class="input-full pregame-select">
+              <option value="gemini"${(prefs.ttsProvider || "gemini") === "gemini" ? " selected" : ""}>Gemini 3.8 TTS</option>
+              <option value="browser"${prefs.ttsProvider === "browser" ? " selected" : ""}>${isRu ? "Браузер (Fallback)" : "Browser Speech"}</option>
+            </select>
+          </div>
+          <div class="pregame-field">
+            <label for="rail-sel-tts-voice">${escapeHtml(tr.lblTtsVoice)}</label>
+            <select id="rail-sel-tts-voice" class="input-full pregame-select">${voiceOptionsHtml}</select>
+          </div>
+        </div>
+
+        <div class="pregame-field">
+          <label for="rail-sel-stt-mode">${escapeHtml(tr.lblSttMode)}</label>
+          <select id="rail-sel-stt-mode" class="input-full pregame-select">
+            <option value="auto"${(prefs.sttMode || "auto") === "auto" ? " selected" : ""}>Auto (Whisper → Gemini → Browser)</option>
+            <option value="gemini"${prefs.sttMode === "gemini" ? " selected" : ""}>Gemini Flash STT</option>
+            <option value="whisper"${prefs.sttMode === "whisper" ? " selected" : ""}>Local Whisper GPU</option>
+            <option value="browser"${prefs.sttMode === "browser" ? " selected" : ""}>Browser Web Speech</option>
+          </select>
+        </div>
+
+        <div class="pregame-btn-row">
+          <button type="button" id="rail-btn-test-voice" class="btn btn-partner btn-xs">${escapeHtml(tr.btnTestVoice)}</button>
+          <button type="button" id="rail-btn-warmup-stt" class="btn btn-ghost btn-xs">${escapeHtml(tr.btnWarmupStt)}</button>
+        </div>
+
+        <div class="pregame-checks">
+          <label class="checkbox-row pregame-chk">
+            <input type="checkbox" id="rail-chk-auto-join"${prefs.autoJoinP2 ? " checked" : ""} />
+            <span>${escapeHtml(tr.chkAutoJoin)}</span>
+          </label>
+          <label class="checkbox-row pregame-chk">
+            <input type="checkbox" id="rail-chk-stream-frames"${prefs.streamFrames ? " checked" : ""} />
+            <span>${escapeHtml(tr.chkStreamFrames)}</span>
+          </label>
+          <label class="checkbox-row pregame-chk">
+            <input type="checkbox" id="rail-chk-ring1"${prefs.ring1Tactics ? " checked" : ""} />
+            <span>${isRu ? "Ring 1 Таламус (~170ms, бесплатный ключ)" : "Ring 1 Decision Thalamus (~170ms, Free Key)"}</span>
+          </label>
+        </div>
+
+        <div class="pregame-status-strip">
+          <div class="pregame-status-item">
+            <span id="rail-bios-lbl" class="pregame-status-k">${escapeHtml(tr.pregameBiosLabel)}</span>
+            <span id="rail-bios-status" class="pregame-status-v">—</span>
+          </div>
+          <div class="pregame-status-item">
+            <span id="rail-ring1-lbl" class="pregame-status-k">${escapeHtml(tr.pregameRing1Label)}</span>
+            <span id="rail-ring1-status" class="pregame-status-v">—</span>
+          </div>
+        </div>
+      </section>
+    `;
+
+    updatePreGameStatusPills();
+
+    document.getElementById("rail-inp-p1")?.addEventListener("input", (e) => {
+      prefs.playerName = e.target.value.trim() || "Player 1";
+      localStorage.setItem("arena_player_name", prefs.playerName);
+      onSyncPartnerConfig?.();
+      onSyncSettingsModal?.();
+    });
+    document.getElementById("rail-inp-p2")?.addEventListener("input", (e) => {
+      prefs.partnerName = e.target.value.trim() || "Partner AI";
+      localStorage.setItem("arena_partner_name", prefs.partnerName);
+      onSyncPartnerConfig?.();
+      onSyncSettingsModal?.();
+    });
+    document.getElementById("rail-sel-preset")?.addEventListener("change", (e) => {
+      onSaveControlProfile?.({ preset: e.target.value, customKeys: null, scope: "global" });
+      onSyncSettingsModal?.();
+      renderKeyLegends();
+    });
+    document.getElementById("rail-sel-tts-provider")?.addEventListener("change", (e) => {
+      prefs.ttsProvider = e.target.value;
+      onVoiceConfigChange?.({ provider: prefs.ttsProvider });
+      onSyncSettingsModal?.();
+    });
+    document.getElementById("rail-sel-tts-voice")?.addEventListener("change", (e) => {
+      prefs.ttsVoice = e.target.value;
+      onVoiceConfigChange?.({ ttsVoice: prefs.ttsVoice });
+      onSyncSettingsModal?.();
+    });
+    document.getElementById("rail-sel-stt-mode")?.addEventListener("change", (e) => {
+      prefs.sttMode = e.target.value;
+      localStorage.setItem("arena_stt_mode", prefs.sttMode);
+      onSyncSettingsModal?.();
+    });
+    document.getElementById("rail-chk-auto-join")?.addEventListener("change", (e) => {
+      prefs.autoJoinP2 = e.target.checked;
+      localStorage.setItem("arena_auto_join_p2", String(prefs.autoJoinP2));
+      onSyncPartnerConfig?.();
+      onSyncSettingsModal?.();
+    });
+    document.getElementById("rail-chk-stream-frames")?.addEventListener("change", (e) => {
+      prefs.streamFrames = e.target.checked;
+      localStorage.setItem("arena_stream_frames", String(prefs.streamFrames));
+      onSyncSettingsModal?.();
+    });
+    document.getElementById("rail-chk-ring1")?.addEventListener("change", (e) => {
+      prefs.ring1Tactics = e.target.checked;
+      localStorage.setItem("arena_ring1_tactics", String(prefs.ring1Tactics));
+      onSyncPartnerConfig?.();
+      onSyncSettingsModal?.();
+    });
+    document.getElementById("rail-btn-remap")?.addEventListener("click", () => onOpenSettings?.("remap"));
+    document.getElementById("rail-btn-all-settings")?.addEventListener("click", () => onOpenSettings?.("top"));
+    document.getElementById("rail-btn-test-voice")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try { await onTestVoice?.(); } finally { btn.disabled = false; }
+    });
+    document.getElementById("rail-btn-warmup-stt")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try { await onWarmupStt?.(); } finally { btn.disabled = false; }
+    });
+  }
+
   function renderGameControlsGuide() {
     const romName = getRomName();
     const activeSystem = getActiveSystem();
     const labels = getActiveP1Labels(prefs.preset, prefs.customKeys);
     const extra = getActiveP1PsxExtraLabels(prefs.preset, prefs.customKeys, romName);
     const tr = getT();
-    const guide = buildGameGuide({ romName, activeSystem, labels, extra, lang: prefs.lang });
+    const guide = buildGameGuide({ romName, activeSystem, labels, extra, lang: prefs.lang, presetId: prefs.preset });
 
     if (els.movelistTitleEl) els.movelistTitleEl.textContent = guide.railTitle;
     if (els.btnMovelist) els.btnMovelist.textContent = tr.btnGuide;
@@ -179,7 +494,19 @@ export function createMoveRail({
 
   function renderMoveList() {
     const tr = getT();
+    if (isPreGameMode()) {
+      const nextKey = `pregame:${prefs.lang}`;
+      if (lastRenderedMoveKey === nextKey && document.getElementById("rail-inp-p1")) {
+        if (els.movelistTitleEl) els.movelistTitleEl.textContent = tr.pregameRailTitle;
+        if (els.btnMovelist) els.btnMovelist.textContent = tr.btnBriefing;
+        syncPreGameInputs();
+        return;
+      }
+      renderPreGameBriefing();
+      return;
+    }
     if (!inFighterGuideMode()) {
+      lastRenderedMoveKey = `guide:${getRomName()}:${prefs.lang}`;
       renderGameControlsGuide();
       return;
     }
@@ -355,6 +682,8 @@ export function createMoveRail({
     updateHudFighterLabels,
     renderKeyLegends,
     renderMoveList,
+    syncPreGameInputs,
+    setPreGameServerStatus,
     toggleRail,
     closeRail,
     bindEvents

@@ -26,6 +26,12 @@ const {
 } = require("./server/body_schema");
 const { queryCortex } = require("./server/cortex_proxy");
 const { DecisionThalamus, VISION_PRESETS } = require("./server/decision_thalamus");
+const {
+  selectActiveWsClients,
+  MotorStartGuard,
+  FileChangeTracker,
+  isPassiveStance
+} = require("./server/motor_guard");
 const { VoiceBridge } = require("./server/voice_bridge");
 const { ReplayStore } = require("./server/replay_store");
 const { RealWorldPulse } = require("./server/real_world_pulse");
@@ -112,27 +118,31 @@ const replayStore = new ReplayStore({
 });
 
 const wsClients = new Set();
+const motorStartGuard = new MotorStartGuard();
 
-function broadcastMessage(obj) {
+function broadcastMessage(obj, { activeOnly = false } = {}) {
   const payload = JSON.stringify(obj);
+  const targets = activeOnly
+    ? selectActiveWsClients(wsClients, { activeTabId })
+    : Array.from(wsClients).filter((ws) => ws.readyState === 1);
   let count = 0;
-  for (const ws of wsClients) {
-    if (ws.readyState === 1) {
-      ws.send(payload);
-      count++;
-    }
+  for (const ws of targets) {
+    ws.send(payload);
+    count++;
   }
   return count;
 }
 
-function broadcastCommand(cmd) {
+function broadcastCommand(cmd, { allTabs = false } = {}) {
   // Always place `kind: "command"` AFTER `...cmd` so commands carrying their own `kind` field
   // (e.g. legacy `{ type: "finisher", kind: "fatality" }`) NEVER overwrite the WebSocket envelope kind!
+  // Route motor/control commands strictly to the single active tab (`activeOnly: !allTabs`) so background
+  // zombie tabs NEVER receive duplicate START presses, stance swaps, or replay starts (`delivered: 2` fix!).
   const payload = { ...cmd, kind: "command" };
   if (cmd && cmd.type === "finisher" && cmd.kind && cmd.kind !== "command" && !cmd.finisherKind) {
     payload.finisherKind = cmd.kind;
   }
-  return broadcastMessage(payload);
+  return broadcastMessage(payload, { activeOnly: !allTabs });
 }
 
 const eventBus = new ArenaEventBus({
@@ -234,6 +244,7 @@ let lastEmittedBigSwingMs = 0;
 let lastEmittedGambitMs = 0;
 let activePolicyPayload = null;
 let activeRamMap = null;
+let ring1EnabledState = null;
 let lastAutoLoadedP2Fighter = null;
 let lastPolicyNumbEmitMs = 0;
 let lastCommandStatus = null;
@@ -509,7 +520,7 @@ function applyActivePolicy(spec, { say = "" } = {}) {
   return { ok: true, delivered, policy: activePolicyPayload };
 }
 
-function applyActiveStance({ stance, patch = null, voiceMask = undefined, say = "", rationale = "" } = {}) {
+function applyActiveStance({ stance, patch = null, voiceMask = undefined, say = "", rationale = "", keepHoldStill = false, source = "agent" } = {}) {
   if (!activePolicyPayload) {
     return { ok: false, error: "No active combat policy to switch stance on" };
   }
@@ -529,15 +540,22 @@ function applyActiveStance({ stance, patch = null, voiceMask = undefined, say = 
   eventBus.updateCortexBoard({
     activePolicy: buildCortexActivePolicyCard(activePolicyPayload)
   });
+  let holdStillCleared = false;
+  if (!keepHoldStill && !isPassiveStance(cleanStance) && agreementsStore.getSnapshot().holdStill?.active) {
+    applyAgreementsUpdate({ set: { holdStill: false } }, { by: source, source });
+    holdStillCleared = true;
+  }
   const cmd = { type: "set_stance", stance: cleanStance };
   if (patch && typeof patch === "object") cmd.patch = patch;
   if (say) cmd.say = String(say);
+  if (keepHoldStill) cmd.keepHoldStill = true;
   const delivered = broadcastCommand(cmd);
   dossierStore.appendMatchLog({
     event: "stance_switched",
     policyId: activePolicyPayload.id,
     fighter: activePolicyPayload.fighter,
-    stance: cleanStance
+    stance: cleanStance,
+    ...(holdStillCleared ? { holdStillCleared: true } : {})
   });
   if (prevStance !== cleanStance) {
     agencyLedger.recordDecision({
@@ -549,7 +567,7 @@ function applyActiveStance({ stance, patch = null, voiceMask = undefined, say = 
       auto: true
     });
   }
-  return { ok: true, delivered, stance: cleanStance, policy: buildCortexActivePolicyCard(activePolicyPayload) };
+  return { ok: true, delivered, stance: cleanStance, holdStillCleared, policy: buildCortexActivePolicyCard(activePolicyPayload) };
 }
 
 function clearActivePolicy({ say = "" } = {}) {
@@ -707,9 +725,11 @@ function loadPolicyFromDiskFile(filePath, { sourceKind = "override", fighterHint
 
 let policyWatchDebounce = null;
 let engramWatchDebounce = null;
+const policyFileTracker = new FileChangeTracker();
 try {
   fs.mkdirSync(LIVE_DIR, { recursive: true });
   fs.mkdirSync(POLICIES_DIR, { recursive: true });
+  policyFileTracker.seed([POLICY_JS_FILE, POLICY_JSON_FILE]);
   fs.watch(LIVE_DIR, (evType, filename) => {
     if (!filename) return;
     const low = String(filename).toLowerCase();
@@ -718,6 +738,7 @@ try {
     if (policyWatchDebounce) clearTimeout(policyWatchDebounce);
     policyWatchDebounce = setTimeout(() => {
       policyWatchDebounce = null;
+      if (!policyFileTracker.hasChanged(full)) return;
       loadPolicyFromDiskFile(full, { sourceKind: "override" });
     }, 220);
   });
@@ -749,7 +770,10 @@ function isAcceptedTabMessage(msg, ws = null) {
   const tabId = msg?.payload?.tabId || msg?.tabId || null;
   const hidden = Boolean(msg?.payload?.documentHidden);
   const now = Date.now();
-  if (ws && tabId) ws._tabId = tabId;
+  if (ws) {
+    if (tabId) ws._tabId = tabId;
+    ws._lastSeenMs = now;
+  }
   if (hidden) return false;
   if (!tabId) return true;
 
@@ -804,6 +828,14 @@ function syncMirrorToBrowser({ say = "" } = {}) {
 }
 
 function getCurrentBodySnapshot(nowMs = Date.now(), { role = "deep" } = {}) {
+  const selfFlags = eventBus.getSelfFlagsSnapshot(nowMs, {
+    paused: Boolean(latestState.paused),
+    pauseSource: latestState.paused ? (latestState.pauseSource || null) : null,
+    ramScreen: latestState.ramScreen || null,
+    inMatch: Boolean(latestState.inMatch),
+    p2Human: latestState.p2Human ?? null,
+    sessionMode: latestState.sessionMode || "fighting_2p"
+  });
   return buildBodySnapshot({
     latestState,
     latestTelemetry,
@@ -814,6 +846,7 @@ function getCurrentBodySnapshot(nowMs = Date.now(), { role = "deep" } = {}) {
       p1Fighter: latestState.p1Fighter || latestState.p1FighterHint,
       p2Fighter: latestState.p2Fighter
     }),
+    selfFlags,
     wsClients: wsClients.size,
     lastCommandStatus,
     role
@@ -949,9 +982,23 @@ function buildLiveNowSnapshot(nowMs = Date.now(), { role = "agent", compact = fa
     };
   }
 
+  const agentStatus = eventBus.getAgentStatus(nowMs);
+  const pauseSource = latestState.paused ? (latestState.pauseSource || null) : null;
+  const selfFlags = eventBus.getSelfFlagsSnapshot(nowMs, {
+    paused: Boolean(latestState.paused),
+    pauseSource,
+    ramScreen: latestState.ramScreen || null,
+    inMatch: Boolean(latestState.inMatch),
+    p2Human: latestState.p2Human ?? null,
+    sessionMode: latestState.sessionMode || "fighting_2p"
+  });
   const snap = {
     connected: Boolean(latestState.connected),
     paused: Boolean(latestState.paused),
+    pauseSource,
+    manualPauseByP1: Boolean(latestState.paused && pauseSource === "player"),
+    introspection: agentStatus.introspection,
+    selfFlags,
     inMatch: Boolean(latestState.inMatch),
     phase: latestState.phase || "OUT_OF_MATCH",
     menuState: latestState.menuState || "IDLE",
@@ -2037,7 +2084,9 @@ const server = http.createServer(async (req, res) => {
         patch: body.patch || null,
         voiceMask: body.voiceMask,
         say: body.say || "",
-        rationale: body.rationale || body.why || ""
+        rationale: body.rationale || body.why || "",
+        keepHoldStill: Boolean(body.keepHoldStill),
+        source: String(body.source || body.by || "agent").trim().toLowerCase()
       });
       if (!resObj.ok) return sendJson(res, 400, resObj);
       return sendJson(res, 200, { ...resObj, liveNow: buildLiveNowSnapshot() });
@@ -2074,6 +2123,7 @@ const server = http.createServer(async (req, res) => {
       const resObj = applyActivePolicy(body, { say: body.say || "" });
       if (body.persistFile) {
         fs.writeFileSync(POLICY_JS_FILE, String(body.code), "utf8");
+        policyFileTracker.seed([POLICY_JS_FILE]);
       }
       return sendJson(res, 200, {
         ok: true,
@@ -2134,7 +2184,6 @@ const server = http.createServer(async (req, res) => {
   // Unified Atomic Embodied Turn Endpoint (Hands + Rules + Pad + Say + Triage in ONE call — zero Truth Gate!)
   if (req.method === "POST" && pathname === "/api/act") {
     try {
-      eventBus.noteAgentActivity();
       const body = await readJsonBody(req);
       const VALID_HANDS = new Set(["keep", "drop", "guard", "pause", "resume", "clear_rules"]);
       const hands = String(body.hands || "").trim().toLowerCase();
@@ -2146,8 +2195,20 @@ const server = http.createServer(async (req, res) => {
       }
 
       const source = String(body.source || body.by || "agent").trim().toLowerCase();
+      eventBus.noteAgentActivity(source);
       const handsApplied = [];
       let delivered = wsClients.size;
+      let justUnpaused = false;
+
+      // Optional voluntary internal thinking flag ("I am thinking/editing — remember why I paused!")
+      if (body.thinkingDone) {
+        eventBus.setThinkingFlag(false);
+        handsApplied.push("thinking_done");
+      } else if (body.thinking !== undefined && body.thinking !== false) {
+        const reason = typeof body.thinking === "string" && body.thinking.trim() ? body.thinking.trim() : "thinking";
+        eventBus.setThinkingFlag(true, { reason, by: source });
+        handsApplied.push(`thinking:${reason.slice(0, 32)}`);
+      }
 
       // 1. Execute explicit physical hand posture FIRST
       if (hands === "drop" || hands === "guard") {
@@ -2167,7 +2228,8 @@ const server = http.createServer(async (req, res) => {
         handsApplied.push(hands === "guard" ? "hold_still_guard" : "hold_still");
       } else if (hands === "pause") {
         latestState.paused = true;
-        delivered = broadcastCommand({ type: "pause", paused: true });
+        latestState.pauseSource = "agent";
+        delivered = broadcastCommand({ type: "pause", paused: true, source: "agent" });
         noteMotorCommandResult("act:pause", delivered);
         dossierStore.persistLiveState(latestState);
         handsApplied.push("pause_on");
@@ -2185,9 +2247,18 @@ const server = http.createServer(async (req, res) => {
         const rAg = applyAgreementsUpdate({ set: setPatch }, { by: source, source });
         delivered = rAg.delivered;
         handsApplied.push("hold_still_off");
+        if (body.thinking === undefined) {
+          eventBus.setThinkingFlag(false);
+        }
         if (latestState.paused) {
+          eventBus.noteAgentUnpause({
+            screen: latestState.ramScreen || null,
+            p2Human: latestState.p2Human ?? null
+          });
           latestState.paused = false;
-          delivered = broadcastCommand({ type: "pause", paused: false });
+          latestState.pauseSource = null;
+          justUnpaused = true;
+          delivered = broadcastCommand({ type: "pause", paused: false, source: "agent" });
           noteMotorCommandResult("act:unpause", delivered);
           dossierStore.persistLiveState(latestState);
           handsApplied.push("pause_off");
@@ -2197,8 +2268,14 @@ const server = http.createServer(async (req, res) => {
         delivered = rAg.delivered;
         handsApplied.push("agreements_cleared");
         if (latestState.paused) {
+          eventBus.noteAgentUnpause({
+            screen: latestState.ramScreen || null,
+            p2Human: latestState.p2Human ?? null
+          });
           latestState.paused = false;
-          delivered = broadcastCommand({ type: "pause", paused: false });
+          latestState.pauseSource = null;
+          justUnpaused = true;
+          delivered = broadcastCommand({ type: "pause", paused: false, source: "agent" });
           noteMotorCommandResult("act:unpause", delivered);
           dossierStore.persistLiveState(latestState);
           handsApplied.push("pause_off");
@@ -2229,7 +2306,12 @@ const server = http.createServer(async (req, res) => {
           ? body.padHold.split(/[,\s+]+/).map((s) => s.trim()).filter(Boolean)
           : null;
       if (padHoldList) {
-        delivered = broadcastCommand({ type: "pad_hold", buttons: padHoldList, merge: Boolean(body.merge) });
+        delivered = broadcastCommand({
+          type: "pad_hold",
+          buttons: padHoldList,
+          merge: Boolean(body.merge),
+          ...(body.padMs !== undefined ? { durationMs: Number(body.padMs) } : {})
+        });
         noteMotorCommandResult("act:pad_hold", delivered);
         handsApplied.push(`pad_hold:${padHoldList.join("+") || "none"}`);
       }
@@ -2240,32 +2322,75 @@ const server = http.createServer(async (req, res) => {
           : [];
       if (padPressList.length > 0) {
         const wantsStart = padPressList.some((b) => String(b || "").toUpperCase() === "START");
-        const durMs =
-          body.padMs !== undefined
-            ? Number(body.padMs)
-            : wantsStart
-              ? 220
-              : 120;
-        const wasCpuBeforeStart = wantsStart && latestState.ramActive && latestState.p2Human === false;
-        delivered = broadcastCommand({
-          type: "pad_press",
-          buttons: padPressList,
-          durationMs: durMs
-        });
-        noteMotorCommandResult(`act:pad_press:${padPressList.join("+")}`, delivered);
-        handsApplied.push(`pad_press:${padPressList.join("+")}`);
-        if (wasCpuBeforeStart && delivered > 0) {
-          setTimeout(() => {
-            if (latestState.ramActive && latestState.p2Human === false) {
-              emitBodyFeedback("start_join_unconfirmed", {
-                paused: Boolean(latestState.paused),
-                ramScreen: latestState.ramScreen || null,
-                hint: latestState.paused
-                  ? "Emulator is paused so START did not register — unpause first, then press START."
-                  : "START press did not switch P2 from CPU to Human yet — retry START or check screen."
-              });
+        if (wantsStart && latestState.paused) {
+          // Never burn MotorStartGuard's debounce window on a START sent into a paused emulator!
+          eventBus.noteMotorFault("start_failed", { screen: latestState.ramScreen, reason: "start_blocked_by_pause" });
+          emitBodyFeedback("start_blocked_by_pause", {
+            paused: true,
+            pauseSource: latestState.pauseSource || null,
+            ramScreen: latestState.ramScreen || null,
+            hint: "Emulator is paused so START was not sent — explicitly decide whether to --hands resume first or stay paused."
+          });
+          handsApplied.push("pad_press_START_blocked_paused");
+        } else {
+          const isRamCpuJoin =
+            wantsStart &&
+            latestState.ramActive &&
+            latestState.p2Human === false &&
+            ["fighting_2p", "tower_solo"].includes(latestState.sessionMode || "fighting_2p");
+          const startGate = wantsStart
+            ? motorStartGuard.evaluateStartPress({
+                source,
+                force: Boolean(body.forceStart || body.force),
+                debounceMs: isRamCpuJoin ? 1800 : null
+              })
+            : { allowed: true };
+          if (wantsStart && !startGate.allowed) {
+            dossierStore.appendMatchLog({
+              event: "start_press_debounced",
+              source,
+              prevBy: startGate.prevBy,
+              ageMs: startGate.ageMs,
+              waitRemainingMs: startGate.waitRemainingMs
+            });
+            handsApplied.push(`pad_press_START_debounced(${Math.round(startGate.ageMs)}ms)`);
+          } else {
+            const durMs =
+              body.padMs !== undefined
+                ? Number(body.padMs)
+                : wantsStart
+                  ? 240
+                  : 120;
+            const wasCpuBeforeStart = wantsStart && latestState.ramActive && latestState.p2Human === false;
+            const delayMs = justUnpaused ? 160 : 0;
+            delivered = broadcastCommand({
+              type: "pad_press",
+              buttons: padPressList,
+              durationMs: durMs,
+              ...(delayMs > 0 ? { delayMs } : {})
+            });
+            noteMotorCommandResult(`act:pad_press:${padPressList.join("+")}`, delivered);
+            handsApplied.push(`pad_press:${padPressList.join("+")}`);
+            if (wasCpuBeforeStart && delivered > 0) {
+              setTimeout(() => {
+                if (latestState.ramActive && latestState.p2Human === false) {
+                  eventBus.noteMotorFault("start_failed", {
+                    screen: latestState.ramScreen || null,
+                    reason: "start_join_unconfirmed"
+                  });
+                  emitBodyFeedback("start_join_unconfirmed", {
+                    paused: Boolean(latestState.paused),
+                    pauseSource: latestState.paused ? (latestState.pauseSource || null) : null,
+                    ramScreen: latestState.ramScreen || null,
+                    startFailuresStreak: eventBus.selfFlags.startFailuresStreak,
+                    hint: latestState.paused
+                      ? "Emulator is paused so START did not register — unpause first, then press START."
+                      : "START press did not switch P2 from CPU to Human yet — check selfFlags before retrying blindly."
+                  });
+                }
+              }, 950 + delayMs);
             }
-          }, 900);
+          }
         }
       }
       if (body.finisher) {
@@ -2282,10 +2407,16 @@ const server = http.createServer(async (req, res) => {
         handsApplied.push(`finisher:${fKind}`);
       }
       if (body.stance) {
-        const stRes = applyActiveStance({ stance: body.stance, rationale: body.why || body.say || "" });
+        const stRes = applyActiveStance({
+          stance: body.stance,
+          rationale: body.why || body.say || "",
+          keepHoldStill: Boolean(body.keepHoldStill || hands === "drop" || hands === "guard"),
+          source
+        });
         if (stRes.ok) {
           delivered = stRes.delivered;
           handsApplied.push(`stance:${stRes.stance}`);
+          if (stRes.holdStillCleared) handsApplied.push("hold_still_auto_cleared");
         } else {
           emitBodyFeedback("stance_switch_failed", { stance: body.stance, error: stRes.error });
         }
@@ -2575,6 +2706,7 @@ const server = http.createServer(async (req, res) => {
         } else {
           latestState.paused = !latestState.paused;
         }
+        latestState.pauseSource = latestState.paused ? (cmd.source || "agent") : null;
         if (cmd.say) {
           eventBus.recordChat({
             sender: latestState.partnerName || DEFAULT_PARTNER_NAME,
@@ -2628,6 +2760,8 @@ const server = http.createServer(async (req, res) => {
           latestState,
           auto: true
         });
+      } else if (cmd.type === "set_ring1" && cmd.enabled !== undefined) {
+        ring1EnabledState = Boolean(cmd.enabled);
       } else if (cmd.type === "tune_reflex" && cmd.tuning) {
         dossierStore.saveReflexTuning(cmd.tuning);
       }
@@ -2859,6 +2993,9 @@ wss.on("connection", (ws) => {
   }
   if (activeRamMap) {
     ws.send(JSON.stringify({ kind: "command", type: "set_ram_map", map: activeRamMap }));
+  }
+  if (ring1EnabledState !== null) {
+    ws.send(JSON.stringify({ kind: "command", type: "set_ring1", enabled: ring1EnabledState }));
   }
   const initAg = agreementsStore.getSnapshot();
   if (initAg.hasAnyActive) {
@@ -3223,6 +3360,49 @@ wss.on("connection", (ws) => {
         } else {
           eventBus.emit(evType, evPayload);
         }
+        // Freehand self-governance: track live motor fault/success streaks & wake agent explicitly on timed menus!
+        if (evType === "ram_p2_pick_failed") {
+          eventBus.noteMotorFault("pick_failed", { screen: latestState.ramScreen || "CHAR_SELECT", reason: evPayload.reason || "pick_failed" });
+        } else if (evType === "ram_p2_picked") {
+          eventBus.noteMotorSuccess("p2_picked");
+        } else if (evType === "screen_changed") {
+          if (evPayload.p2Human === true) {
+            eventBus.noteMotorSuccess(
+              evPayload.screen === "VS_SCREEN" || evPayload.screen === "FIGHTING" ? "match_started_2p" : "p2_joined"
+            );
+          }
+          const isPvp = (latestState.sessionMode || "fighting_2p") === "fighting_2p";
+          if (isPvp && evPayload.matchMode === "TOWER_P1_VS_CPU" && (evPayload.screen === "ROUND_INTRO" || evPayload.screen === "FIGHTING")) {
+            eventBus.noteMotorFault("cpu_takeover", { screen: evPayload.screen, reason: "cpu_stole_p2" });
+          }
+          // Wake BOTH Fast Sensory and Prefrontal cleanly whenever a live menu timer needs MY conscious decision
+          // (CONTINUE countdown when P2 isn't joined, CHAR_SELECT without P2, or CPU takeover — zero hidden JS spam!)
+          if (
+            isPvp &&
+            !latestState.paused &&
+            ((evPayload.screen === "CONTINUE" && evPayload.p1Human && evPayload.p2Human === false) ||
+              (evPayload.screen === "CHAR_SELECT" && evPayload.p2Human === false) ||
+              (evPayload.screen === "ROUND_INTRO" && evPayload.matchMode === "TOWER_P1_VS_CPU"))
+          ) {
+            eventBus.emit("menu_timer_ticking", {
+              prevScreen: evPayload.prevScreen || null,
+              screen: evPayload.screen,
+              matchMode: evPayload.matchMode || null,
+              p1Human: evPayload.p1Human ?? null,
+              p2Human: evPayload.p2Human ?? null,
+              p1Fighter: evPayload.p1Fighter || null,
+              p2Fighter: evPayload.p2Fighter || null,
+              selfFlags: eventBus.getSelfFlagsSnapshot(Date.now(), {
+                paused: Boolean(latestState.paused),
+                pauseSource: latestState.paused ? (latestState.pauseSource || null) : null,
+                ramScreen: evPayload.screen,
+                inMatch: evPayload.screen === "ROUND_INTRO",
+                p2Human: evPayload.p2Human ?? null,
+                sessionMode: latestState.sessionMode || "fighting_2p"
+              })
+            });
+          }
+        }
         // Freehand agency: wake Prefrontal the moment CHAR_SELECT opens so it can choose to pick FIRST or wait for P1!
         if (evType === "screen_changed" && evPayload.screen === "CHAR_SELECT") {
           eventBus.emit("char_select_entered", {
@@ -3254,6 +3434,7 @@ wss.on("connection", (ws) => {
         }
         if (evType === "paused_changed") {
           latestState.paused = Boolean(evPayload.paused);
+          latestState.pauseSource = latestState.paused ? (evPayload.source || latestState.pauseSource || null) : null;
           dossierStore.persistLiveState(latestState);
         }
         // Auto-load saved fighter engram & sync Player Mirror profile as soon as VS_SCREEN or ROUND_INTRO confirms P2
@@ -3266,21 +3447,49 @@ wss.on("connection", (ws) => {
           maybeAutoLoadFighterEngram(evPayload.p2Fighter);
           syncMirrorToBrowser();
         }
+        if (evType === "world_shift") {
+          const reaff = motorStartGuard.observeWorldShift({
+            meanLuma: evPayload.meanLuma,
+            prevLuma: evPayload.prevLuma,
+            sessionMode: evPayload.sessionMode || latestState.sessionMode
+          });
+          if (reaff.suspectedPause) {
+            dossierStore.appendMatchLog({ event: "pause_reafference_suspected", ...reaff });
+            eventBus.emit("pause_reafference_suspected", {
+              ...reaff,
+              hint: "Screen brightness dropped sharply right after our START press — game may be paused! Send START to unpause."
+            });
+          } else if (reaff.recoveredFromPause) {
+            dossierStore.appendMatchLog({ event: "pause_reafference_cleared", meanLuma: reaff.meanLuma, prevLuma: reaff.prevLuma });
+          }
+        }
+        if (evType === "ring1_watchdog_respawn" || evType === "ring1_watchdog_unpause") {
+          motorStartGuard.noteExternalStart({ source: "ring1_watchdog" });
+        }
         // Sync sessionMode, auto-load matching RAM map & game-level Co-op/Freehand engram on ROM boot (v27.1)
         if (evType === "rom_loaded") {
           if (evPayload.romName) latestState.romName = String(evPayload.romName);
           if (evPayload.system) latestState.system = String(evPayload.system);
           if (evPayload.sessionMode) latestState.sessionMode = evPayload.sessionMode;
+          const isFightBoot = ["fighting_2p", "tower_solo"].includes(evPayload.sessionMode || latestState.sessionMode);
+          if (!isFightBoot) {
+            latestState.p1Fighter = null;
+            latestState.p2Fighter = null;
+            latestState.p1FighterHint = null;
+            latestState.p1Hp = null;
+            latestState.p2Hp = null;
+          }
           const matchedMap = findMatchingRamMap(evPayload.romName, evPayload.system);
           if (matchedMap) {
             applyActiveRamMap(matchedMap.map);
           } else if (activeRamMap) {
             applyActiveRamMap(null);
           }
-          if (!["fighting_2p", "tower_solo"].includes(evPayload.sessionMode || latestState.sessionMode) && evPayload.romName) {
+          if (!isFightBoot && evPayload.romName) {
             const gameSlug = romNameToPolicySlug(evPayload.romName);
             if (gameSlug) maybeAutoLoadFighterEngram(gameSlug);
           }
+          dossierStore.persistLiveState(latestState);
           maybeSyncActiveBodyDocs(Date.now(), { force: true });
         }
         if (evType === "p2_finisher_attempt") {

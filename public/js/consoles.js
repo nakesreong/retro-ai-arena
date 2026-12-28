@@ -7,6 +7,37 @@ export const ACTIONS_ORDER = [
   "BLK", "RUN", "START", "MODE"
 ];
 
+export const GAME_CONTROLS_STORAGE_KEY = "arena_game_controls_v1";
+
+export function normalizeRomProfileKey(romName = "") {
+  const cleaned = String(romName || "")
+    .replace(/\.(cue|bin|md|gen|smd|chd|pbp|iso|img|zip)$/i, "")
+    .replace(/\s*\([^)]*\)\s*/g, " ")
+    .replace(/\s*\[[^\]]*\]\s*/g, " ")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return cleaned || "";
+}
+
+export function formatRomProfileDisplayName(romName = "") {
+  return String(romName || "")
+    .replace(/\.(cue|bin|md|gen|smd|chd|pbp|iso|img|zip)$/i, "")
+    .replace(/\s*\([^)]*\)\s*/g, " ")
+    .replace(/\s*\[[^\]]*\]\s*/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function isMetalSlugRomName(romName = "") {
+  return /metal[\s._-]*slug/i.test(String(romName || ""));
+}
+
+export function getAutoPresetForRom(romName = "") {
+  if (isMetalSlugRomName(romName)) return "metal_slug_rungun";
+  return null;
+}
+
 export const CONSOLES = {
   md: {
     id: "md",
@@ -166,8 +197,8 @@ export function getButtonSubLabels(consoleId, romName = "") {
 export const KEY_PRESETS = {
   wasd_arrows: {
     id: "wasd_arrows",
-    labelEn: "WASD Move + Arrows Strikes + RShift Block + RCtrl Run",
-    labelRu: "WASD Движение + Стрелки Удары + RShift Блок + RCtrl Бег",
+    labelEn: "WASD Move + Arrows Strikes + RShift Block + RCtrl Run (Fighting)",
+    labelRu: "WASD Движение + Стрелки Удары + RShift Блок + RCtrl Бег (Файтинги)",
     keys: {
       UP: "w",
       DOWN: "s",
@@ -179,6 +210,71 @@ export const KEY_PRESETS = {
       LK: "down",
       BLK: "rshift",
       RUN: "rctrl",
+      START: "enter",
+      MODE: "tab"
+    }
+  },
+  metal_slug_rungun: {
+    id: "metal_slug_rungun",
+    isGameProfile: true,
+    labelEn: "Metal Slug / Run & Gun (W Jump/Slug, S Crouch, Arrows Fire & Grenade)",
+    labelRu: "Metal Slug / Run & Gun (W Прыжок/Верблюд, S Присед, Стрелки Огонь и Граната)",
+    actionsOrder: [
+      "LP", "DOWN", "LEFT",
+      "RIGHT", "HP", "FIRE_UP",
+      "FIRE_DOWN", "LK", "KAMIKAZE",
+      "UP", "HK", "START"
+    ],
+    // Combo actions press multiple physical RetroPad buttons simultaneously via P1 Combo Router
+    combos: {
+      FIRE_UP: ["up", "y"],     // D-Pad Up + Square (Aim & Fire Straight Up)
+      FIRE_DOWN: ["down", "y"], // D-Pad Down + Square (Aim & Fire Down in Jump / Crouch)
+      KAMIKAZE: ["y", "a"]      // Square + Circle (Slug Self-Destruct Ram)
+    },
+    actionLabels: {
+      en: {
+        LP: "Jump / Board Slug",
+        DOWN: "Crouch (S+W Eject)",
+        LEFT: "Run Left",
+        RIGHT: "Run Right",
+        HP: "Fire Forward",
+        FIRE_UP: "Fire Up (Combo)",
+        FIRE_DOWN: "Fire Down (Combo)",
+        LK: "Grenade / Cannon",
+        KAMIKAZE: "Slug Kamikaze",
+        UP: "Up (Menu)",
+        HK: "Cancel (Menu)",
+        START: "Start / Pause",
+        MODE: "Select"
+      },
+      ru: {
+        LP: "Прыжок / Верблюд",
+        DOWN: "Присед (S+W слезть)",
+        LEFT: "Влево",
+        RIGHT: "Вправо",
+        HP: "Огонь прямо",
+        FIRE_UP: "Огонь вверх",
+        FIRE_DOWN: "Огонь вниз",
+        LK: "Граната / Пушка",
+        KAMIKAZE: "Камикадзе танка",
+        UP: "Вверх (меню)",
+        HK: "Отмена (меню)",
+        START: "Start / Пауза",
+        MODE: "Select"
+      }
+    },
+    keys: {
+      UP: "q",
+      DOWN: "s",
+      LEFT: "a",
+      RIGHT: "d",
+      HP: "right",        // PS1 Square — Fire Forward
+      LP: "w",            // PS1 Cross — Jump / Board Camel & Tank
+      HK: "e",            // PS1 Triangle — Cancel in menus
+      LK: "left",         // PS1 Circle — Grenade / Slug Cannon
+      FIRE_UP: "up",      // Combo: D-Pad Up + Fire
+      FIRE_DOWN: "down",  // Combo: D-Pad Down + Fire
+      KAMIKAZE: "rshift", // Combo: Fire + Grenade (Slug Attack)
       START: "enter",
       MODE: "tab"
     }
@@ -222,6 +318,60 @@ export const KEY_PRESETS = {
     }
   }
 };
+
+export const KEY_PRESET_IDS = Object.freeze(Object.keys(KEY_PRESETS));
+
+export function getPresetDef(presetId) {
+  return KEY_PRESETS[presetId] || KEY_PRESETS.wasd_arrows;
+}
+
+export function getPresetActionsOrder(presetId) {
+  const def = getPresetDef(presetId);
+  return Array.isArray(def.actionsOrder) ? def.actionsOrder : ACTIONS_ORDER;
+}
+
+export function getPresetCombos(presetId) {
+  const def = getPresetDef(presetId);
+  return def.combos && typeof def.combos === "object" ? def.combos : {};
+}
+
+export function getPresetActionLabels(presetId, lang = "en") {
+  const def = getPresetDef(presetId);
+  if (!def.actionLabels) return null;
+  return def.actionLabels[lang] || def.actionLabels.en || null;
+}
+
+export function resolveControlProfileForRom(romName, { globalPreset = "wasd_arrows", globalCustomKeys = null, gameProfiles = null } = {}) {
+  const romKey = normalizeRomProfileKey(romName);
+  const autoPreset = getAutoPresetForRom(romName);
+  const saved = romKey && gameProfiles && typeof gameProfiles === "object" ? gameProfiles[romKey] : null;
+  if (saved && typeof saved === "object" && saved.preset && KEY_PRESETS[saved.preset]) {
+    return {
+      romKey,
+      preset: saved.preset,
+      customKeys: saved.customKeys && typeof saved.customKeys === "object" ? { ...saved.customKeys } : null,
+      source: "game_saved",
+      autoPreset
+    };
+  }
+  if (autoPreset && KEY_PRESETS[autoPreset]) {
+    return {
+      romKey,
+      preset: autoPreset,
+      customKeys: null,
+      source: "game_auto",
+      autoPreset
+    };
+  }
+  const safeGlobal = KEY_PRESETS[globalPreset] ? globalPreset : "wasd_arrows";
+  return {
+    romKey,
+    preset: safeGlobal,
+    customKeys: globalCustomKeys && typeof globalCustomKeys === "object" ? { ...globalCustomKeys } : null,
+    source: "global",
+    autoPreset: null
+  };
+}
 
 // Map KeyboardEvent.code -> RetroArch retroarch.cfg key name + human display label
 const SPECIAL_KEY_TABLE = {
@@ -303,16 +453,20 @@ export function retroarchKeyToLabel(raKey) {
 }
 
 export function getActiveP1KeyMap(presetId, customKeys = null) {
-  const base = (KEY_PRESETS[presetId] || KEY_PRESETS.wasd_arrows).keys;
+  const base = getPresetDef(presetId).keys;
   if (!customKeys || typeof customKeys !== "object") return { ...base };
-  return { ...base, ...customKeys };
+  const merged = { ...base };
+  for (const [act, k] of Object.entries(customKeys)) {
+    if (act in base || ACTIONS_ORDER.includes(act)) merged[act] = k;
+  }
+  return merged;
 }
 
 export function getActiveP1Labels(presetId, customKeys = null) {
   const keyMap = getActiveP1KeyMap(presetId, customKeys);
   const out = {};
-  for (const act of ACTIONS_ORDER) {
-    out[act] = retroarchKeyToLabel(keyMap[act]);
+  for (const act of Object.keys(keyMap)) {
+    if (keyMap[act]) out[act] = retroarchKeyToLabel(keyMap[act]);
   }
   return out;
 }
@@ -354,6 +508,7 @@ export function buildRetroarchInputConfig(consoleId, presetId, customKeys = null
   const actionMap = getActionToRetroPad(consoleId, romName);
   const p1Map = getActiveP1KeyMap(presetId, customKeys);
   const p2Map = allocateP2KeyMap(p1Map);
+  const combos = getPresetCombos(presetId);
   const cfg = { ...sys.extraRetroarchConfig };
 
   // Clear ALL default RetroArch player bindings first so unused buttons (like default P1 R1="w"!)
@@ -368,17 +523,32 @@ export function buildRetroarchInputConfig(consoleId, presetId, customKeys = null
     if (p2Map[action]) cfg[`input_player2_${rpBtn}`] = p2Map[action];
   }
 
+  // Reserve all P1 keys (including combo trigger keys!) + P2 keys + Arena hotkeys before assigning aux keys
+  const usedKeys = new Set(Object.values(p1Map || {}).filter(Boolean));
+  for (const k of Object.values(p2Map || {})) if (k) usedKeys.add(k);
+  usedKeys.add("m");
+  usedKeys.add("p");
+  usedKeys.add("t");
+  usedKeys.add("v");
+
+  // Ensure every RetroPad button referenced by a P1 combo has a collision-free virtual key in retroarch.cfg
+  const p1VirtualPool = ["backquote", "num1", "num2", "num3", "num4", "num5", "num6", "home", "end", "insert", "del"];
+  for (const rpList of Object.values(combos)) {
+    for (const rpBtn of rpList || []) {
+      if (cfg[`input_player1_${rpBtn}`] === "nul") {
+        const pick = p1VirtualPool.find((k) => !usedKeys.has(k));
+        if (pick) {
+          cfg[`input_player1_${rpBtn}`] = pick;
+          usedKeys.add(pick);
+        }
+      }
+    }
+  }
+
   // Full 14-button PS1 RetroPad symmetry (v27.0): also bind R1 (`r`) and R2 (`r2`) for BOTH P1 & P2
   // using unused collision-free keys so Co-op / ARPG titles (Diablo potions/skills, Metal Slug, etc.)
   // can access every physical controller button without touching any fighting keybind!
   if (consoleId === "psx") {
-    const usedKeys = new Set(Object.values(p1Map || {}));
-    for (const k of Object.values(p2Map || {})) usedKeys.add(k);
-    usedKeys.add("m");
-    usedKeys.add("p");
-    usedKeys.add("t");
-    usedKeys.add("v");
-
     const p1ExtraPool = ["pageup", "pagedown", "home", "end", "insert", "del"];
     for (const extraRp of ["r", "r2"]) {
       if (cfg[`input_player1_${extraRp}`] === "nul") {
@@ -399,6 +569,39 @@ export function buildRetroarchInputConfig(consoleId, presetId, customKeys = null
   }
 
   return cfg;
+}
+
+// Build a lookup Map<KeyboardEvent.code, { action, rpButtons, isCombo }> for profiles that define combo keys.
+// Includes both combo triggers (e.g. ArrowUp -> ["up", "y"]) AND single-button keys sharing any RetroPad button
+// with a combo (e.g. ArrowRight -> ["y"], KeyS -> ["down"]) so ref-counted transitions never drop held inputs!
+export function buildP1ComboRouterMap(consoleId, presetId, customKeys = null, romName = "") {
+  const combos = getPresetCombos(presetId);
+  const comboEntries = Object.entries(combos);
+  const router = new Map();
+  if (comboEntries.length === 0) return router;
+
+  const p1Map = getActiveP1KeyMap(presetId, customKeys);
+  const actionMap = getActionToRetroPad(consoleId, romName);
+  const managedRpBtns = new Set();
+
+  for (const [comboAct, rpList] of comboEntries) {
+    const raKey = p1Map[comboAct];
+    const info = retroarchKeyToEventInit(raKey);
+    const buttons = Array.from(new Set(rpList || []));
+    if (!info?.code || buttons.length === 0) continue;
+    for (const b of buttons) managedRpBtns.add(b);
+    router.set(info.code, { action: comboAct, rpButtons: buttons, isCombo: true });
+  }
+
+  for (const [act, rpBtn] of Object.entries(actionMap)) {
+    if (!managedRpBtns.has(rpBtn)) continue;
+    const raKey = p1Map[act];
+    const info = retroarchKeyToEventInit(raKey);
+    if (!info?.code || router.has(info.code)) continue;
+    router.set(info.code, { action: act, rpButtons: [rpBtn], isCombo: false });
+  }
+
+  return router;
 }
 
 export function getKeyEventForRetroPad(consoleId, presetId, player, rpBtn, customKeys = null, romName = "") {
