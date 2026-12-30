@@ -66,6 +66,7 @@ class ArenaEventBus {
     this.waiters = new Set();
 
     this.lastAgentActivityMs = 0;
+    this.lastPlayerChatId = 0;
     this.lastBroadcastAgentActive = null;
     this.lastBroadcastDoorbellArmed = null;
     this.agentGraceTimer = null;
@@ -413,7 +414,9 @@ class ArenaEventBus {
     this.recentChat.push(entry);
     if (this.recentChat.length > 24) this.recentChat.shift();
 
-    if (source !== "player") {
+    if (source === "player") {
+      this.lastPlayerChatId = entry.id;
+    } else {
       this.cortexBoard.lastSpokeBy = entry.source;
       this.cortexBoard.lastSpokeAt = entry.ts;
       this.cortexBoard.lastSpokeMs = nowMs;
@@ -673,7 +676,8 @@ class ArenaEventBus {
     });
   }
 
-  // Atomic Anti-Echo speech gate for dual-cortex coordination
+  // Lightweight Anti-Echo guard (zero hard speech-lock rails — clean role ownership does the heavy lifting!)
+  // Only prevents literal duplicate replies to the exact same player_chat seq or near-identical copy-paste echo.
   evaluateSayGate({ text, source = "agent", topic = null, ifNotSpokenSinceSec = null, replyToSeq = null, force = false }) {
     if (force) return { allowed: true };
     const nowMs = Date.now();
@@ -681,16 +685,33 @@ class ArenaEventBus {
     if (!lastPartnerMsg) return { allowed: true };
 
     const ageSec = (nowMs - lastPartnerMsg.tsMs) / 1000;
+    const isSiblingTier = lastPartnerMsg.source !== source;
+    const playerSpokeAfterLastPartner = this.lastPlayerChatId > lastPartnerMsg.id;
 
-    // 1. Explicit caller cooldown window
+    // 0. Duplicate reply to the exact same player chat seq across sibling tiers
+    if (
+      replyToSeq &&
+      lastPartnerMsg.replyToSeq &&
+      Number(replyToSeq) === Number(lastPartnerMsg.replyToSeq) &&
+      isSiblingTier &&
+      ageSec < 30.0
+    ) {
+      return {
+        allowed: false,
+        reason: "duplicate_reply_to_seq",
+        spokenBy: lastPartnerMsg.source,
+        ageSec: Number(ageSec.toFixed(1)),
+        lastText: lastPartnerMsg.text
+      };
+    }
+
+    // 1. Optional caller-requested cooldown (only when explicitly passed via ifNotSpokenSinceSec)
     const cooldownSec =
       ifNotSpokenSinceSec !== null && Number.isFinite(Number(ifNotSpokenSinceSec))
         ? Number(ifNotSpokenSinceSec)
-        : source === "fast_pilot" && !replyToSeq
-        ? 3.0
         : 0;
 
-    if (cooldownSec > 0 && ageSec < cooldownSec && lastPartnerMsg.source !== source) {
+    if (cooldownSec > 0 && ageSec < cooldownSec && isSiblingTier && !playerSpokeAfterLastPartner) {
       return {
         allowed: false,
         reason: "sibling_spoke_recently",
@@ -700,8 +721,8 @@ class ArenaEventBus {
       };
     }
 
-    // 2. Same topic collision within 7 seconds across sibling tiers
-    if (topic && lastPartnerMsg.topic === topic && ageSec < 7.0 && lastPartnerMsg.source !== source) {
+    // 2. Same explicit topic collision within 7 seconds across sibling tiers
+    if (topic && lastPartnerMsg.topic === topic && ageSec < 7.0 && isSiblingTier && !playerSpokeAfterLastPartner) {
       return {
         allowed: false,
         reason: "duplicate_topic",
@@ -711,8 +732,8 @@ class ArenaEventBus {
       };
     }
 
-    // 3. Lexical echo guard: reject near-duplicate statements within 14s
-    if (ageSec < 14.0 && jaccardSimilarity(text, lastPartnerMsg.text) >= 0.42) {
+    // 3. Literal lexical echo guard: reject near-identical duplicate text within 10s
+    if (ageSec < 10.0 && jaccardSimilarity(text, lastPartnerMsg.text) >= 0.45) {
       return {
         allowed: false,
         reason: "semantic_echo",

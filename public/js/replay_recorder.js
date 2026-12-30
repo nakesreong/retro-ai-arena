@@ -12,8 +12,9 @@ function encodeMetaHeader(obj) {
 }
 
 export class ReplayRecorder {
-  constructor({ getCanvas, onEvent, onError } = {}) {
+  constructor({ getCanvas, getAudioTracks, onEvent, onError } = {}) {
     this.getCanvas = getCanvas;
+    this.getAudioTracks = getAudioTracks || (() => (typeof window !== "undefined" ? window.__arenaAudioTap?.getAudioTracks?.() || [] : []));
     this.onEvent = onEvent;
     this.onError = onError;
 
@@ -22,6 +23,7 @@ export class ReplayRecorder {
     this.preferMp4 = false; // flipped to true when server has no ffmpeg so Chrome records compact native MP4!
     this.fps = 15;
     this.bitsPerSecond = 380_000;
+    this.audioBitsPerSecond = 96_000;
     this.maxDurationMs = 240_000;   // 4 min cap (covers full 3-round MK sets + Fatality & Metal Slug runs)
     this.postMatchTailMs = 10_000;  // Keep recording 10s after match-exit event so Fatalities are NEVER cut off!
 
@@ -88,23 +90,38 @@ export class ReplayRecorder {
     return sessionMode === "tower_solo";
   }
 
-  pickMimeType() {
+  pickMimeType(hasAudio = false) {
     if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
       return "";
     }
-    const candidates = this.preferMp4
-      ? [
-          "video/mp4;codecs=avc1.42E01E",
-          "video/mp4",
-          "video/webm;codecs=vp8",
-          "video/webm"
-        ]
-      : [
-          "video/webm;codecs=vp8",
-          "video/webm",
-          "video/mp4;codecs=avc1.42E01E",
-          "video/mp4"
-        ];
+    const candidates = hasAudio
+      ? this.preferMp4
+        ? [
+            "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+            "video/mp4",
+            "video/webm;codecs=vp8,opus",
+            "video/webm;codecs=vp9,opus",
+            "video/webm"
+          ]
+        : [
+            "video/webm;codecs=vp8,opus",
+            "video/webm;codecs=vp9,opus",
+            "video/webm",
+            "video/mp4"
+          ]
+      : this.preferMp4
+        ? [
+            "video/mp4;codecs=avc1.42E01E",
+            "video/mp4",
+            "video/webm;codecs=vp8",
+            "video/webm"
+          ]
+        : [
+            "video/webm;codecs=vp8",
+            "video/webm",
+            "video/mp4;codecs=avc1.42E01E",
+            "video/mp4"
+          ];
     for (const mime of candidates) {
       try {
         if (MediaRecorder.isTypeSupported(mime)) return mime;
@@ -152,12 +169,48 @@ export class ReplayRecorder {
 
     this._clearTimers();
     try {
-      const stream = canvas.captureStream(this.fps);
-      const mimeType = this.pickMimeType();
-      const opts = mimeType
-        ? { mimeType, videoBitsPerSecond: this.bitsPerSecond }
-        : { videoBitsPerSecond: this.bitsPerSecond };
-      const recorder = new MediaRecorder(stream, opts);
+      const videoStream = canvas.captureStream(this.fps);
+      let audioTracks = [];
+      try {
+        const rawTracks = this.getAudioTracks?.() || [];
+        audioTracks = Array.isArray(rawTracks)
+          ? rawTracks.filter((t) => t && t.readyState === "live")
+          : [];
+      } catch {
+        audioTracks = [];
+      }
+
+      let stream = videoStream;
+      let hasAudio = false;
+      if (audioTracks.length > 0 && typeof MediaStream === "function") {
+        const vTracks = typeof videoStream.getVideoTracks === "function" ? videoStream.getVideoTracks() : [];
+        if (vTracks.length > 0) {
+          stream = new MediaStream([...vTracks, audioTracks[0]]);
+          hasAudio = true;
+        }
+      }
+
+      let mimeType = this.pickMimeType(hasAudio);
+      const makeOpts = (mime, withAudio) => ({
+        ...(mime ? { mimeType: mime } : {}),
+        videoBitsPerSecond: this.bitsPerSecond,
+        ...(withAudio ? { audioBitsPerSecond: this.audioBitsPerSecond } : {})
+      });
+      let recorder;
+      try {
+        recorder = new MediaRecorder(stream, makeOpts(mimeType, hasAudio));
+      } catch {
+        // Graceful fallback to video-only stream if browser rejects combined audio codec
+        if (hasAudio) {
+          for (const at of audioTracks) {
+            try { at.stop(); } catch {}
+          }
+          hasAudio = false;
+          stream = videoStream;
+          mimeType = this.pickMimeType(false);
+        }
+        recorder = new MediaRecorder(stream, makeOpts(mimeType, false));
+      }
 
       const sessionChunks = [];
       this.stream = stream;
@@ -168,6 +221,7 @@ export class ReplayRecorder {
         p1Fighter: meta.p1Fighter || null,
         p2Fighter: meta.p2Fighter || null,
         fightersLocked: false,
+        hasAudio,
         sessionMode: meta.sessionMode || "fighting_2p",
         matchMode: meta.matchMode || null,
         romName: meta.romName || null,

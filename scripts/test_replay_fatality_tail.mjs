@@ -175,6 +175,50 @@ await test("Fighter names lock once match outcome is decided (Noob Fatality RAM 
   assert.equal(env.uploads[0].meta.outcome, "win");
 });
 
+await test("ReplayRecorder attaches live WebAudio track when available & server ffmpeg preserves AAC audio", async () => {
+  const env = makeFakeEnv();
+  const origMediaStream = globalThis.MediaStream;
+  globalThis.MediaRecorder = env.FakeMediaRecorder;
+  globalThis.fetch = env.fakeFetch;
+  globalThis.MediaStream = class FakeMediaStream {
+    constructor(tracks = []) {
+      this._tracks = [...tracks];
+    }
+    getTracks() { return this._tracks; }
+    getVideoTracks() { return this._tracks.filter((t) => t.kind === "video"); }
+    getAudioTracks() { return this._tracks.filter((t) => t.kind === "audio"); }
+  };
+
+  const fakeAudioTrack = { kind: "audio", readyState: "live", stopped: false, stop() { this.stopped = true; } };
+  const fakeCanvasWithKind = {
+    captureStream() {
+      const vTrack = { kind: "video", readyState: "live", stopped: false, stop() { this.stopped = true; } };
+      return new globalThis.MediaStream([vTrack]);
+    }
+  };
+
+  const rec = new ReplayRecorder({
+    getCanvas: () => fakeCanvasWithKind,
+    getAudioTracks: () => [fakeAudioTrack]
+  });
+  assert.equal(rec.start({ p1Fighter: "cyrax", p2Fighter: "reptile" }), true);
+  assert.equal(rec.meta.hasAudio, true, "ReplayRecorder must capture audio track when available");
+  assert.equal(rec.stream.getAudioTracks().length, 1);
+  assert.equal(rec.stream.getVideoTracks().length, 1);
+  rec.abort();
+  assert.equal(fakeAudioTrack.stopped, true, "Cloned audio track must be cleanly stopped on abort");
+  globalThis.MediaStream = origMediaStream;
+
+  // Verify server replay transcoder encodes AAC audio instead of stripping with -an
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const storePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "server", "replay_store.js");
+  const storeSrc = fs.readFileSync(storePath, "utf8");
+  assert.ok(storeSrc.includes('"-c:a", "aac"'), "replay_store.js must encode AAC audio");
+  assert.ok(!storeSrc.includes('"-an"'), "replay_store.js must NOT strip audio with -an");
+});
+
 globalThis.MediaRecorder = origMR;
 globalThis.fetch = origFetch;
 

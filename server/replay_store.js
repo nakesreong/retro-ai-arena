@@ -81,7 +81,9 @@ function runFfmpegTranscode(ffmpegBin, inputPath, outputPath) {
       "-preset", "ultrafast",
       "-crf", "26",
       "-pix_fmt", "yuv420p",
-      "-an",
+      "-c:a", "aac",
+      "-b:a", "96k",
+      "-ac", "2",
       "-movflags", "+faststart",
       outputPath
     ];

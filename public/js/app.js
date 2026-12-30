@@ -166,6 +166,7 @@ const telemetry = new CombatTelemetry();
 const voice = new PartnerVoice();
 const replayRecorder = new ReplayRecorder({
   getCanvas: () => emuCanvas,
+  getAudioTracks: () => window.__arenaAudioTap?.getAudioTracks?.() || [],
   onEvent: (eventType, payload = {}) => bridge.send({ kind: "arena_event", eventType, payload }),
   onError: (msg) => console.warn("[ReplayRecorder]", msg)
 });

@@ -3133,7 +3133,13 @@ wss.on("connection", (ws) => {
               dossierStore.appendMatchLog({ event: "hp_swing", p1Hp: latestState.p1Hp, p2Hp: latestState.p2Hp, distance: latestState.distance });
             }
             const nowSwingMs = Date.now();
-            if ((Math.abs(d1) >= 18 || Math.abs(d2) >= 18) && nowSwingMs - lastEmittedBigSwingMs >= 3000) {
+            // Do NOT fire big_swing on a lethal 0-HP blow — round_end follows immediately and owns that reaction!
+            if (
+              latestState.p1Hp > 0 &&
+              latestState.p2Hp > 0 &&
+              (Math.abs(d1) >= 18 || Math.abs(d2) >= 18) &&
+              nowSwingMs - lastEmittedBigSwingMs >= 3000
+            ) {
               lastEmittedBigSwingMs = nowSwingMs;
               if (dossierStore.dossier.consolidation) {
                 dossierStore.dossier.consolidation.swingsSince = (dossierStore.dossier.consolidation.swingsSince || 0) + 1;

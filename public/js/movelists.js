@@ -828,6 +828,7 @@ export const MK_FIGHTERS = defineRoster([
       { key: "reptile_invis", nameEn: "Invisibility", nameRu: "Невидимость", input: "↑ ↓ HK" }
     ],
     combos: [
+      { nameEn: "Acid 4-Hit", nameRu: "Кислотная 4-ка", input: "HP, HP, HK, ← + HK" },
       { nameEn: "Acid Chain", nameRu: "Серия руками", input: "HP, HP, ↓ + LP" },
       { nameEn: "Kick Chain", nameRu: "Ноги", input: "HK, HK, ← + HK" }
     ],

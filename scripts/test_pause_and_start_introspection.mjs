@@ -418,6 +418,60 @@ await test("PartnerBrain fighter-authentic dial-a-combos pull real movelist step
   brain.p2FighterId = "sub_zero";
   const bestSub = brain._pickFighterCombo("best");
   assert.equal(bestSub?.steps?.length, 6, "Sub-Zero best dial-a-combo must be his 6-hit Cryo chain");
+
+  brain.p2FighterId = "reptile";
+  const bestRep = brain._pickFighterCombo("best");
+  assert.equal(bestRep?.steps?.length, 4, "Reptile best dial-a-combo must be his 4-hit Acid chain");
+
+  // Verify MKT hit_confirm_combo uses 0ms confirmWindowMs and NEVER false-aborts at dx=27!
+  const capturedCalls = [];
+  brain.runSequence = async (steps, opts) => {
+    capturedCalls.push({ steps, opts });
+    return true;
+  };
+  brain.lastVision = { ramActive: true, dx: 64, p1Hp: 100, p1ActionInfo: { isBlocking: false, isHitstun: false } };
+  await brain.performFighterCombo("best", true, { hitConfirm: true });
+  assert.equal(capturedCalls.length, 1);
+  assert.equal(capturedCalls[0].opts.confirmWindowMs, 0, "MKT dial-a-combo must NOT pause 85ms mid-cancel!");
+  assert.deepEqual(capturedCalls[0].steps[0].hold, ["LEFT", "RUN"], "At dx=64 HP starter must prepend micro FWD+RUN step");
+  assert.equal(capturedCalls[0].opts.confirmSteps.length, 2, "Remaining 2 hits of 4-hit dial must follow seamlessly");
+});
+
+await test("Clean role ownership (Fast owns round_end, Prefrontal skips menu_timer_ticking) + lightweight Anti-Echo (no 11s muzzle)", async () => {
+  const cliSrc = fs.readFileSync(path.join(ROOT, "scripts", "arena_cli.mjs"), "utf8");
+  const fastMatch = cliSrc.match(/fast:\s*\{[\s\S]*?types:\s*"([^"]+)"/);
+  const prefMatch = cliSrc.match(/prefrontal:\s*\{[\s\S]*?types:\s*"([^"]+)"/);
+  assert.ok(fastMatch && fastMatch[1].includes("round_end"), "Fast Pilot must receive round_end to own live screen reactions");
+  assert.ok(prefMatch && !prefMatch[1].includes("menu_timer_ticking"), "Prefrontal must NOT wake on CONTINUE menu_timer_ticking");
+
+  const bus = new ArenaEventBus({});
+  bus.recordChat({ sender: "Gemini", source: "fast_pilot", text: "Охуенный камбэк на 3% ХП!", replyToSeq: 42 });
+
+  // No hard 11s muzzle: Prefrontal can still answer a fresh strategic thought / question freely
+  const freeReply = bus.evaluateSayGate({
+    source: "prefrontal",
+    text: "Переключаю тактику и беру Нуб Сайбота — сейчас проверю комбо!"
+  });
+  assert.equal(freeReply.allowed, true, "Zero hard speech-lock rails — distinct prefrontal speech is allowed");
+
+  // Exact same replyToSeq across sibling tiers -> still blocked
+  const dupReply = bus.evaluateSayGate({
+    source: "prefrontal",
+    text: "Ответ на то же сообщение",
+    replyToSeq: 42
+  });
+  assert.equal(dupReply.allowed, false);
+  assert.equal(dupReply.reason, "duplicate_reply_to_seq");
+
+  // Near-identical copy-paste echo within 10s -> still blocked
+  const literalEcho = bus.evaluateSayGate({
+    source: "prefrontal",
+    text: "Охуенный камбэк на 3% ХП, солнце!"
+  });
+  assert.equal(literalEcho.allowed, false);
+  assert.equal(literalEcho.reason, "semantic_echo");
+
+  if (bus.agentGraceTimer) clearTimeout(bus.agentGraceTimer);
 });
 
 console.log(`\n=== Result: ${passed} passed, ${failed} failed ===\n`);

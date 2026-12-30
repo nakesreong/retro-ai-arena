@@ -29,13 +29,13 @@ const STREAM_PROFILES = {
     role: "fast",
     compact: "1",
     timeout: 30,
-    types: "p1_special,big_swing,gambit_resolved,show_move_done,finish_him_ready,p2_finisher_attempt,menu_timer_ticking,player_chat,agreement_updated,body_feedback,ram_trigger,world_shift,mind_nudge"
+    types: "p1_special,big_swing,gambit_resolved,round_end,match_exited,show_move_done,finish_him_ready,p2_finisher_attempt,menu_timer_ticking,player_chat,agreement_updated,body_feedback,ram_trigger,world_shift,mind_nudge"
   },
   prefrontal: {
     role: "agent",
     compact: "0",
     timeout: 35,
-    types: "rom_loaded,char_select_entered,menu_timer_ticking,pick_paused_for_engram,p1_fighter_locked,round_end,match_exited,replay_ready,callout,escalate_chat,body_feedback,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed,policy_numb,session_mode_changed,ram_map_loaded,ram_trigger,world_shift,mind_nudge,real_world_pulse"
+    types: "rom_loaded,char_select_entered,pick_paused_for_engram,p1_fighter_locked,round_end,match_exited,replay_ready,callout,escalate_chat,body_feedback,consolidation_ready,policy_loaded,engram_autoloaded,stance_changed,policy_numb,session_mode_changed,ram_map_loaded,ram_trigger,world_shift,mind_nudge,real_world_pulse"
   },
   tower: {
     role: "agent",

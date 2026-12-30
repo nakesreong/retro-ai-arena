@@ -1,4 +1,4 @@
-const CACHE_NAME = "retro-ai-console-v38-9-combos-brutality";
+const CACHE_NAME = "retro-ai-console-v38-10-audio-combos-antiecho";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
@@ -6,6 +6,7 @@ const STATIC_ASSETS = [
   "/manifest.json",
   "/icon.svg",
   "/vendor/nostalgist.js",
+  "/js/audio_tap.js",
   "/js/i18n.js",
   "/js/consoles.js",
   "/js/movelists.js",
